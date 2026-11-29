@@ -516,10 +516,16 @@ const ConversationNavigation: FC<ConversationNavigationProps> = ({
     if (!isSnapshotCurrent || !contextBoundaryMessageId) return null
     return resolveOutlineRowId(contextBoundaryMessageId, itemIds, precedingUserByMessageId) ?? null
   }, [isSnapshotCurrent, contextBoundaryMessageId, itemIds, precedingUserByMessageId])
+  // Outline entries keep a stable identity across caller renders with
+  // unchanged items: MessageOutline treats an `entries` reference change as
+  // a content change (index rebuild / follow restart), so the mapping must
+  // be memoized on `items` instead of rebuilt inline every render. Content,
+  // order and entry identity semantics are unchanged. Placed before the
+  // empty early return to keep the hook order stable.
+  const entries = useMemo(() => items.map((item) => ({ id: item.id, text: item.preview })), [items])
   if (items.length === 0) return null
   // Presentation is the restored original MessageOutline (verbatim styles);
   // this module stays a caller-local data controller only.
-  const entries = items.map((item) => ({ id: item.id, text: item.preview }))
   return (
     <MessageOutline
       entries={entries}
