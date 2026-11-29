@@ -13,12 +13,6 @@ import React, { useEffect } from 'react'
 import { describe, expect, it } from 'vitest'
 
 import {
-  COMPOSER_CAPSULE_HEIGHT_PX,
-  COMPOSER_CAPSULE_WIDTH_PX,
-  EXPANDED_TOP_PAD_PX,
-  resolveComposerIslandPrediction
-} from '../../Inputbar/components/composerIslandGeometry'
-import {
   LayoutCoordinatorProvider,
   type LayoutEpisode,
   type LayoutSize,
@@ -45,8 +39,8 @@ interface HarnessProps {
 const makeHarness = (onEpisode: (episode: LayoutEpisode) => void) => {
   const Harness = ({ boundaryKey, currentRef }: HarnessProps) => {
     const episode = useLayoutEpisode({
-      id: 'composer-island',
-      slot: 'composer',
+      id: 'panel-widget',
+      slot: 'panel',
       placement: 'vertical',
       boundaryKey,
       measureTarget: (_phase) => ({ ...SETTLED }),
@@ -65,7 +59,7 @@ const makeSlotProbe = (onSlot: (slot: LayoutSlotSummary, renders: number) => voi
   let renders = 0
   const Probe = React.memo(() => {
     renders += 1
-    const slot = useLayoutSlot('composer')
+    const slot = useLayoutSlot('panel')
     useEffect(() => {
       onSlot(slot, renders)
     }, [slot])
@@ -132,7 +126,7 @@ describe('useLayoutEpisode', () => {
       seen.push(slot)
     })
     const VisualTap = () => {
-      useLayoutVisual('composer', (size) => {
+      useLayoutVisual('panel', (size) => {
         visuals.push(size)
       })
       return null
@@ -316,8 +310,8 @@ describe('useLayoutEpisode', () => {
     const Harness = ({ boundaryKey, currentRef: ref }: HarnessProps) => {
       const currentRef = ref
       const ep = useLayoutEpisode({
-        id: 'composer-island',
-        slot: 'composer',
+        id: 'panel-widget',
+        slot: 'panel',
         placement: 'vertical',
         boundaryKey,
         measureTarget: (_phase) => ({ ...settledRef.current }),
@@ -367,19 +361,21 @@ describe('useLayoutEpisode', () => {
     tree.unmount()
   })
 
-  describe('composer island box unity (production mechanics)', () => {
+  describe('panel box unity (generic mechanics)', () => {
     /**
-     * Fake island box wired with the production-identical formulas
-     * (`InputbarCore.measureComposerTarget` + `readComposerCurrent`): collapsed
-     * is the capsule constant; expanded idle reads the live shell box
-     * (`offsetHeight`); the animating prediction is
-     * `contentScrollH + EXPANDED_TOP_PAD_PX + live border residue`; the visual
-     * channel reads the live shell rect. The numbers below are the sampled
-     * terminal facts (ui-observe `composer-terminal`, obs-final run):
-     * rest 118 = content 110 + pad 6 + residue 2; Motion-frozen snap frame
-     * rect 112 / client 110.
+     * Fake expanding panel box with anonymous geometry (no composer
+     * dependency): collapsed is a fixed capsule; expanded idle reads the
+     * live shell box; the animating prediction is
+     * `contentH + TOP_PAD + live border residue`; the visual channel reads
+     * the live shell rect. Rest 118 = content 110 + pad 6 + residue 2; a
+     * frozen animation snap frame reads rect 112 / client 110.
      */
-    interface FakeIslandBox {
+    const PANEL_COLLAPSED_W = 124
+    const PANEL_COLLAPSED_H = 30
+    const PANEL_TOP_PAD = 6
+    const predictPanelExpanded = (contentH: number, residueH: number): number =>
+      Math.max(PANEL_COLLAPSED_H, contentH + PANEL_TOP_PAD + residueH)
+    interface FakePanelBox {
       expanded: boolean
       contentScrollH: number
       shellH: number
@@ -387,18 +383,18 @@ describe('useLayoutEpisode', () => {
       width: number
     }
 
-    const makeBoxHarness = (box: FakeIslandBox, onEpisode: (episode: LayoutEpisode) => void) => {
+    const makeBoxHarness = (box: FakePanelBox, onEpisode: (episode: LayoutEpisode) => void) => {
       const Harness = ({ boundaryKey }: { boundaryKey: unknown }) => {
         const episode = useLayoutEpisode({
-          id: 'composer-island',
-          slot: 'composer',
+          id: 'panel-widget',
+          slot: 'panel',
           placement: 'vertical',
           boundaryKey,
           measureTarget: (phase) => {
-            if (!box.expanded) return { width: COMPOSER_CAPSULE_WIDTH_PX, height: COMPOSER_CAPSULE_HEIGHT_PX }
-            if (phase === 'idle') return { width: box.width, height: Math.max(COMPOSER_CAPSULE_HEIGHT_PX, box.shellH) }
+            if (!box.expanded) return { width: PANEL_COLLAPSED_W, height: PANEL_COLLAPSED_H }
+            if (phase === 'idle') return { width: box.width, height: Math.max(PANEL_COLLAPSED_H, box.shellH) }
             const residue = Math.max(0, box.shellH - box.shellClientH)
-            return { width: box.width, height: resolveComposerIslandPrediction(box.contentScrollH, residue) }
+            return { width: box.width, height: predictPanelExpanded(box.contentScrollH, residue) }
           },
           readCurrent: () => ({ width: box.width, height: box.shellH }),
           invalidationKey: 'box-keys'
@@ -412,20 +408,19 @@ describe('useLayoutEpisode', () => {
     }
 
     it('pins the inset coupling: prediction equals the settled box by construction', () => {
-      expect(EXPANDED_TOP_PAD_PX).toBe(6)
-      expect(COMPOSER_CAPSULE_WIDTH_PX).toBe(124)
-      expect(COMPOSER_CAPSULE_HEIGHT_PX).toBe(30)
       // Rest fact 118 = content 110 + pad 6 + residue 2: the prediction must
       // reproduce it exactly, otherwise episodes could never converge.
-      expect(resolveComposerIslandPrediction(110, 2)).toBe(110 + EXPANDED_TOP_PAD_PX + 2)
-      expect(resolveComposerIslandPrediction(110, 2)).toBe(118)
+      // (The production composer formula this mirrors is pinned separately
+      // in the composer island motion tests.)
+      expect(predictPanelExpanded(110, 2)).toBe(110 + PANEL_TOP_PAD + 2)
+      expect(predictPanelExpanded(110, 2)).toBe(118)
     })
 
-    it('expand rides through the Motion-frozen 112 frame and converges on 118', async () => {
+    it('expand rides through a frozen 112 snap frame and converges on 118', async () => {
       let episode: LayoutEpisode | null = null
       const seen: LayoutSlotSummary[] = []
       const visuals: LayoutSize[] = []
-      const box: FakeIslandBox = {
+      const box: FakePanelBox = {
         expanded: false,
         contentScrollH: 110,
         shellH: 30,
@@ -439,7 +434,7 @@ describe('useLayoutEpisode', () => {
         seen.push(slot)
       })
       const VisualTap = () => {
-        useLayoutVisual('composer', (size) => {
+        useLayoutVisual('panel', (size) => {
           visuals.push(size)
         })
         return null
@@ -454,7 +449,7 @@ describe('useLayoutEpisode', () => {
       await flushLayout()
       expect(seen.at(-1)?.height).toBe(30)
 
-      // Expand flip: Motion shell not yet moved (30/28) — prediction locks 118.
+      // Expand flip: animated shell not yet moved (30/28) — prediction locks 118.
       box.expanded = true
       tree.rerender(
         <LayoutCoordinatorProvider>
@@ -467,7 +462,7 @@ describe('useLayoutEpisode', () => {
       expect(seen.at(-1)?.transitioning).toBe(true)
       expect(seen.at(-1)?.height).toBe(118)
 
-      // Motion-frozen snap frame (live f33 pre-numbers): rect 112 while the
+      // Animation-frozen snap frame (pre-numbers): live rect 112 while the
       // settled box is 118 — completion here must NOT close the episode.
       box.shellH = 112
       box.shellClientH = 110
@@ -481,7 +476,7 @@ describe('useLayoutEpisode', () => {
       expect(seen.at(-1)?.transitioning).toBe(true)
       expect(seen.at(-1)?.operationId).toBe(opBefore)
 
-      // True rest (live f33 post-numbers): shell 118 converges on the lock.
+      // True rest (post-numbers): live shell 118 converges on the lock.
       box.shellH = 118
       box.shellClientH = 116
       await act(async () => {
@@ -498,7 +493,7 @@ describe('useLayoutEpisode', () => {
     it('in-flight reversal refreshes intent instead of sticking on the stale lock', async () => {
       let episode: LayoutEpisode | null = null
       const seen: LayoutSlotSummary[] = []
-      const box: FakeIslandBox = {
+      const box: FakePanelBox = {
         expanded: false,
         contentScrollH: 110,
         shellH: 30,
@@ -555,7 +550,7 @@ describe('useLayoutEpisode', () => {
     it('content growth mid-flight tracks the latest intent', async () => {
       let episode: LayoutEpisode | null = null
       const seen: LayoutSlotSummary[] = []
-      const box: FakeIslandBox = {
+      const box: FakePanelBox = {
         expanded: false,
         contentScrollH: 110,
         shellH: 30,

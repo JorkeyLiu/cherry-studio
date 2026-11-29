@@ -18,6 +18,7 @@ import {
   useRouteViewport,
   useRouteViewportCommands
 } from '../routeViewportContext'
+import type { LayoutOperationRef } from '../routeViewportController'
 
 vi.mock('@renderer/services/scrollSnapshotCache', () => ({
   handleScrollSnapshotCleared: vi.fn(),
@@ -110,13 +111,37 @@ describe('route viewport layout-settlement bridge', () => {
 
     // The holder-registered keeper hold runs with the exact reason.
     expect(settler).toHaveBeenCalledTimes(1)
-    expect(settler).toHaveBeenCalledWith('fold-browse')
+    expect(settler).toHaveBeenCalledWith('fold-browse', undefined)
     // Nothing else moved: no projection notify, no controller progress, no
     // snapshot write — layout compensation only.
     expect(versions.length).toBe(versionsBefore)
     expect(controller.currentEpoch).toBe(epochBefore)
     expect(controller.windowGeneration).toBe(generationBefore)
     expect(keyvStore.size).toBe(storedBefore)
+    view.unmount()
+  })
+
+  it('passes a given layout-operation ref through to the settler by identity', () => {
+    let commands: RouteViewportCommands | null = null
+    const view = renderProvider(
+      (c) => {
+        commands = c
+      },
+      () => {}
+    )
+    const live = commands as unknown as RouteViewportCommands
+    const op: LayoutOperationRef = { id: 7, source: 'composer-overlay', revision: 0, routeKey: 't1:null' }
+    const settler = vi.fn()
+    act(() => {
+      live.registerLayoutSettler?.(settler)
+    })
+    act(() => {
+      live.settleLayout?.('fold-browse', op)
+    })
+
+    expect(settler).toHaveBeenCalledTimes(1)
+    expect(settler).toHaveBeenCalledWith('fold-browse', op)
+    expect(settler.mock.calls[0]?.[1]).toBe(op)
     view.unmount()
   })
 

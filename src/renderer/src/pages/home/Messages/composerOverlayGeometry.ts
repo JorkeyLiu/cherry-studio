@@ -1,8 +1,10 @@
 import { COMPOSER_FLOATING_CONTROL_BAND_PX } from './composerFloatingBand'
 import {
-  LAYOUT_OPERATION_SETTLE_REASON,
+  createLayoutOperationBinding,
+  type LayoutOperationBinding,
   type LayoutOperationGeometry,
   type LayoutOperationLocalState,
+  type LayoutOperationPorts,
   stepLayoutOperation
 } from './layoutOperation'
 
@@ -101,9 +103,10 @@ export type ComposerOverlayGeometry = LayoutOperationGeometry
 /**
  * Settle reason for the explicit composer overlay entry: the only causal
  * entry for composer-padding changes (the container observer never holds for
- * padding-only shapes).
+ * padding-only shapes). Owned by this composer adapter — the generic layer
+ * never names it; the adapter injects it into every generic step.
  */
-export const COMPOSER_OVERLAY_SETTLE_REASON = LAYOUT_OPERATION_SETTLE_REASON
+export const COMPOSER_OVERLAY_SETTLE_REASON = 'composer-overlay'
 
 /**
  * Chat-local episode cursor for `stepComposerOverlayOperation` (see
@@ -112,8 +115,21 @@ export const COMPOSER_OVERLAY_SETTLE_REASON = LAYOUT_OPERATION_SETTLE_REASON
 export type ComposerOverlayLocalState = LayoutOperationLocalState
 
 /**
- * One step of the composer overlay settle state machine (see
- * `stepLayoutOperation`). Kept as a compatibility alias so existing viewport
- * call sites migrate without behavior change.
+ * One step of the composer overlay settle state machine: the generic
+ * `stepLayoutOperation` with the composer origin token injected. Kept so
+ * existing viewport call sites migrate without behavior change.
  */
-export const stepComposerOverlayOperation = stepLayoutOperation
+export const stepComposerOverlayOperation = (
+  ports: LayoutOperationPorts,
+  routeKey: string,
+  geometry: ComposerOverlayGeometry,
+  local: ComposerOverlayLocalState
+): void => stepLayoutOperation(ports, routeKey, COMPOSER_OVERLAY_SETTLE_REASON, geometry, local)
+
+/**
+ * One consumer binding for the composer overlay origin: the shared generic
+ * cursor contract with the composer token pinned. Chat keeps one of these
+ * per canvas instead of hand-combining the semantic/visual steps.
+ */
+export const createComposerOverlayBinding = (initial?: ComposerOverlayLocalState): LayoutOperationBinding =>
+  createLayoutOperationBinding(COMPOSER_OVERLAY_SETTLE_REASON, initial)

@@ -68,6 +68,10 @@ const freshLocal = (): LayoutOperationLocalState => ({
 
 const ROUTE_KEY = 'topic-t1::main'
 
+// Neutral caller-injected origin token: these tests pin the generic machine,
+// never a composer identity (composer wiring lives in the binding test).
+const REASON = 'test-slot'
+
 const run = (
   ctrl: FakeController,
   settle: (reason: string, op: LayoutOperationRef) => void,
@@ -83,6 +87,7 @@ const run = (
       settle
     },
     ROUTE_KEY,
+    REASON,
     geometry,
     local
   )
@@ -96,7 +101,7 @@ describe('layout operation settle step', () => {
     run(ctrl, settle, local, { height: 120, revision: 1, transitioning: false, transitionId: 0 })
     expect(ctrl.log).toEqual(['begin:1', 'advance:1:1', 'end:1'])
     expect(settle).toHaveBeenCalledTimes(1)
-    expect(settle).toHaveBeenCalledWith('composer-overlay', expect.objectContaining({ id: 1 }))
+    expect(settle).toHaveBeenCalledWith(REASON, expect.objectContaining({ id: 1 }))
     expect(local.op).toBeNull()
   })
 
@@ -184,7 +189,7 @@ const runVisual = (
       settle
     },
     routeKey,
-    'composer-overlay',
+    REASON,
     geometry,
     local
   )

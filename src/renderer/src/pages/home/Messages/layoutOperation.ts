@@ -3,9 +3,8 @@ import type { LayoutOperationRef } from './routeViewportController'
 /**
  * Generic layout operation step (pure state machine, no timers, no rAF).
  *
- * Generalized from the floating composer overlay episode: one logical layout
- * operation owns one layout height episode, settled synchronously through the
- * caller's ports.
+ * One logical layout operation owns one layout height episode, settled
+ * synchronously through the caller's ports.
  *
  * - A height change outside any animation is one short operation
  *   (begin/advance → settle → end).
@@ -20,8 +19,15 @@ import type { LayoutOperationRef } from './routeViewportController'
  *   and begin nothing. The end of a cancelled animation only clears the local
  *   cursor, never settles or ends again.
  *
+ * The settle/begin token (`reason`) is injected by the caller — a non-empty
+ * semantic string naming the layout origin (e.g. a slot adapter's constant).
+ * This module owns no origin identity: it never branches on `reason`/`source`
+ * (downstream only checks operationId + routeKey + declare sequence), it only
+ * forwards the token to `begin`/`settle` so the keeper commit carries the
+ * caller's provenance.
+ *
  * Local state only — the controller owns the operation truth, the caller
- * keeps one cursor per layout surface.
+ * keeps one cursor per layout surface (see `createLayoutOperationBinding`).
  */
 
 /**
@@ -59,21 +65,39 @@ export interface LayoutOperationLocalState {
   lastVisualHeight?: number | null
 }
 
-/** Settle reason for the explicit layout entry: the only causal entry for layout-driven padding changes. */
-export const LAYOUT_OPERATION_SETTLE_REASON = 'composer-overlay'
+/**
+ * Semantic operation ports. Deliberately minimal: the step never touches a
+ * clock, observers, or `scrollTop` — scroll compensation stays with the
+ * keeper, which owns it alone.
+ */
+export interface LayoutOperationPorts {
+  isCurrent: (op: LayoutOperationRef) => boolean
+  begin: (source: string, routeKey: string) => LayoutOperationRef
+  advance: (op: LayoutOperationRef, revision: number) => boolean
+  end: (op: LayoutOperationRef) => boolean
+  settle: (reason: string, op: LayoutOperationRef) => void
+}
+
+/**
+ * The caller-injected origin token must be a non-empty semantic string. An
+ * empty token is a wiring bug (the adapter failed to name its origin), never
+ * runtime garbage — fail fast so a leaked identity surfaces at the call site
+ * instead of settling under an anonymous episode.
+ */
+const assertLayoutReason = (reason: string): void => {
+  if (typeof reason !== 'string' || reason.length === 0) {
+    throw new TypeError('layout operation reason must be a non-empty semantic string injected by the caller')
+  }
+}
 
 export const stepLayoutOperation = (
-  ports: {
-    isCurrent: (op: LayoutOperationRef) => boolean
-    begin: (source: string, routeKey: string) => LayoutOperationRef
-    advance: (op: LayoutOperationRef, revision: number) => boolean
-    end: (op: LayoutOperationRef) => boolean
-    settle: (reason: string, op: LayoutOperationRef) => void
-  },
+  ports: LayoutOperationPorts,
   routeKey: string,
+  reason: string,
   geometry: LayoutOperationGeometry,
   local: LayoutOperationLocalState
 ): void => {
+  assertLayoutReason(reason)
   // A locally held operation the controller no longer treats as current was
   // cancelled (genuine declare, supersession, invalidation): drop it. The
   // transition id stays so remaining frames of the same cancelled animation
@@ -105,7 +129,7 @@ export const stepLayoutOperation = (
       // duplicate settle when already converged.
       if (geometry.revision > local.lastSettledRevision) {
         if (ports.advance(live, geometry.revision)) {
-          ports.settle(LAYOUT_OPERATION_SETTLE_REASON, live)
+          ports.settle(reason, live)
           local.lastSettledRevision = geometry.revision
         }
       } else if (
@@ -115,7 +139,7 @@ export const stepLayoutOperation = (
         geometry.height !== local.lastVisualHeight
       ) {
         if (ports.advance(live, local.lastSettledRevision)) {
-          ports.settle(LAYOUT_OPERATION_SETTLE_REASON, live)
+          ports.settle(reason, live)
         }
       } else {
         try {
@@ -130,7 +154,7 @@ export const stepLayoutOperation = (
       return
     } else if (geometry.revision > local.lastSettledRevision) {
       if (ports.advance(live, geometry.revision)) {
-        ports.settle(LAYOUT_OPERATION_SETTLE_REASON, live)
+        ports.settle(reason, live)
         local.lastSettledRevision = geometry.revision
       } else {
         local.op = null
@@ -157,12 +181,12 @@ export const stepLayoutOperation = (
     // Remaining frames of the same cancelled animation never resume it; only
     // a NEW animation (new transition id) begins a fresh operation.
     if (geometry.transitionId === local.opTransitionId && local.opTransitionId !== 0) return
-    const op = ports.begin(LAYOUT_OPERATION_SETTLE_REASON, routeKey)
+    const op = ports.begin(reason, routeKey)
     local.op = op
     local.opTransitionId = geometry.transitionId
     local.lastVisualHeight = null
     if (ports.advance(op, geometry.revision)) {
-      ports.settle(LAYOUT_OPERATION_SETTLE_REASON, op)
+      ports.settle(reason, op)
       local.lastSettledRevision = geometry.revision
     } else {
       local.op = null
@@ -174,9 +198,9 @@ export const stepLayoutOperation = (
   // (the caller's layout phase already publishes the new padding) and end
   // immediately so the final write's echo is retained for the follow-up
   // native scroll.
-  const op = ports.begin(LAYOUT_OPERATION_SETTLE_REASON, routeKey)
+  const op = ports.begin(reason, routeKey)
   if (ports.advance(op, geometry.revision)) {
-    ports.settle(LAYOUT_OPERATION_SETTLE_REASON, op)
+    ports.settle(reason, op)
     local.lastSettledRevision = geometry.revision
   }
   try {
@@ -239,6 +263,7 @@ export const stepLayoutVisualFrame = (
   geometry: LayoutVisualFrameGeometry,
   local: LayoutOperationLocalState
 ): void => {
+  assertLayoutReason(reason)
   const height = geometry.height
   if (typeof height !== 'number' || !Number.isFinite(height) || height < 0) return
   const live = local.op
@@ -254,4 +279,48 @@ export const stepLayoutVisualFrame = (
   if (typeof prev === 'number' && Math.abs(height - prev) <= LAYOUT_VISUAL_FRAME_EPSILON_PX) return
   ports.settle(reason, live)
   local.lastVisualHeight = height
+}
+
+/**
+ * Consumer binding over one local episode cursor: the semantic step and the
+ * visual step pinned to the same caller-injected origin token.
+ *
+ * This is the entire shared coordination a layout consumer needs: one cursor
+ * (`local`), one origin token (`reason`), and the two steps that advance it.
+ * The binding owns no clock, no ResizeObserver, no rAF, and never writes
+ * `scrollTop` — frames arrive on the participant's own animation-engine
+ * callbacks, and scroll compensation stays with the keeper, which owns it
+ * alone. Consumers keep one binding per layout surface (e.g. one `useRef`
+ * in a canvas component) and pass fresh ports + routeKey per call, so a
+ * route switch or a remounted controller fail-closes through the same gates
+ * as the raw steps.
+ */
+export interface LayoutOperationBinding {
+  /** The caller-injected origin token both steps settle/begin under. */
+  readonly reason: string
+  /** The single episode cursor both steps share. Owned by this binding. */
+  readonly local: LayoutOperationLocalState
+  /** Semantic step (revision-driven open/advance/close) under the bound reason. */
+  stepSemantic: (ports: LayoutOperationPorts, routeKey: string, geometry: LayoutOperationGeometry) => void
+  /** Visual-frame step (same-operation settle only, never begin/end) under the bound reason. */
+  stepVisual: (ports: LayoutVisualFramePorts, routeKey: string, geometry: LayoutVisualFrameGeometry) => void
+}
+
+/**
+ * Create one consumer binding for a layout origin. The reason must be the
+ * origin's own non-empty semantic string (a slot adapter's constant) — the
+ * generic layer never invents one.
+ */
+export const createLayoutOperationBinding = (
+  reason: string,
+  initial?: LayoutOperationLocalState
+): LayoutOperationBinding => {
+  assertLayoutReason(reason)
+  const local: LayoutOperationLocalState = initial ?? { op: null, opTransitionId: 0, lastSettledRevision: 0 }
+  return {
+    reason,
+    local,
+    stepSemantic: (ports, routeKey, geometry) => stepLayoutOperation(ports, routeKey, reason, geometry, local),
+    stepVisual: (ports, routeKey, geometry) => stepLayoutVisualFrame(ports, routeKey, reason, geometry, local)
+  }
 }

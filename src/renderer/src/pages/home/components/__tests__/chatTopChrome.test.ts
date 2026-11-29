@@ -134,7 +134,7 @@ describe('chat top-chrome layout contracts', () => {
     expect(chat).toMatch(/ComposerPlane/)
     expect(chat).toMatch(/useLayoutSlot\('composer'\)/)
     expect(chat).toMatch(/LayoutCoordinatorProvider/)
-    expect(chat).toMatch(/stepLayoutOperation/)
+    expect(chat).toMatch(/createComposerOverlayBinding/)
     expect(chat).toMatch(/COMPOSER_TAIL_INSET_VAR/)
     expect(chat).toMatch(/COMPOSER_OVERLAY_HEIGHT_VAR/)
     // Tail padding and scroll-padding-bottom derive from the same tail inset;

@@ -40,12 +40,11 @@ import {
 } from './layout/LayoutCoordinator'
 import {
   COMPOSER_OVERLAY_HEIGHT_VAR,
-  COMPOSER_OVERLAY_SETTLE_REASON,
   COMPOSER_TAIL_INSET_VAR,
+  createComposerOverlayBinding,
   resolveComposerTailInset
 } from './Messages/composerOverlayGeometry'
 import ConversationNavigation from './Messages/ConversationNavigation'
-import { type LayoutOperationLocalState, stepLayoutOperation, stepLayoutVisualFrame } from './Messages/layoutOperation'
 import { NAV_GUTTER_WIDTH_PX } from './Messages/MessageOutline'
 import Messages, { type MessagesHandle, type ReadingAnchorReport } from './Messages/Messages'
 import { useOptionalRouteViewportCommands } from './Messages/routeViewportContext'
@@ -196,18 +195,14 @@ const ChatInner: FC<Props> = (props) => {
   // (anchorKeyForRoute returns the plain topicId for the main route).
   const activeBranchId = useAppSelector((state) => selectActiveBranchId(state, props.activeTopic.id))
   const anchorRouteKey = anchorKeyForRoute(props.activeTopic.id, activeBranchId)
-  const composerOperationRef = React.useRef<LayoutOperationLocalState>({
-    op: null,
-    opTransitionId: 0,
-    lastSettledRevision: 0
-  })
+  const composerBindingRef = React.useRef(createComposerOverlayBinding())
   React.useLayoutEffect(() => {
     const commands = viewportCommands
     if (!commands) return
     const { controller, settleLayout } = commands
     if (!controller || typeof settleLayout !== 'function') return
     try {
-      stepLayoutOperation(
+      composerBindingRef.current.stepSemantic(
         {
           isCurrent: (op) => controller.isCurrentLayoutOperation(op),
           begin: (source, routeKey) => controller.beginLayoutOperation(source, routeKey),
@@ -216,8 +211,7 @@ const ChatInner: FC<Props> = (props) => {
           settle: (reason, op) => settleLayout(reason, op)
         },
         routeViewportKey(props.activeTopic.id, activeBranchId),
-        composerOverlay,
-        composerOperationRef.current
+        composerOverlay
       )
     } catch {}
   }, [viewportCommands, composerOverlay, props.activeTopic.id, activeBranchId])
@@ -248,15 +242,13 @@ const ChatInner: FC<Props> = (props) => {
       const { controller, settleLayout } = commands
       if (!controller || typeof settleLayout !== 'function') return
       try {
-        stepLayoutVisualFrame(
+        composerBindingRef.current.stepVisual(
           {
             isCurrent: (op) => controller.isCurrentLayoutOperation(op),
             settle: (reason, op) => settleLayout(reason, op)
           },
           routeViewportKey(props.activeTopic.id, activeBranchId),
-          COMPOSER_OVERLAY_SETTLE_REASON,
-          { height, transitioning: frame.transitioning, transitionId: frame.operationId },
-          composerOperationRef.current
+          { height, transitioning: frame.transitioning, transitionId: frame.operationId }
         )
       } catch {}
     },

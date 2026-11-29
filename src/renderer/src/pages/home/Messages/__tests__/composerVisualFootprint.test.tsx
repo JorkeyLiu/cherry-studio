@@ -229,7 +229,13 @@ describe('composer visual footprint through the shared keeper', () => {
     }
     const local = freshLocal()
     act(() => {
-      stepLayoutOperation(ports, ROUTE_KEY, { height: 96, revision: 1, transitioning: true, transitionId: 7 }, local)
+      stepLayoutOperation(
+        ports,
+        ROUTE_KEY,
+        COMPOSER_OVERLAY_SETTLE_REASON,
+        { height: 96, revision: 1, transitioning: true, transitionId: 7 },
+        local
+      )
     })
     expect(settleReasons).toEqual([COMPOSER_OVERLAY_SETTLE_REASON])
 
@@ -259,7 +265,13 @@ describe('composer visual footprint through the shared keeper', () => {
 
     // The semantic close hands off with no duplicate settle; the pin stays.
     act(() => {
-      stepLayoutOperation(ports, ROUTE_KEY, { height: 160, revision: 1, transitioning: false, transitionId: 7 }, local)
+      stepLayoutOperation(
+        ports,
+        ROUTE_KEY,
+        COMPOSER_OVERLAY_SETTLE_REASON,
+        { height: 160, revision: 1, transitioning: false, transitionId: 7 },
+        local
+      )
     })
     expect(settleReasons).toHaveLength(4)
     expect(surface.container.scrollTop).toBe(HEIGHT_BEFORE + 64 - CLIENT_HEIGHT)
@@ -302,7 +314,13 @@ describe('composer visual footprint through the shared keeper', () => {
     const local = freshLocal()
     const rowOffset = (): number => (rects.get('m2')?.top ?? 0) - surface.container.scrollTop
     act(() => {
-      stepLayoutOperation(ports, ROUTE_KEY, { height: 96, revision: 1, transitioning: true, transitionId: 7 }, local)
+      stepLayoutOperation(
+        ports,
+        ROUTE_KEY,
+        COMPOSER_OVERLAY_SETTLE_REASON,
+        { height: 96, revision: 1, transitioning: true, transitionId: 7 },
+        local
+      )
     })
     expect(settles).toBe(1)
     expect(surface.container.scrollTop).toBe(0)
@@ -366,7 +384,13 @@ describe('composer visual footprint through the shared keeper', () => {
     }
     const local = freshLocal()
     act(() => {
-      stepLayoutOperation(ports, ROUTE_KEY, { height: 96, revision: 1, transitioning: true, transitionId: 7 }, local)
+      stepLayoutOperation(
+        ports,
+        ROUTE_KEY,
+        COMPOSER_OVERLAY_SETTLE_REASON,
+        { height: 96, revision: 1, transitioning: true, transitionId: 7 },
+        local
+      )
     })
     expect(settles).toBe(1)
     act(() => {
@@ -410,7 +434,13 @@ describe('composer visual footprint through the shared keeper', () => {
     }
     const local = freshLocal()
     act(() => {
-      stepLayoutOperation(ports, ROUTE_KEY, { height: 96, revision: 1, transitioning: true, transitionId: 7 }, local)
+      stepLayoutOperation(
+        ports,
+        ROUTE_KEY,
+        COMPOSER_OVERLAY_SETTLE_REASON,
+        { height: 96, revision: 1, transitioning: true, transitionId: 7 },
+        local
+      )
     })
     expect(settleReasons).toEqual([COMPOSER_OVERLAY_SETTLE_REASON])
 
@@ -438,13 +468,25 @@ describe('composer visual footprint through the shared keeper', () => {
     // A repeated close settles nothing and moves nothing.
     act(() => {
       surface.setScrollHeight(HEIGHT_BEFORE + 65)
-      stepLayoutOperation(ports, ROUTE_KEY, { height: 161, revision: 1, transitioning: false, transitionId: 7 }, local)
+      stepLayoutOperation(
+        ports,
+        ROUTE_KEY,
+        COMPOSER_OVERLAY_SETTLE_REASON,
+        { height: 161, revision: 1, transitioning: false, transitionId: 7 },
+        local
+      )
     })
     expect(settleReasons).toHaveLength(5)
     expect(new Set(settleOpIds).size).toBe(1)
     expect(surface.container.scrollTop).toBe(HEIGHT_BEFORE + 65 - CLIENT_HEIGHT)
     act(() => {
-      stepLayoutOperation(ports, ROUTE_KEY, { height: 161, revision: 1, transitioning: false, transitionId: 7 }, local)
+      stepLayoutOperation(
+        ports,
+        ROUTE_KEY,
+        COMPOSER_OVERLAY_SETTLE_REASON,
+        { height: 161, revision: 1, transitioning: false, transitionId: 7 },
+        local
+      )
     })
     expect(settleReasons).toHaveLength(5)
     expect(surface.container.scrollTop).toBe(HEIGHT_BEFORE + 65 - CLIENT_HEIGHT)
