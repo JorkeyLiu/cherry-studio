@@ -21,24 +21,33 @@ import { useSyncExternalStore } from 'react'
  * Consumers of one slot therefore never settle on another slot's animation.
  *
  * Visual footprint channel (same protocol, no React render, opt-in
- * consumption) — one canonical target plus one live current per slot:
+ * consumption) — one live aggregate per slot merged from per-participant
+ * frames:
  *
- * Participants may additionally publish their live visual footprint per frame
+ * Participants additionally publish their live visual footprint per frame
  * through `publishVisual` (e.g. a Motion `onUpdate` measuring the animating
- * shell's border-box). Visual publishes never touch the React snapshot:
- * no revision, no operationId, no listener notification on the slot/snapshot
- * stores, so per-frame values never re-render any consumer. Frames ride the
- * animation engine's own clock (the same `onUpdate`/completion callbacks
- * driving the visuals) — participants never build a second rAF or observer
- * clock for the visual path. Interested surfaces subscribe imperatively via
- * `subscribeVisual` and apply the result straight to the DOM; a visual tick
- * never begins/ends a layout operation of its own. Consumption is a
- * per-consumer product decision: surfaces that need per-frame geometry
- * while an animation runs subscribe through `useLayoutEpisodeFrame`, which
- * binds each imperative visual footprint to the slot's semantic episode
- * identity (`transitioning`/`operationId`/`revision`) so the consumer can
- * settle under the SAME operation the semantic path opened — no second
- * clock, no second episode, no per-component rAF/observer chain.
+ * shell's border-box), keyed by their own participant id. The store keeps one
+ * frame per participant and merges the slot aggregate through the same
+ * placement rules as the semantic path (vertical sums heights, horizontal
+ * sums widths, overlay/mixed take maxima). A registered participant with no
+ * frame yet falls back to its latest semantic measure, so a joining animator
+ * never jump-cuts the aggregate; an unmeasurable participant contributes
+ * nothing. Visual publishes never touch the React snapshot: no revision, no
+ * operationId, no listener notification on the slot/snapshot stores, so
+ * per-frame values never re-render any consumer. Frames ride the animation
+ * engine's own clock (the same `onUpdate`/completion callbacks driving the
+ * visuals) — participants never build a second rAF or observer clock for the
+ * visual path. Stale frames fail closed: a publish from an unknown,
+ * unmounted, or slot-moved participant id is dropped and never resurrects
+ * state. Interested surfaces subscribe imperatively via `subscribeVisual`
+ * and apply the aggregate straight to the DOM; a visual tick never
+ * begins/ends a layout operation of its own. Consumption is a per-consumer
+ * product decision: surfaces that need per-frame geometry while an animation
+ * runs subscribe through `useLayoutEpisodeFrame`, which binds each
+ * imperative visual footprint to the slot's semantic episode identity
+ * (`transitioning`/`operationId`/`revision`) so the consumer can settle
+ * under the SAME operation the semantic path opened — no second clock, no
+ * second episode, no per-component rAF/observer chain.
  *
  * Terminal convergence invariant: a slot's semantic target (idle) and its
  * visual current (post-completion) must report the same settled box — two
@@ -178,6 +187,46 @@ const aggregateSlot = (participants: ParticipantRecord[], measured: Map<string, 
   return { width, height, participantIds: ids, transitioning, fingerprint }
 }
 
+/**
+ * Per-slot visual aggregate over one frame per participant. A registered
+ * participant with no frame yet falls back to its latest semantic measure
+ * (so a joining animator never jump-cuts the aggregate); an unmeasurable
+ * participant contributes nothing. Placement rules are exactly the semantic
+ * ones via `aggregateSlot`: same surface, same slot, same merge.
+ */
+const aggregateVisual = (
+  participants: ParticipantRecord[],
+  visuals: Map<string, { slot: string; size: LayoutSize }>
+): LayoutSize | null => {
+  const effectiveParticipants: ParticipantRecord[] = []
+  const effective = new Map<string, LayoutSize>()
+  for (const participant of participants) {
+    const visual = visuals.get(participant.id)
+    if (visual && visual.slot === participant.slot) {
+      effectiveParticipants.push(participant)
+      effective.set(participant.id, visual.size)
+      continue
+    }
+    try {
+      const semantic = normalizeSize(participant.getMeasure())
+      if (semantic) {
+        effectiveParticipants.push(participant)
+        effective.set(participant.id, semantic)
+      }
+    } catch {
+      // A throwing measure contributes nothing to the visual aggregate.
+    }
+  }
+  const aggregate = aggregateSlot(effectiveParticipants, effective)
+  if (!aggregate) return null
+  return { width: aggregate.width, height: aggregate.height }
+}
+
+const sameVisual = (a: LayoutSize | null, b: LayoutSize | null): boolean => {
+  if (a === null || b === null) return a === b
+  return a.width === b.width && a.height === b.height
+}
+
 interface LayoutStore {
   subscribe: (listener: () => void) => () => void
   subscribeSlot: (slot: string, listener: () => void) => () => void
@@ -187,12 +236,15 @@ interface LayoutStore {
   unregister: (id: string) => void
   invalidate: () => void
   /**
-   * Imperative visual footprint publish (no React render): records the slot's
-   * live per-frame size and notifies only visual subscribers. Never touches
-   * the snapshot, revisions, operation ids, or slot/snapshot listeners.
-   * Returns true when the value changed and subscribers ran.
+   * Imperative visual footprint publish (no React render): records one
+   * participant's live per-frame size and recomputes the slot aggregate,
+   * notifying only visual subscribers. Never touches the snapshot,
+   * revisions, operation ids, or slot/snapshot listeners. Fail-closed: a
+   * publish from an unknown, unmounted, or slot-moved participant id is
+   * dropped (returns false). Returns true when the slot aggregate changed
+   * and subscribers ran.
    */
-  publishVisual: (slot: string, size: LayoutSize) => boolean
+  publishVisual: (participantId: string, slot: string, size: LayoutSize) => boolean
   subscribeVisual: (slot: string, listener: () => void) => () => void
   getVisual: (slot: string) => LayoutSize | null
 }
@@ -203,8 +255,9 @@ const createLayoutStore = (): LayoutStore => {
   let snapshot: LayoutSnapshot = INITIAL_SNAPSHOT
   const globalListeners = new Set<() => void>()
   const slotListeners = new Map<string, Set<() => void>>()
-  // Latest imperative visual footprint per slot (never in the React snapshot).
-  const visuals = new Map<string, LayoutSize>()
+  // Latest imperative visual footprint per participant (never in the React
+  // snapshot). Consumers read the per-slot aggregate merged from these.
+  const participantVisuals = new Map<string, { slot: string; size: LayoutSize }>()
   const visualListeners = new Map<string, Set<() => void>>()
   // Retired per-slot meta survives removal so a re-added slot continues its
   // own revision/operationId sequence instead of restarting at zero.
@@ -323,6 +376,25 @@ const createLayoutStore = (): LayoutStore => {
     setTimeout(run, 0)
   }
 
+  const notifyVisual = (slot: string): void => {
+    const listeners = visualListeners.get(slot)
+    if (!listeners || listeners.size === 0) return
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener()
+      } catch {}
+    }
+  }
+
+  const readVisualAggregate = (slot: string): LayoutSize | null => {
+    const list: ParticipantRecord[] = []
+    for (const participant of participants.values()) {
+      if (participant.slot === slot) list.push(participant)
+    }
+    if (list.length === 0) return null
+    return aggregateVisual(list, participantVisuals)
+  }
+
   return {
     subscribe: (listener: () => void) => {
       globalListeners.add(listener)
@@ -347,28 +419,78 @@ const createLayoutStore = (): LayoutStore => {
     getSnapshot: () => snapshot,
     getSlot: (slot: string) => snapshot.slots[slot] ?? EMPTY_SLOT,
     register: (record: ParticipantRecord) => {
+      const prev = participants.get(record.id)
+      const moved = prev !== undefined && prev.slot !== record.slot
+      const oldSlot = moved && prev ? prev.slot : null
+      const beforeOld = oldSlot ? readVisualAggregate(oldSlot) : null
+      const beforeNew = readVisualAggregate(record.slot)
+      if (prev === undefined || moved) {
+        // A fresh id never inherits a lingering frame, and a slot move
+        // drops the stale-slot frame: re-registration never reuses a stale
+        // visual. (Stale publishes after unregister are dropped in
+        // `publishVisual`, so any leftover here is defensive only.)
+        participantVisuals.delete(record.id)
+      }
       participants.set(record.id, record)
+      if (oldSlot) {
+        const afterOld = readVisualAggregate(oldSlot)
+        if (!sameVisual(beforeOld, afterOld)) notifyVisual(oldSlot)
+      }
+      const afterNew = readVisualAggregate(record.slot)
+      if (!sameVisual(beforeNew, afterNew)) notifyVisual(record.slot)
       schedule()
     },
     unregister: (id: string) => {
-      if (participants.delete(id)) schedule()
+      const record = participants.get(id)
+      if (!record && !participantVisuals.has(id)) return
+      const slot = record?.slot ?? participantVisuals.get(id)?.slot
+      const before = slot ? readVisualAggregate(slot) : null
+      const removed = record ? participants.delete(id) : false
+      participantVisuals.delete(id)
+      if (slot) {
+        // A slot with no participants left keeps no visual state: late
+        // subscribers read null until a participant returns.
+        let remaining = false
+        for (const participant of participants.values()) {
+          if (participant.slot === slot) {
+            remaining = true
+            break
+          }
+        }
+        if (!remaining) {
+          for (const [participantId, visual] of participantVisuals) {
+            if (visual.slot === slot) participantVisuals.delete(participantId)
+          }
+        }
+        const after = readVisualAggregate(slot)
+        if (!sameVisual(before, after)) notifyVisual(slot)
+      }
+      if (removed) schedule()
     },
     invalidate: () => {
       schedule()
     },
-    publishVisual: (slot: string, size: LayoutSize) => {
+    publishVisual: (participantId: string, slot: string, size: LayoutSize) => {
+      // Fail-closed: frames from an unknown, unmounted, or slot-moved
+      // participant never touch the aggregate and never resurrect state.
+      const record = participants.get(participantId)
+      if (!record || record.slot !== slot) return false
       const normalized = normalizeSize(size)
       if (!normalized) return false
-      const prev = visuals.get(slot)
-      if (prev !== undefined && prev.width === normalized.width && prev.height === normalized.height) return false
-      visuals.set(slot, normalized)
-      const listeners = visualListeners.get(slot)
-      if (!listeners || listeners.size === 0) return true
-      for (const listener of Array.from(listeners)) {
-        try {
-          listener()
-        } catch {}
+      const prev = participantVisuals.get(participantId)
+      if (
+        prev !== undefined &&
+        prev.slot === slot &&
+        prev.size.width === normalized.width &&
+        prev.size.height === normalized.height
+      ) {
+        return false
       }
+      const before = readVisualAggregate(slot)
+      participantVisuals.set(participantId, { slot, size: normalized })
+      const after = readVisualAggregate(slot)
+      if (sameVisual(before, after)) return false
+      notifyVisual(slot)
       return true
     },
     subscribeVisual: (slot: string, listener: () => void) => {
@@ -385,7 +507,7 @@ const createLayoutStore = (): LayoutStore => {
         if (current.size === 0) visualListeners.delete(slot)
       }
     },
-    getVisual: (slot: string) => visuals.get(slot) ?? null
+    getVisual: (slot: string) => readVisualAggregate(slot)
   }
 }
 
@@ -464,31 +586,32 @@ export const useLayoutParticipant = (options: LayoutParticipantOptions): { inval
 }
 
 /**
- * Stable imperative visual publisher for one slot. The returned callback
- * writes straight into the store (no React state, no rAF batching): call it
- * from a Motion `onUpdate` or any per-frame measuring site. Stable across
- * renders; safe to capture in animation callbacks.
+ * Stable imperative visual publisher for one participant of one slot. The
+ * returned callback writes straight into the store (no React state, no rAF
+ * batching): call it from a Motion `onUpdate` or any per-frame measuring
+ * site. Stable across renders; safe to capture in animation callbacks.
+ * Publishes from an unmounted or slot-moved id fail closed (return false).
  */
-export const usePublishLayoutVisual = (slot: string): ((size: LayoutSize) => boolean) => {
+export const usePublishLayoutVisual = (slot: string, participantId: string): ((size: LayoutSize) => boolean) => {
   const store = useLayoutStore()
   return useCallback(
     (size: LayoutSize): boolean => {
       try {
-        return store?.publishVisual(slot, size) ?? false
+        return store?.publishVisual(participantId, slot, size) ?? false
       } catch {
         return false
       }
     },
-    [store, slot]
+    [store, slot, participantId]
   )
 }
 
 /**
  * Imperative visual subscription for one slot: `onVisual` runs synchronously
- * on every published per-frame footprint (outside React render — never
- * `setState` here; write straight to the DOM). The current value is also
- * delivered once on subscribe so late canvas mounts converge immediately.
- * Unsubscribes on unmount or slot change.
+ * on every published per-frame aggregate footprint (outside React render —
+ * never `setState` here; write straight to the DOM). The current aggregate
+ * is also delivered once on subscribe so late canvas mounts converge
+ * immediately. Unsubscribes on unmount or slot change.
  */
 export const useLayoutVisual = (slot: string, onVisual: (size: LayoutSize) => void): void => {
   const store = useLayoutStore()
@@ -508,6 +631,7 @@ export const useLayoutVisual = (slot: string, onVisual: (size: LayoutSize) => vo
     })
   }, [store, slot])
 }
+
 /**
  * Episode-scoped visual frame: one imperative per-frame footprint plus the
  * semantic episode identity it belongs to. Fully generic — no viewport,
@@ -532,12 +656,12 @@ export interface LayoutEpisodeFrame {
 
 /**
  * Episode-frame subscription for one slot: `onFrame` runs synchronously on
- * every published per-frame footprint with the slot's live semantic episode
- * identity attached (outside React render — never `setState` here). The
- * current footprint is also delivered once on subscribe so late mounts
- * converge immediately. Unsubscribes on unmount or slot change. Adds no
- * clock of its own: frames arrive on the participant's animation-engine
- * callbacks via `publishVisual`.
+ * every published per-frame aggregate footprint with the slot's live semantic
+ * episode identity attached (outside React render — never `setState` here).
+ * The current aggregate footprint is also delivered once on subscribe so
+ * late mounts converge immediately. Unsubscribes on unmount or slot change.
+ * Adds no clock of its own: frames arrive on the participant's
+ * animation-engine callbacks via `publishVisual`.
  */
 export const useLayoutEpisodeFrame = (slot: string, onFrame: (frame: LayoutEpisodeFrame) => void): void => {
   const store = useLayoutStore()
@@ -684,7 +808,7 @@ export const useLayoutEpisode = (options: LayoutEpisodeOptions): LayoutEpisode =
     // (plus the phase flip itself) re-register.
   }, [store, id, slot, placement, phase, invalidationKey])
 
-  const publishVisual = usePublishLayoutVisual(slot)
+  const publishVisual = usePublishLayoutVisual(slot, id)
   const publishFrame = useCallback((): boolean => {
     let size: LayoutSize | null = null
     try {

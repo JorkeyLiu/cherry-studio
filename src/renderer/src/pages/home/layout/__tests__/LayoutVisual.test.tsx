@@ -2,8 +2,8 @@
  * LayoutCoordinator visual-channel tests (home scope, generic capability):
  * - per-frame `publishVisual` never re-renders React slot/snapshot consumers
  *   and never advances semantic revision/operationId;
- * - visual subscribers receive every frame in order; late subscribers converge
- *   immediately on the current value;
+ * - visual subscribers receive every aggregate change in order; late
+ *   subscribers converge immediately on the current aggregate;
  * - invalid (NaN/negative) publishes are dropped; same-value publishes dedup;
  * - visual publishes are slot-isolated;
  * - the channel is reusable opt-in: the Chat canvas consumes composer frames
@@ -44,6 +44,19 @@ const SemanticProbe = ({ id, slot, size }: { id: string; slot: string; size: Lay
   return null
 }
 
+/** Registered participant with no measurable box: no semantic fallback. */
+const NullProbe = ({ id, slot }: { id: string; slot: string }) => {
+  useLayoutParticipant({
+    id,
+    slot,
+    placement: 'vertical',
+    phase: 'idle',
+    measure: () => null,
+    invalidationKey: 'null'
+  })
+  return null
+}
+
 describe('LayoutCoordinator visual channel', () => {
   it('visual frames never re-render slot/snapshot consumers nor advance semantic meta', async () => {
     let composerBodyRenders = 0
@@ -70,7 +83,7 @@ describe('LayoutCoordinator visual channel', () => {
       return null
     })
     const Publisher = () => {
-      const publishVisual = usePublishLayoutVisual('composer')
+      const publishVisual = usePublishLayoutVisual('composer', 'composer-island')
       useEffect(() => {
         publish = publishVisual
       }, [publishVisual])
@@ -117,17 +130,19 @@ describe('LayoutCoordinator visual channel', () => {
     expect(semanticAfter.revision).toBe(semanticBefore.revision)
     expect(semanticAfter.operationId).toBe(semanticBefore.operationId)
     expect(globalSeen[globalSeen.length - 1]).toBe(snapshotBefore)
-    // Every frame still reached the visual subscriber in order.
-    expect(visualFrames).toHaveLength(30)
-    expect(visualFrames[0]).toEqual({ width: 200, height: 61 })
-    expect(visualFrames[29]).toEqual({ width: 200, height: 90 })
+    // Subscribing converged immediately on the semantic-fallback aggregate;
+    // every changed frame after that reached the subscriber in order.
+    expect(visualFrames).toHaveLength(31)
+    expect(visualFrames[0]).toEqual({ width: 200, height: 60 })
+    expect(visualFrames[1]).toEqual({ width: 200, height: 61 })
+    expect(visualFrames[30]).toEqual({ width: 200, height: 90 })
   })
 
   it('drops invalid publishes and dedups same-value publishes', async () => {
     let publish: ((size: LayoutSize) => boolean) | null = null
     let notifications = 0
     const Publisher = () => {
-      const publishVisual = usePublishLayoutVisual('composer')
+      const publishVisual = usePublishLayoutVisual('composer', 'drop-probe')
       useEffect(() => {
         publish = publishVisual
       }, [publishVisual])
@@ -141,6 +156,7 @@ describe('LayoutCoordinator visual channel', () => {
     }
     render(
       <LayoutCoordinatorProvider>
+        <NullProbe id="drop-probe" slot="composer" />
         <Publisher />
         <VisualTap />
       </LayoutCoordinatorProvider>
@@ -168,8 +184,16 @@ describe('LayoutCoordinator visual channel', () => {
     let publishComposer: ((size: LayoutSize) => boolean) | null = null
     let publishBanner: ((size: LayoutSize) => boolean) | null = null
     const composerFrames: LayoutSize[] = []
-    const Publisher = ({ slot, capture }: { slot: string; capture: (fn: (size: LayoutSize) => boolean) => void }) => {
-      const publishVisual = usePublishLayoutVisual(slot)
+    const Publisher = ({
+      slot,
+      participantId,
+      capture
+    }: {
+      slot: string
+      participantId: string
+      capture: (fn: (size: LayoutSize) => boolean) => void
+    }) => {
+      const publishVisual = usePublishLayoutVisual(slot, participantId)
       useEffect(() => {
         capture(publishVisual)
       }, [publishVisual, capture])
@@ -183,14 +207,18 @@ describe('LayoutCoordinator visual channel', () => {
     }
     const { rerender } = render(
       <LayoutCoordinatorProvider>
+        <NullProbe id="composer-pub" slot="composer" />
+        <NullProbe id="banner-pub" slot="banner" />
         <Publisher
           slot="composer"
+          participantId="composer-pub"
           capture={(fn) => {
             publishComposer = fn
           }}
         />
         <Publisher
           slot="banner"
+          participantId="banner-pub"
           capture={(fn) => {
             publishBanner = fn
           }}
@@ -220,14 +248,18 @@ describe('LayoutCoordinator visual channel', () => {
     // value on subscribe (no waiting for the next frame).
     rerender(
       <LayoutCoordinatorProvider>
+        <NullProbe id="composer-pub" slot="composer" />
+        <NullProbe id="banner-pub" slot="banner" />
         <Publisher
           slot="composer"
+          participantId="composer-pub"
           capture={(fn) => {
             publishComposer = fn
           }}
         />
         <Publisher
           slot="banner"
+          participantId="banner-pub"
           capture={(fn) => {
             publishBanner = fn
           }}
@@ -247,7 +279,7 @@ describe('LayoutCoordinator visual channel', () => {
     let publish: ((size: LayoutSize) => boolean) | null = null
     const CANVAS_HEIGHT = '31px'
     const Publisher = () => {
-      const publishVisual = usePublishLayoutVisual('composer')
+      const publishVisual = usePublishLayoutVisual('composer', 'composer-island')
       useEffect(() => {
         publish = publishVisual
       }, [publishVisual])

@@ -60,7 +60,7 @@ describe('useLayoutEpisodeFrame', () => {
       return null
     })
     const Publisher = () => {
-      const publishVisual = usePublishLayoutVisual('composer')
+      const publishVisual = usePublishLayoutVisual('composer', 'composer-island')
       useEffect(() => {
         publish = publishVisual
       }, [publishVisual])
@@ -90,19 +90,21 @@ describe('useLayoutEpisodeFrame', () => {
       }
     })
 
-    // All 10 ticks arrived with one shared episode identity — the animating
-    // slot's operation, not a new operation per frame.
-    expect(frames).toHaveLength(10)
-    const [first] = frames
+    // Subscribing converged immediately on the semantic-fallback aggregate
+    // (pre-flush identity); all 10 ticks then arrived with one shared episode
+    // identity — the animating slot's operation, not a new operation per frame.
+    expect(frames).toHaveLength(11)
+    expect(frames[0].size).toEqual({ width: 200, height: 60 })
+    const first = frames[1]
     expect(first.transitioning).toBe(true)
     expect(first.revision).toBeGreaterThan(0)
     expect(first.operationId).toBeGreaterThan(0)
-    for (const frame of frames) {
+    for (const frame of frames.slice(1)) {
       expect(frame.transitioning).toBe(first.transitioning)
       expect(frame.operationId).toBe(first.operationId)
       expect(frame.revision).toBe(first.revision)
     }
-    expect(frames[9].size).toEqual({ width: 200, height: 70 })
+    expect(frames[10].size).toEqual({ width: 200, height: 70 })
     // No React render on the slot consumer despite 10 frames.
     expect(composerBodyRenders).toBe(rendersBefore)
   })
@@ -112,8 +114,16 @@ describe('useLayoutEpisodeFrame', () => {
     let publishBanner: ((size: LayoutSize) => boolean) | null = null
     const composerFrames: LayoutEpisodeFrame[] = []
 
-    const Publisher = ({ slot, capture }: { slot: string; capture: (fn: (size: LayoutSize) => boolean) => void }) => {
-      const publishVisual = usePublishLayoutVisual(slot)
+    const Publisher = ({
+      slot,
+      participantId,
+      capture
+    }: {
+      slot: string
+      participantId: string
+      capture: (fn: (size: LayoutSize) => boolean) => void
+    }) => {
+      const publishVisual = usePublishLayoutVisual(slot, participantId)
       useEffect(() => {
         capture(publishVisual)
       }, [publishVisual, capture])
@@ -127,14 +137,18 @@ describe('useLayoutEpisodeFrame', () => {
     }
     render(
       <LayoutCoordinatorProvider>
+        <SemanticParticipant id="composer-pub" slot="composer" phase="idle" size={{ width: 200, height: 60 }} />
+        <SemanticParticipant id="banner-pub" slot="banner" phase="idle" size={{ width: 320, height: 24 }} />
         <Publisher
           slot="composer"
+          participantId="composer-pub"
           capture={(fn) => {
             publishComposer = fn
           }}
         />
         <Publisher
           slot="banner"
+          participantId="banner-pub"
           capture={(fn) => {
             publishBanner = fn
           }}
@@ -147,12 +161,15 @@ describe('useLayoutEpisodeFrame', () => {
       publishBanner!({ width: 320, height: 24 })
       publishBanner!({ width: 320, height: 40 })
     })
-    expect(composerFrames).toHaveLength(0)
+    // Subscribing converged immediately on the composer fallback aggregate;
+    // banner frames never disturb the composer tap.
+    expect(composerFrames).toHaveLength(1)
+    expect(composerFrames[0].size).toEqual({ width: 200, height: 60 })
     act(() => {
       publishComposer!({ width: 200, height: 61 })
     })
-    expect(composerFrames).toHaveLength(1)
-    expect(composerFrames[0].size).toEqual({ width: 200, height: 61 })
+    expect(composerFrames).toHaveLength(2)
+    expect(composerFrames[1].size).toEqual({ width: 200, height: 61 })
   })
 
   it('unmount stops delivery', async () => {
@@ -160,7 +177,7 @@ describe('useLayoutEpisodeFrame', () => {
     const frames: LayoutEpisodeFrame[] = []
 
     const Publisher = () => {
-      const publishVisual = usePublishLayoutVisual('composer')
+      const publishVisual = usePublishLayoutVisual('composer', 'composer-pub')
       useEffect(() => {
         publish = publishVisual
       }, [publishVisual])
@@ -174,17 +191,21 @@ describe('useLayoutEpisodeFrame', () => {
     }
     const { rerender } = render(
       <LayoutCoordinatorProvider>
+        <SemanticParticipant id="composer-pub" slot="composer" phase="idle" size={{ width: 200, height: 60 }} />
         <Publisher />
         <Tap />
       </LayoutCoordinatorProvider>
     )
     await flushLayout()
+    // The tap converged on the fallback aggregate at subscribe, then on the
+    // first published frame.
     act(() => {
       publish!({ width: 200, height: 61 })
     })
-    expect(frames).toHaveLength(1)
+    expect(frames).toHaveLength(2)
     rerender(
       <LayoutCoordinatorProvider>
+        <SemanticParticipant id="composer-pub" slot="composer" phase="idle" size={{ width: 200, height: 60 }} />
         <Publisher />
       </LayoutCoordinatorProvider>
     )
@@ -192,7 +213,7 @@ describe('useLayoutEpisodeFrame', () => {
       publish!({ width: 200, height: 62 })
       publish!({ width: 200, height: 63 })
     })
-    expect(frames).toHaveLength(1)
+    expect(frames).toHaveLength(2)
   })
 
   it('a late subscriber converges on the current footprint with live identity', async () => {
@@ -200,7 +221,7 @@ describe('useLayoutEpisodeFrame', () => {
     const lateFrames: LayoutEpisodeFrame[] = []
 
     const Publisher = () => {
-      const publishVisual = usePublishLayoutVisual('composer')
+      const publishVisual = usePublishLayoutVisual('composer', 'composer-island')
       useEffect(() => {
         publish = publishVisual
       }, [publishVisual])
