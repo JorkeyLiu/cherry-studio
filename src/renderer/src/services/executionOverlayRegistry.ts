@@ -51,7 +51,11 @@ export interface ExecutionOverlayHandle {
   id: number
   /** Advance the per-execution sequence; captures a snapshot only when the route has subscribers. */
   notifyDelta: () => number
-  /** Record a successful terminal Main-transaction persist (success/error terminal alike). */
+  /**
+   * Record a successful terminal Main-transaction persist (success/error terminal alike).
+   * First-wins monotonic: a repeat record after a terminal is a no-op without
+   * recapture or emit, keeping the first terminal token, status, and snapshot.
+   */
   recordTerminalPersisted: (status: string) => void
   /** End the execution: drop snapshots, retire terminal retention, stop notifications. */
   dispose: () => void
@@ -218,7 +222,10 @@ export function registerExecutionOverlay(params: RegisterExecutionOverlayParams)
   return {
     id,
     notifyDelta: () => {
-      if (entry.disposed) return entry.seq
+      // Monotonic terminal: after the first terminal ack the entry is frozen.
+      // Post-terminal deltas are no-ops: no snapshot capture, no sequence
+      // advance, no emit. The freeze lasts until handoff/dispose.
+      if (entry.disposed || entry.terminal) return entry.seq
       entry.seq += 1
       // Snapshots are captured only while a consumer subscribes; the local
       // sequence still advances so a later subscriber recomposes from current state.
@@ -232,6 +239,9 @@ export function registerExecutionOverlay(params: RegisterExecutionOverlayParams)
     },
     recordTerminalPersisted: (status: string) => {
       if (entry.disposed) return
+      // First-wins monotonic: a repeat record keeps the first terminal token,
+      // status, and snapshot body unchanged — no recapture, no emit.
+      if (entry.terminal) return
       // Local terminal token only: the per-execution sequence at ack time.
       // Never reads the closure cache — ordering evidence comes from the
       // read-side witness captured before each closure read.
