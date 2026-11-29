@@ -188,7 +188,7 @@ export class BlockManager {
   ) {
     // Local-first: the execution state is updated before any Redux mirror.
     const existing = this.exec.getBlock(blockId)
-    let localAfter: MessageBlock
+    let localAfter: Readonly<MessageBlock>
     if (existing) {
       localAfter = this.exec.applyBlockPatch(blockId, changes) ?? existing
     } else {
@@ -231,7 +231,11 @@ export class BlockManager {
         this.deps.dispatch(withClosureTopics(updateOneBlock({ id: blockId, changes }), this.deps.topicId))
         this.deps.notifyExecutionDelta?.()
       }
-      this.trackSave(this.deps.saveUpdatedBlockToDB(blockId, this.deps.assistantMsgId, this.deps.topicId, localAfter))
+      // Serialization boundary: the DB layer structured-clones the payload
+      // and never mutates it, so the frozen internal ref crosses unchanged.
+      this.trackSave(
+        this.deps.saveUpdatedBlockToDB(blockId, this.deps.assistantMsgId, this.deps.topicId, localAfter as MessageBlock)
+      )
       this._lastBlockType = blockType
     } else {
       this._activeBlockInfo = { id: blockId, type: blockType } // 更新活跃块信息
@@ -254,7 +258,10 @@ export class BlockManager {
     // Local-first: execution fact owns the ordered reference.
     this.exec.upsertBlock(newBlock)
     this.exec.appendBlockReference(newBlock.id)
-    const localBlock = this.exec.getBlock(newBlock.id) ?? newBlock
+    // Dispatch/DB handoff: Redux (`upsertOneBlock`) and the DB layer only
+    // store/serialize the payload without mutating it, so the frozen internal
+    // ref crosses here unchanged.
+    const localBlock = (this.exec.getBlock(newBlock.id) ?? newBlock) as MessageBlock
     const orderedIds = this.exec.getBlockIds()
 
     // Redux is an optional live mirror: only when the message is still loaded.
