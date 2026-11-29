@@ -64,7 +64,7 @@ const createMockCallbacks = (
         []
       ),
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     }),

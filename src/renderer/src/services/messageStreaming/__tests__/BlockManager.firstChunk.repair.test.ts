@@ -10,7 +10,7 @@ describe('BlockManager first-frame immediate vs throttled repair', () => {
   let dispatch: ReturnType<typeof vi.fn>
   let saveUpdatedBlockToDB: ReturnType<typeof vi.fn>
   let throttledBlockUpdate: ReturnType<typeof vi.fn>
-  let flushThrottledBlockUpdate: ReturnType<typeof vi.fn>
+  let flushAllThrottledUpdates: ReturnType<typeof vi.fn>
   let cancelThrottledBlockUpdate: ReturnType<typeof vi.fn>
   let getState: ReturnType<typeof vi.fn>
 
@@ -38,7 +38,7 @@ describe('BlockManager first-frame immediate vs throttled repair', () => {
     dispatch = vi.fn()
     saveUpdatedBlockToDB = vi.fn().mockResolvedValue(undefined)
     throttledBlockUpdate = vi.fn()
-    flushThrottledBlockUpdate = vi.fn()
+    flushAllThrottledUpdates = vi.fn()
     cancelThrottledBlockUpdate = vi.fn()
     getState = vi.fn(() => ({
       messages: { entities: { [assistantMsgId]: { id: assistantMsgId } } },
@@ -56,7 +56,7 @@ describe('BlockManager first-frame immediate vs throttled repair', () => {
       topicId,
       executionState: exec,
       throttledBlockUpdate: throttledBlockUpdate as any,
-      flushThrottledBlockUpdate,
+      flushAllThrottledUpdates,
       cancelThrottledBlockUpdate,
       drainMirrors: vi.fn()
     })
@@ -121,10 +121,10 @@ describe('BlockManager first-frame immediate vs throttled repair', () => {
 
     manager.smartBlockUpdate('b-think', { content: 'hello' }, MessageBlockType.THINKING, false)
     manager.smartBlockUpdate('b-think', { content: 'hello world' }, MessageBlockType.THINKING, false)
-    // only second is in touched set
-    expect((manager as any).touchedThrottledBlocks.has('b-think')).toBe(true)
+    // the throttled second chunk is flushed via the scheduler-owned scope
+    expect(flushAllThrottledUpdates).not.toHaveBeenCalled()
 
     await manager.quiesceWrites()
-    expect(flushThrottledBlockUpdate).toHaveBeenCalledWith('b-think')
+    expect(flushAllThrottledUpdates).toHaveBeenCalledTimes(1)
   })
 })

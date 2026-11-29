@@ -313,7 +313,7 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
         []
       ),
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -338,7 +338,7 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
         []
       ),
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -448,7 +448,7 @@ describe('F2: success-final awaits quiescence', () => {
     mocks.updateMessageAndBlocks.mockResolvedValue({ affectedFileIds: [], remainingReferenceCounts: {} })
   })
 
-  it('quiesce flushes touched throttlers and resolves only after pending writes settle', async () => {
+  it('quiesce flushes all pending writes and resolves only after pending writes settle', async () => {
     const { updateBlocks } = await import('../messageThunk')
     const barrier = new WriteBarrier()
     const gate = deferred<void>()
@@ -468,11 +468,11 @@ describe('F2: success-final awaits quiescence', () => {
         []
       ),
       throttledBlockUpdate: throttledFn,
-      flushThrottledBlockUpdate: flushFn,
+      flushAllThrottledUpdates: flushFn,
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
-    // Throttled-path write marks the block touched; immediate path suspends a write.
+    // Throttled-path write pends in the scheduler; immediate path suspends a write.
     manager.smartBlockUpdate('b-t', { content: 'streaming' }, MessageBlockType.MAIN_TEXT)
     expect(throttledFn).toHaveBeenCalledTimes(1)
     storeState.messageBlocks.entities['b-q'] = { id: 'b-q', messageId: 'assistant-1' }
@@ -484,7 +484,7 @@ describe('F2: success-final awaits quiescence', () => {
     })
     await flushMicrotasks()
     expect(settled).toBe(false)
-    expect(flushFn).toHaveBeenCalledWith('b-t')
+    expect(flushFn).toHaveBeenCalledTimes(1)
     gate.resolve()
     await q
     expect(settled).toBe(true)
@@ -525,7 +525,7 @@ describe('F2: success-final awaits quiescence', () => {
       barrier,
       executionState: new AssistantExecutionState(assistantMsg, []),
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -613,14 +613,14 @@ describe('Ordinary path without attempt/barrier: required flush + drain wiring',
         []
       ),
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: flushFn,
+      flushAllThrottledUpdates: flushFn,
       cancelThrottledBlockUpdate: cancelFn,
       drainMirrors: vi.fn()
     })
     expect(() => manager.smartBlockUpdate('b-legacy', { content: 'x' }, MessageBlockType.MAIN_TEXT, true)).not.toThrow()
     // Redux update still lands and the pending throttle is flushed (never cancelled).
     expect(dispatch).toHaveBeenCalledTimes(1)
-    expect(flushFn).toHaveBeenCalledWith('b-legacy')
+    expect(flushFn).toHaveBeenCalledTimes(1)
     expect(cancelFn).not.toHaveBeenCalled()
   })
 
@@ -641,7 +641,7 @@ describe('Ordinary path without attempt/barrier: required flush + drain wiring',
         []
       ),
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
