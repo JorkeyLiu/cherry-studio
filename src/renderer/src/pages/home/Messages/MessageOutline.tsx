@@ -997,8 +997,9 @@ const MessageOutline: FC<MessageOutlineProps> = ({
 
   // Reading-anchor follow: a changed anchor is always a follow intent (held
   // while the user browses, landed on resume). A row-list change is only
-  // followed while the user is not browsing — `entries` gets a new identity on
-  // every caller render, and streaming must never take over a paused outline.
+  // followed while the user is not browsing — the caller memoizes `entries`
+  // on its items, so a new identity here always means real content change,
+  // and streaming must never take over a paused outline.
   const previousActiveIdRef = useRef<string | null | undefined>(activeId)
   useEffect(() => {
     const anchorChanged = previousActiveIdRef.current !== activeId
