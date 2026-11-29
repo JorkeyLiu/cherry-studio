@@ -15,6 +15,46 @@ function deepCopy<T>(value: T): T {
 }
 
 /**
+ * Recursively freeze JSON-like execution block data: arrays and plain objects
+ * are frozen depth-first (WeakSet-guarded against cycles) and the traversal
+ * returns the same reference.
+ *
+ * Exotic (non-plain, non-array) values are intentionally NOT frozen and keep
+ * their behavior — the execution data contract is JSON-like. Consequently
+ * callers must never place mutable non-JSON-like values (Map/Set/Date, class
+ * instances, or any object with identity/behavior beyond data) into block
+ * data: such a value would be shared mutably across every snapshot that
+ * references its block, defeating the freeze. Frozen blocks are shared by
+ * reference across snapshots; they must only change through the patch APIs
+ * below, which always install a new frozen object (copy-on-write).
+ */
+function deepFreeze<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
+  if (value === null || typeof value !== 'object') {
+    return value
+  }
+  if (seen.has(value)) {
+    return value
+  }
+  seen.add(value)
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      deepFreeze(item, seen)
+    }
+    Object.freeze(value)
+    return value
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) {
+    return value
+  }
+  for (const key of Object.keys(value)) {
+    deepFreeze((value as Record<string, unknown>)[key], seen)
+  }
+  Object.freeze(value)
+  return value
+}
+
+/**
  * Request-local assistant execution state.
  *
  * Every generation (ordinary/loaded or semantic/detached) owns one instance.
@@ -22,6 +62,11 @@ function deepCopy<T>(value: T): T {
  * the latest block per id, and the ordered `message.blocks` reference list.
  * Redux is only an optional mirror; Main remains the DB authority and the
  * resend attempt remains the stale fence.
+ *
+ * Blocks held here are deeply frozen and shared by reference across
+ * snapshots: `getBlock`/`getOrderedBlocks` return read-only views. Mutation
+ * goes only through `upsertBlock`/`applyBlockPatch`, which install a new
+ * frozen object per change.
  */
 export class AssistantExecutionState {
   private message: Message
@@ -36,7 +81,7 @@ export class AssistantExecutionState {
     }
     for (const block of initialBlocks) {
       if (block && typeof (block as { id?: unknown }).id === 'string' && (block as { id: string }).id.length > 0) {
-        this.blocks.set((block as { id: string }).id, deepCopy(block))
+        this.blocks.set((block as { id: string }).id, deepFreeze(deepCopy(block)))
       }
     }
   }
@@ -46,7 +91,8 @@ export class AssistantExecutionState {
     return this.message
   }
 
-  getBlock(id: string): MessageBlock | undefined {
+  /** Latest block by id. Frozen internal reference — read-only. */
+  getBlock(id: string): Readonly<MessageBlock> | undefined {
     return this.blocks.get(id)
   }
 
@@ -55,8 +101,12 @@ export class AssistantExecutionState {
     return [...(this.message.blocks ?? [])]
   }
 
-  /** Latest blocks in `message.blocks` order (missing refs omitted). */
-  getOrderedBlocks(): MessageBlock[] {
+  /**
+   * Latest blocks in `message.blocks` order (missing refs omitted).
+   * Returns the frozen internal references in a frozen array — read-only,
+   * never mutated in place.
+   */
+  getOrderedBlocks(): readonly Readonly<MessageBlock>[] {
     const out: MessageBlock[] = []
     for (const id of this.message.blocks ?? []) {
       const block = this.blocks.get(id)
@@ -64,7 +114,7 @@ export class AssistantExecutionState {
         out.push(block)
       }
     }
-    return out
+    return Object.freeze(out)
   }
 
   getMissingBlockIds(): string[] {
@@ -91,10 +141,10 @@ export class AssistantExecutionState {
       logger.warn('[ExecutionState] upsertBlock skipped: missing id.')
       return
     }
-    this.blocks.set(block.id, deepCopy(block))
+    this.blocks.set(block.id, deepFreeze(deepCopy(block)))
   }
 
-  applyBlockPatch(id: string, patch: Partial<MessageBlock>): MessageBlock | undefined {
+  applyBlockPatch(id: string, patch: Partial<MessageBlock>): Readonly<MessageBlock> | undefined {
     const current = this.blocks.get(id)
     if (!current) {
       return undefined
@@ -106,7 +156,7 @@ export class AssistantExecutionState {
     const next = { ...current, ...safe } as MessageBlock
     next.id = current.id
     next.messageId = current.messageId
-    this.blocks.set(id, next)
+    this.blocks.set(id, deepFreeze(next))
     return next
   }
 
@@ -121,10 +171,18 @@ export class AssistantExecutionState {
     }
   }
 
-  snapshot(): { message: Message; blocks: MessageBlock[]; orderedIds: string[] } {
+  /**
+   * Execution snapshot for overlay notify/delta readers.
+   *
+   * `message` stays an isolated deep copy (the roster array is append-mutated
+   * live via `appendBlockReference`); `blocks` shares the frozen internal
+   * references so every notify no longer pays a full deep copy. Callers must
+   * treat snapshot blocks as read-only.
+   */
+  snapshot(): { message: Message; blocks: readonly Readonly<MessageBlock>[]; orderedIds: string[] } {
     return {
       message: deepCopy(this.message),
-      blocks: this.getOrderedBlocks().map((b) => deepCopy(b)),
+      blocks: this.getOrderedBlocks(),
       orderedIds: [...(this.message.blocks ?? [])]
     }
   }
