@@ -9094,7 +9094,8 @@ const Messages = ({
       if (controller.currentPhase === 'terminal') {
         if (isLoadedRouteCurrent(loadedRouteRef.current, activeBranchId)) return
       } else if (isLoadedRouteCurrent(loadedRouteRef.current, activeBranchId)) {
-        if (controller.isDomProvenanceClean) return
+        // Idle cold-start placed nothing yet, so the fetch pipeline must run.
+        if (controller.currentPhase !== 'idle' && controller.isDomProvenanceClean) return
       }
     }
     const topicIdAtEffect = topic.id
@@ -9127,7 +9128,8 @@ const Messages = ({
       !controller.programmaticOwned &&
       controller.displayedRoute.topicId === topicIdAtEffect &&
       controller.displayedRoute.route === routeAtEffect &&
-      (controller.currentPhase === 'stable' || controller.currentPhase === 'idle') &&
+      // Cold-start idle placed nothing: only stable may skip the fetch pipeline.
+      controller.currentPhase === 'stable' &&
       controller.isDomProvenanceClean
     ) {
       return
