@@ -1,17 +1,25 @@
 /**
- * Per-execution stream write ownership (chat lightweight slice 1).
+ * Per-execution stream write ownership (single pending map + single timer).
  *
- * Locks the structural guarantees of StreamWriteScheduler without any timing
- * or performance claim:
+ * Locks the structural guarantees of the converged StreamWriteScheduler —
+ * one execution-scoped pending record per block plus at most one shared
+ * timer — without any performance claim:
  *
- * - Two executions streaming the SAME block id never share a throttler or
- *   overwrite each other's trailing context (attempt/barrier/route/mirror).
- * - Cancelling/flushing one execution cannot touch another's pending writes.
+ * - Leading is immediate; updates inside the throttle window only replace
+ *   the latest update (latest-wins) and the trailing write fires once the
+ *   window elapses with the last state.
+ * - Multiple dirty blocks share a single timer armed for the earliest dirty
+ *   expiry; the timer fires only due blocks and re-arms for the rest.
+ * - `flush`/`flushAll` write the latest state immediately (never drop);
+ *   `cancel` drops the withheld trailing write + RAF; a later schedule
+ *   starts a fresh leading window.
+ * - Two executions streaming the SAME block id never share pending state or
+ *   overwrite each other's trailing update; each owns its own timer.
  * - Block deletion (`cancelBlockEverywhere`) fans out across every live
  *   scheduler — the only sanctioned cross-execution operation.
- * - `dispose()` cancels pending throttle timers + RAF handles, unregisters
- *   from the live registry, and drops later `schedule` calls (no new write
- *   afterwards); in-flight barrier-tracked DB promises still settle.
+ * - `dispose()` cancels the shared timer + RAF handles, unregisters from
+ *   the live registry, and drops later `schedule` calls; in-flight
+ *   barrier-tracked DB promises still settle.
  * - `flush()` + barrier preserves final-write ordering (trailing write is
  *   tracked, `quiesce()` resolves only after it lands), and a withheld RAF
  *   never blocks quiescence (RAF only mirrors to Redux, never SQLite).
@@ -98,6 +106,7 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     owned.length = 0
     pendingRafs.clear()
     rafSeq = 0
+    vi.useFakeTimers()
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       rafSeq += 1
       pendingRafs.set(rafSeq, cb)
@@ -114,6 +123,7 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     }
     owned.length = 0
     vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 
   function own(h: Harness): Harness {
@@ -121,7 +131,136 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     return h
   }
 
-  it('two executions on the same block keep independent trailing context', () => {
+  it('leading write fires immediately with the execution bindings', () => {
+    const h = own(createScheduler({ resendAttemptId: 'attempt-a', topicId: 't', branchId: 'br-a' }))
+    h.scheduler.schedule('b-1', { content: 'first' })
+    expect(h.writes).toHaveLength(1)
+    expect(h.writes[0]).toMatchObject({
+      id: 'b-1',
+      update: { content: 'first' },
+      target: { resendAttemptId: 'attempt-a', topicId: 't', branchId: 'br-a' }
+    })
+    // A lone leading write leaves no timer behind.
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('window updates are latest-wins: single trailing write with the last state', async () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'first' })
+    h.scheduler.schedule('b-1', { content: 'second' })
+    h.scheduler.schedule('b-1', { content: 'third' })
+    // Leading fired synchronously; intermediates collapsed into one pending.
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }])
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS)
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }, { content: 'third' }])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('multiple dirty blocks share a single timer armed for the earliest expiry', async () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'b1-first' })
+    h.scheduler.schedule('b-1', { content: 'b1-second' })
+    h.scheduler.schedule('b-2', { content: 'b2-first' })
+    h.scheduler.schedule('b-2', { content: 'b2-second' })
+    // Two dirty blocks, one shared timer.
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS)
+    expect(h.writes).toEqual([
+      expect.objectContaining({ id: 'b-1', update: { content: 'b1-first' } }),
+      expect.objectContaining({ id: 'b-2', update: { content: 'b2-first' } }),
+      expect.objectContaining({ id: 'b-1', update: { content: 'b1-second' } }),
+      expect.objectContaining({ id: 'b-2', update: { content: 'b2-second' } })
+    ])
+  })
+
+  it('the timer fires only due blocks and re-arms for the rest', async () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'b1-first' })
+    h.scheduler.schedule('b-1', { content: 'b1-second' })
+    await vi.advanceTimersByTimeAsync(30)
+    // b-2 starts a fresh window while b-1 is still dirty.
+    h.scheduler.schedule('b-2', { content: 'b2-first' })
+    h.scheduler.schedule('b-2', { content: 'b2-second' })
+    await vi.advanceTimersByTimeAsync(20)
+    // b-1's window elapsed; b-2 still has 30ms left.
+    expect(h.writes.map((w) => w.update)).toEqual([
+      { content: 'b1-first' },
+      { content: 'b2-first' },
+      { content: 'b1-second' }
+    ])
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(30)
+    expect(h.writes.map((w) => w.update).at(-1)).toEqual({ content: 'b2-second' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('a new window after expiry leads immediately again', async () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'first' })
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS + 10)
+    h.scheduler.schedule('b-1', { content: 'second-window' })
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }, { content: 'second-window' }])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('flush writes the latest state immediately and clears the timer', async () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'first' })
+    h.scheduler.schedule('b-1', { content: 'second' })
+    h.scheduler.schedule('b-1', { content: 'third' })
+    expect(vi.getTimerCount()).toBe(1)
+    h.scheduler.flush('b-1')
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }, { content: 'third' }])
+    expect(vi.getTimerCount()).toBe(0)
+    // The flushed trailing never fires twice when the window elapses.
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS)
+    expect(h.writes).toHaveLength(2)
+  })
+
+  it('flush on a clean block is a no-op', () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'only' })
+    h.scheduler.flush('b-1')
+    h.scheduler.flush('missing')
+    expect(h.writes).toHaveLength(1)
+  })
+
+  it('flushAll writes every dirty block immediately in first-scheduled order', async () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'b1-first' })
+    h.scheduler.schedule('b-2', { content: 'b2-first' })
+    h.scheduler.schedule('b-1', { content: 'b1-second' })
+    h.scheduler.schedule('b-2', { content: 'b2-second' })
+    h.scheduler.flushAll()
+    expect(h.writes.map((w) => [w.id, w.update])).toEqual([
+      ['b-1', { content: 'b1-first' }],
+      ['b-2', { content: 'b2-first' }],
+      ['b-1', { content: 'b1-second' }],
+      ['b-2', { content: 'b2-second' }]
+    ])
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS)
+    expect(h.writes).toHaveLength(4)
+  })
+
+  it('cancel drops the trailing write and its RAF; the next schedule leads again', async () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'first' })
+    h.scheduler.schedule('b-1', { content: 'second' })
+    expect(pendingRafs.size).toBe(1)
+    h.scheduler.cancel('b-1')
+    expect(pendingRafs.size).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS)
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }])
+    fireRafs()
+    expect(h.mirrors).toHaveLength(0)
+    // Fresh window: the next schedule leads immediately.
+    h.scheduler.schedule('b-1', { content: 'after-cancel' })
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }, { content: 'after-cancel' }])
+  })
+
+  it('two executions on the same block keep independent trailing context and timers', async () => {
     const a = own(createScheduler({ resendAttemptId: 'attempt-a', topicId: 't', branchId: 'br-a' }))
     const b = own(createScheduler({ resendAttemptId: 'attempt-b', topicId: 't', branchId: 'br-b' }))
 
@@ -160,6 +299,17 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     expect(b.writes.map((w) => w.update)).toEqual([{ content: 'b-1' }, { content: 'b-2' }])
     expect(b.writes[1].target.resendAttemptId).toBe('attempt-b')
   })
+
+  it('each execution owns its own timer', () => {
+    const a = own(createScheduler({ resendAttemptId: 'attempt-a' }))
+    const b = own(createScheduler({ resendAttemptId: 'attempt-b' }))
+    a.scheduler.schedule('b-1', { content: 'a-1' })
+    a.scheduler.schedule('b-1', { content: 'a-2' })
+    b.scheduler.schedule('b-1', { content: 'b-1' })
+    b.scheduler.schedule('b-1', { content: 'b-2' })
+    expect(vi.getTimerCount()).toBe(2)
+  })
+
   it('deletion cancel fans out to every live scheduler but a later execution still works', () => {
     const a = own(createScheduler({ resendAttemptId: 'attempt-a' }))
     const b = own(createScheduler({ resendAttemptId: 'attempt-b' }))
@@ -183,7 +333,16 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     expect(c.writes[0].target.resendAttemptId).toBe('attempt-c')
   })
 
-  it('dispose cancels pending RAF/timer, unregisters, and drops later writes', async () => {
+  it('flushAll after a deletion cancel writes nothing', () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'first' })
+    h.scheduler.schedule('b-1', { content: 'second' })
+    cancelBlockEverywhere('b-1')
+    h.scheduler.flushAll()
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }])
+  })
+
+  it('dispose cancels the pending timer + RAF, unregisters, and drops later writes', async () => {
     const liveBefore = liveSchedulerCount()
     const h = own(createScheduler({}))
     expect(liveSchedulerCount()).toBe(liveBefore + 1)
@@ -193,22 +352,27 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     // Leading fired; trailing + RAF mirror still pending.
     expect(h.writes).toHaveLength(1)
     expect(pendingRafs.size).toBe(1)
+    expect(vi.getTimerCount()).toBe(1)
 
     // afterEach also disposes; disposing twice is a no-op by contract.
     h.scheduler.dispose()
     expect(h.scheduler.isDisposed).toBe(true)
     expect(liveSchedulerCount()).toBe(liveBefore)
     expect(pendingRafs.size).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
 
     // Flushing or scheduling after dispose produces nothing, and firing the
     // (cancelled) RAF queue mirrors nothing.
     h.scheduler.flush('b-1')
+    h.scheduler.flushAll()
     h.scheduler.schedule('b-1', { content: 'after-dispose' })
     fireRafs()
     await Promise.resolve()
 
     expect(h.writes).toHaveLength(1)
     expect(h.mirrors).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS * 2)
+    expect(h.writes).toHaveLength(1)
   })
 
   it('flush tracks the trailing write on the barrier, preserving final order', async () => {
@@ -232,11 +396,45 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     })
     // Settle only the leading write: quiescence must still hold for trailing.
     releases[0]()
-    await new Promise((r) => setTimeout(r, 0))
+    await vi.advanceTimersByTimeAsync(0)
     expect(quiesced).toBe(false)
     releases[1]()
     await quiesce
     expect(quiesced).toBe(true)
+  })
+
+  it('rejected writes settle quiescence without an unhandled rejection', async () => {
+    let calls = 0
+    const h = own(
+      createScheduler({
+        writeImpl: () => {
+          calls += 1
+          if (calls === 1) {
+            return Promise.reject(new Error('db async boom'))
+          }
+          throw new Error('db sync boom')
+        }
+      })
+    )
+    // Leading rejects async; the trailing timer write throws synchronously
+    // out of the persistence callback — both must take the same rejected
+    // path: tracked on the barrier, observed, never escaping the caller.
+    h.scheduler.schedule('b-1', { content: 'first' })
+    h.scheduler.schedule('b-1', { content: 'second' })
+    expect(h.writes).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS)
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }, { content: 'second' }])
+    // Quiescence resolves after both rejections settle — never rejects, and
+    // neither rejection surfaces as unhandled (vitest fails the run on
+    // those). The throwing write never breaks the timer loop, so the
+    // scheduler stays live for the next window.
+    await h.barrier.quiesce()
+    expect(h.barrier.pendingCount).toBe(0)
+    // A new window after the rejections: the next schedule leads again.
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS)
+    h.scheduler.schedule('b-1', { content: 'aftermath' })
+    expect(h.writes).toHaveLength(3)
+    await h.barrier.quiesce()
   })
 
   it('a withheld RAF never blocks barrier quiescence', async () => {
@@ -273,6 +471,7 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     expect(h.mirrors).toHaveLength(1)
     expect(h.writes).toHaveLength(1)
   })
+
   it('drainMirrors after cancel or dispose mirrors nothing', async () => {
     const h = own(createScheduler({}))
     h.scheduler.schedule('b-1', { content: 'cancelled' })
@@ -286,6 +485,19 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     fireRafs()
     await Promise.resolve()
     expect(h.mirrors).toHaveLength(0)
+  })
+
+  it('drainMirrors keeps the pending trailing write (DB still fires on time)', async () => {
+    const h = own(createScheduler({}))
+    h.scheduler.schedule('b-1', { content: 'first' })
+    h.scheduler.schedule('b-1', { content: 'second' })
+    h.scheduler.drainMirrors()
+    expect(h.mirrors.map((m) => m.update)).toEqual([{ content: 'first' }])
+    // The trailing DB write is untouched by the drain and still fires.
+    await vi.advanceTimersByTimeAsync(THROTTLE_MS)
+    expect(h.writes.map((w) => w.update)).toEqual([{ content: 'first' }, { content: 'second' }])
+    fireRafs()
+    expect(h.mirrors.map((m) => m.update)).toEqual([{ content: 'first' }, { content: 'second' }])
   })
 
   it('the mirror gate is evaluated when the RAF runs, not at call time', () => {

@@ -17,7 +17,7 @@
  */
 import type { Assistant, Topic } from '@renderer/types'
 import type { Message } from '@renderer/types/newMessage'
-import type { HistoryReferenceMeta } from '@shared/chatDb'
+import type { FetchMessagesWindowStructure, HistoryReferenceMeta } from '@shared/chatDb'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import type { RefObject } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -2479,7 +2479,7 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
    * qualification echoing the request route), so a mounted success proves
    * the production receipt→projection path instead of a structure-less stub.
    */
-  function structuredBundle(req: any, groups: Array<{ id: string; members: string[] }>) {
+  function structuredBundle(req: any, groups: Array<{ id: string; members: string[] }>): FetchMessagesWindowStructure {
     return {
       catalog: groups.map((g) => ({
         id: g.id,
@@ -2869,7 +2869,7 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
     })
     mocks.simulatePassiveKeyUpdate(`topic-${topicB.id}`)
     await act(async () => {})
-    // Switch back while the B read is still pending, then resolve it late.
+    // Switch back while the mount-A read is still pending, then resolve it late.
     await act(async () => {
       rerender(
         <Messages
@@ -2881,14 +2881,14 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       )
     })
     mocks.simulatePassiveKeyUpdate(`topic-${topicA.id}`)
+    // The late response is a full bundled read (structure included), so the
+    // refusal below proves a structured stale arrival publishes nothing.
+    const lateStructure = structuredBundle({ topicId: topicB.id, branchId: null }, [{ id: 's9', members: ['stale-b'] }])
+    const lateResponse = validWindowResponse({ kind: 'latest', topicId: topicB.id }, ['stale-b'], {
+      structure: lateStructure
+    })
     await act(async () => {
-      // The late response is a full bundled read (structure included), so the
-      // refusal below proves a structured stale receipt publishes nothing.
-      resolveRead?.(
-        validWindowResponse({ kind: 'latest', topicId: topicB.id }, ['stale-b'], {
-          structure: structuredBundle({ topicId: topicB.id, branchId: null }, [{ id: 's9', members: ['stale-b'] }])
-        })
-      )
+      resolveRead?.(lateResponse)
     })
     await act(async () => {})
     const calls = mocks.dispatchMock.mock.calls.map((c) => c[0])
@@ -2897,19 +2897,19 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
     expect(rebases.length).toBe(0)
     expect(JSON.stringify(calls)).not.toContain('stale-b')
     expect(screen.getByTestId('message-context-menu')).toHaveAttribute('data-topic-id', topicA.id)
-    // The refused read was bundled (structure requested and delivered), and
-    // its projection was publishable — yet never published: the only chrome
-    // publisher runs inside onPublish inside the guarded commit, which never
-    // ran for this receipt (zero rebases above).
-    const bReq = mocks.fetchMessagesWindow.mock.calls.map((c) => c[0]).find((r: any) => r?.topicId === topicB.id)
-    expect(bReq?.includeStructure).toBe(true)
-    const late = receipts.find((r) => r?.topicId === topicB.id)
-    expect(late).toBeDefined()
+    // No B read is ever in flight (the A->B switch issues no second read
+    // while mount-A's bundled latest is still pending), so there is no B
+    // request to assert bundling on. The superseded late arrival is refused:
+    // the chrome below is computable from the late response yet was never
+    // published (zero rebases above).
     const { projectCommittedChromeFromStructure } = await import('@renderer/utils/routeCommittedChrome')
+    // The bundled response really carries the structure (runtime pin); the
+    // typed value below is the same reference.
+    expect(lateResponse.structure).toBe(lateStructure)
     const refused = projectCommittedChromeFromStructure({
       topicId: topicB.id,
       branchId: null,
-      structure: late.response.structure
+      structure: lateStructure
     })
     expect(refused?.segments.map((s) => s.id)).toEqual(['s9'])
   })
@@ -3259,11 +3259,27 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       const read = new Promise<any>((resolve) => {
         resolveRead = resolve
       })
-      let requested: any = null
+      let mountRequested: any = null
       mocks.fetchMessagesWindow.mockImplementation((req: any) => {
-        requested = req
+        // Per-request responses behind one gate: the mount bundled latest
+        // stays pending while the event arrives; the event's around read
+        // serializes behind it in the per-topic queue and is served
+        // kind-consistently once the first read settles.
+        if (req?.kind === 'around') return Promise.resolve(aroundWindowResponse(req, [OLD, TARGET, TAIL]))
+        mountRequested = req
         return read
       })
+      // The FULL-path ensure builds its around request through the loader
+      // builder seam (a bare vi.fn() in this file); mirror the production
+      // bounds so the joined event's queued around read validates.
+      const loaderMod = await import('@renderer/pages/home/Messages/messageNavigationLoader')
+      vi.mocked(loaderMod.buildNavigationAroundRequest).mockReturnValueOnce({
+        kind: 'around',
+        topicId: topic.id,
+        anchorMessageId: TARGET,
+        before: 10,
+        after: 19
+      } as any)
       const view = () => (
         <Messages
           assistant={assistant}
@@ -3274,10 +3290,19 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       )
       const { rerender } = render(view())
       await act(async () => {})
-      expect(mocks.fetchMessagesWindow).not.toHaveBeenCalled()
+      // Deferred bootstrap still single-flights the mount read: exactly one
+      // bundled first read (latest + structure), pending-gated. The matching
+      // event below joins it instead of firing a competing read.
+      expect(mocks.fetchMessagesWindow).toHaveBeenCalledTimes(1)
+      const firstReq = mocks.fetchMessagesWindow.mock.calls[0]?.[0]
+      expect(firstReq?.kind).toBe('latest')
+      expect(firstReq?.includeStructure).toBe(true)
 
-      // The event claims the exact pending identity before bootstrap's read
-      // becomes ready. Clearing read-busy must not start a duplicate PREPARE.
+      // The event claims the exact pending identity while the bundled first
+      // read is still pending: it joins that session (no duplicate PREPARE),
+      // and its own around read serializes behind the in-flight first read —
+      // no competing fetch while pending. Clearing read-busy must not start
+      // a duplicate PREPARE either.
       const eventPromise = mocks.eventHandlers['NAVIGATE_TO_MESSAGE'](TARGET)
       await waitFor(() => expect(mocks.fetchMessagesWindow).toHaveBeenCalledTimes(1))
       mocks.pendingWindowReads = {}
@@ -3286,9 +3311,18 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       })
       expect(mocks.fetchMessagesWindow).toHaveBeenCalledTimes(1)
       expect(mocks.navigationBegins.slice(beginsAt).filter((entry) => entry.stage === 'prepare')).toHaveLength(0)
-
       await act(async () => {
-        resolveRead?.(aroundWindowResponse(requested, [OLD, TARGET, TAIL]))
+        // The mount request is latest: resolve it kind-consistently with the
+        // structure the mount commit requires (an around response would fail
+        // kind validation). The queued around read is served separately by
+        // the kind-based fetch seam above.
+        resolveRead?.(
+          validWindowResponse(mountRequested, [OLD, TARGET, TAIL], {
+            structure: structuredBundle({ topicId: topic.id, branchId: null }, [
+              { id: 's1', members: [OLD, TARGET, TAIL] }
+            ])
+          })
+        )
       })
       commitProjection([OLD, TARGET, TAIL], topic.id)
       await act(async () => {

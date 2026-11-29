@@ -54,7 +54,7 @@ import type {
 import { fileLock } from '../FileLock'
 import type { SendDiagnosticsContext } from './sendTimingDiagnostics'
 import { SqliteMessageDataSource } from './SqliteMessageDataSource'
-import type { BlockWriteRouteContext, MessageDataSource, UpdateAckPersistedHook } from './types'
+import type { BlockWriteRouteContext, MessageDataSource, MessageWriteOptions, UpdateAckPersistedHook } from './types'
 
 interface FileCountSource {
   updateFileCount(fileId: string, delta: number, deleteIfZero?: boolean): Promise<void>
@@ -197,7 +197,8 @@ class DbService implements MessageDataSource {
     insertIndex?: number,
     sendContext?: SendDiagnosticsContext,
     resendAttemptId?: string,
-    branchId?: string | null
+    branchId?: string | null,
+    options?: MessageWriteOptions
   ) {
     return this.ordinarySource.appendMessage(
       topicId,
@@ -206,7 +207,8 @@ class DbService implements MessageDataSource {
       insertIndex,
       sendContext,
       resendAttemptId,
-      branchId
+      branchId,
+      options
     )
   }
   updateMessage(
@@ -214,9 +216,10 @@ class DbService implements MessageDataSource {
     messageId: string,
     updates: Partial<Message>,
     resendAttemptId?: string,
-    branchId?: string | null
+    branchId?: string | null,
+    options?: MessageWriteOptions
   ) {
-    return this.ordinarySource.updateMessage(topicId, messageId, updates, resendAttemptId, branchId)
+    return this.ordinarySource.updateMessage(topicId, messageId, updates, resendAttemptId, branchId, options)
   }
   /**
    * Conditional usage-only write (optional prompt-token estimate). Delegates to
@@ -239,7 +242,8 @@ class DbService implements MessageDataSource {
     blockIdsToDelete: string[] = [],
     resendAttemptId?: string,
     branchId?: string | null,
-    onAckPersisted?: UpdateAckPersistedHook
+    onAckPersisted?: UpdateAckPersistedHook,
+    options?: MessageWriteOptions
   ): Promise<UpdateMessageAndBlocksResponse> {
     return this.ordinarySource.updateMessageAndBlocks(
       topicId,
@@ -248,7 +252,8 @@ class DbService implements MessageDataSource {
       blockIdsToDelete,
       resendAttemptId,
       branchId,
-      onAckPersisted
+      onAckPersisted,
+      options
     )
   }
   selectAnswerMessage(

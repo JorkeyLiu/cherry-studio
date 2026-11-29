@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => {
   const loadWholeTopicSnapshot = vi.fn()
   let activeBranchId: string | null = null
   let updatedAt: string | undefined = 't0'
+  // Frozen legacy field: the component must NOT read this anymore.
+  let legacyUpdatedAt: string | undefined = 'legacy-frozen'
   return {
     onNavigate,
     loadWholeTopicSnapshot,
@@ -26,6 +28,10 @@ const mocks = vi.hoisted(() => {
     getUpdatedAt: () => updatedAt,
     setUpdatedAt: (v: string | undefined) => {
       updatedAt = v
+    },
+    getLegacyUpdatedAt: () => legacyUpdatedAt,
+    setLegacyUpdatedAt: (v: string | undefined) => {
+      legacyUpdatedAt = v
     }
   }
 })
@@ -47,11 +53,14 @@ vi.mock('react-redux', () => ({
         assistants: [
           {
             topics: [
-              { id: 'topic-1', updatedAt: mocks.getUpdatedAt() },
-              { id: 'topic-2', updatedAt: 't0' }
+              { id: 'topic-1', updatedAt: mocks.getLegacyUpdatedAt() },
+              { id: 'topic-2', updatedAt: 'legacy-frozen' }
             ]
           }
         ]
+      },
+      topicActivity: {
+        updatedAtByTopic: { 'topic-1': mocks.getUpdatedAt(), 'topic-2': 't0' }
       }
     })
 }))
@@ -253,6 +262,7 @@ describe('ConversationNavigation whole-route user list', () => {
     vi.clearAllMocks()
     mocks.setActiveBranchId(null)
     mocks.setUpdatedAt('t0')
+    mocks.setLegacyUpdatedAt('legacy-frozen')
   })
 
   it('lists ALL user messages in chronological order and click navigates by stable ID', async () => {
@@ -803,6 +813,33 @@ describe('ConversationNavigation whole-route user list', () => {
     expect(await screen.findByTestId('conversation-nav-item-u2', {}, { timeout: 5000 })).toBeTruthy()
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(2)
     // The existing row is still there: the refetch is additive, not a reset.
+    expect(screen.getByTestId('conversation-nav-item-u1')).toBeTruthy()
+  })
+
+  it('ignores frozen legacy topic.updatedAt writes and refetches on activity-clock bumps', async () => {
+    const blocks = [textBlock('b1', 'u1', 'First question')]
+    mocks.loadWholeTopicSnapshot.mockResolvedValue({
+      messages: [userMsg('u1', ['b1'])],
+      blocks,
+      blocksById: new Map(blocks.map((b) => [(b as { id: string }).id, b]))
+    })
+
+    const { rerender } = render(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    await screen.findByTestId('conversation-nav-item-u1')
+    expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(1)
+
+    // A write to the frozen legacy field is invisible to the outline: no
+    // refetch follows even past the debounce window.
+    mocks.setLegacyUpdatedAt('legacy-stale-write')
+    rerender(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    await new Promise((r) => setTimeout(r, 500))
+    expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(1)
+
+    // The activity-clock bump is the sole authority signal: same-route
+    // debounced refetch.
+    mocks.setUpdatedAt('t1')
+    rerender(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    await waitFor(() => expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(2), { timeout: 5000 })
     expect(screen.getByTestId('conversation-nav-item-u1')).toBeTruthy()
   })
 

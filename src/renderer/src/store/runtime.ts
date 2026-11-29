@@ -17,13 +17,11 @@
 import type { PayloadAction } from '@reduxjs/toolkit'
 import { createSlice } from '@reduxjs/toolkit'
 import { AppLogo, UserAvatar } from '@renderer/config/env'
-import type { Topic } from '@renderer/types'
 import type { UpdateInfo } from 'builder-util-runtime'
 
 export interface ChatState {
   isMultiSelectMode: boolean
   selectedMessageIds: string[]
-  activeTopic: Topic | null
   /** topic ids that are currently being renamed */
   renamingTopics: string[]
   /** topic ids that are newly renamed */
@@ -87,7 +85,6 @@ const initialState: RuntimeState = {
   chat: {
     isMultiSelectMode: false,
     selectedMessageIds: [],
-    activeTopic: null,
     renamingTopics: [],
     newlyRenamedTopics: []
   },
@@ -136,10 +133,6 @@ const runtimeSlice = createSlice({
     setSelectedMessageIds: (state, action: PayloadAction<string[]>) => {
       state.chat.selectedMessageIds = action.payload
     },
-    setActiveTopic: (state, action: PayloadAction<Topic>) => {
-      // @ts-ignore ts2589 false positive
-      state.chat.activeTopic = action.payload
-    },
     setRenamingTopics: (state, action: PayloadAction<string[]>) => {
       state.chat.renamingTopics = action.payload
     },
@@ -173,7 +166,6 @@ export const {
   // Chat related actions
   toggleMultiSelectMode,
   setSelectedMessageIds,
-  setActiveTopic,
   setRenamingTopics,
   setNewlyRenamedTopics,
   startLoadingAction,

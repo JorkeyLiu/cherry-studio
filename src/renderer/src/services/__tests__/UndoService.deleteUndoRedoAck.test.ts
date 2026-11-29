@@ -176,7 +176,7 @@ describe('delete → undo → redo with batch insertion ack (real store, real gu
     store.dispatch(pushUndoAction(deleteAction))
 
     const { executeUndo, executeRedo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch as any, store.getState as any)
+    const undone = await executeUndo(store.dispatch as any, store.getState as any, null)
     expect(undone.status === 'success' ? undone.action.type : null).toBe('delete')
     // Undo restored rows AND installed Main capability atomically.
     expect((store.getState() as any).messages.messageIdsByTopic[topicId]).toEqual(['u1', 'a1'])
@@ -201,7 +201,7 @@ describe('delete → undo → redo with batch insertion ack (real store, real gu
     // Redo re-deletes through the ORIGINAL guard (no bypass): exactly one Main call.
     mocks.deleteMessagesWithDependents.mockClear()
     mocks.deleteMessagesWithDependents.mockResolvedValue(deleteResponse)
-    const redone = await executeRedo(store.dispatch as any, store.getState as any)
+    const redone = await executeRedo(store.dispatch as any, store.getState as any, null)
     expect(redone.status === 'success' ? redone.action.type : null).toBe('delete')
     expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledTimes(1)
     expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledWith(topicId, ['u1'], null)

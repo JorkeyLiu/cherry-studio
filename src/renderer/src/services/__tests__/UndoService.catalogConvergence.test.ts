@@ -224,7 +224,7 @@ describe('UndoService catalog convergence (real store, real helpers)', () => {
     )
 
     const { executeUndo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch as any, store.getState as any)
+    const undone = await executeUndo(store.dispatch as any, store.getState as any, null)
 
     // Authority success: history stays advanced (never rolled back to CONFLICT).
     expect(undone.status === 'success' ? undone.action.type : null).toBe('delete')
@@ -320,7 +320,7 @@ describe('UndoService catalog convergence (real store, real helpers)', () => {
     )
 
     const { executeUndo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch as any, store.getState as any)
+    const undone = await executeUndo(store.dispatch as any, store.getState as any, null)
 
     expect(undone.status === 'success' ? undone.action.type : null).toBe('cut_paste')
     expect((store.getState() as any).undoStack.undoStack.length).toBe(0)
@@ -391,7 +391,7 @@ describe('UndoService catalog convergence (real store, real helpers)', () => {
     )
 
     const { executeUndo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch as any, store.getState as any)
+    const undone = await executeUndo(store.dispatch as any, store.getState as any, null)
 
     expect(undone.status === 'success' ? undone.action.type : null).toBe('paste')
     expect((store.getState() as any).undoStack.undoStack.length).toBe(0)
@@ -448,7 +448,7 @@ describe('UndoService catalog convergence (real store, real helpers)', () => {
     expect((store.getState() as any).undoStack.redoStack.length).toBe(1)
 
     const { executeRedo } = await import('../UndoService')
-    const redone = await executeRedo(store.dispatch as any, store.getState as any)
+    const redone = await executeRedo(store.dispatch as any, store.getState as any, null)
 
     expect(redone.status === 'success' ? redone.action.type : null).toBe('paste')
     expect((store.getState() as any).undoStack.redoStack.length).toBe(0)
@@ -485,7 +485,7 @@ describe('UndoService catalog convergence (real store, real helpers)', () => {
     )
 
     const { executeUndo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch as any, store.getState as any)
+    const undone = await executeUndo(store.dispatch as any, store.getState as any, null)
 
     expect(undone.status).toBe('failed')
     // History rolled back for precommit failure (safe to retry, no commit).

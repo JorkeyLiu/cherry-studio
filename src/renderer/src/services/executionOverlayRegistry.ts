@@ -11,7 +11,8 @@ const logger = loggerService.withContext('ExecutionOverlay')
  * is pinned to a fixed route + assistant message + resend attempt, carries a
  * unique local execution id and a per-execution monotonic sequence, and holds
  * only immutable snapshots captured from its own `AssistantExecutionState`
- * (copy-on-write there; deep-copied here on capture).
+ * (copy-on-write frozen refs shared there; stored by reference here on
+ * capture — never deep-copied).
  *
  * Rules (no Main authority stamps, no new timers):
  * - Notification piggybacks the existing streaming cadence (throttle/RAF
@@ -43,15 +44,19 @@ export interface RegisterExecutionOverlayParams {
   route: string | null
   messageId: string
   resendAttemptId?: string
-  /** Immutable snapshot supplier (deep copy at capture time). */
-  snapshot: () => { blocks: MessageBlock[] }
+  /** Immutable snapshot supplier (frozen shared block refs; message/roster stay isolated copies). */
+  snapshot: () => { blocks: readonly Readonly<MessageBlock>[] }
 }
 
 export interface ExecutionOverlayHandle {
   id: number
   /** Advance the per-execution sequence; captures a snapshot only when the route has subscribers. */
   notifyDelta: () => number
-  /** Record a successful terminal Main-transaction persist (success/error terminal alike). */
+  /**
+   * Record a successful terminal Main-transaction persist (success/error terminal alike).
+   * First-wins monotonic: a repeat record after a terminal is a no-op without
+   * recapture or emit, keeping the first terminal token, status, and snapshot.
+   */
   recordTerminalPersisted: (status: string) => void
   /** End the execution: drop snapshots, retire terminal retention, stop notifications. */
   dispose: () => void
@@ -66,10 +71,10 @@ interface Entry {
   messageId: string
   resendAttemptId?: string
   seq: number
-  snapshotBlocks: Map<string, MessageBlock> | null
+  snapshotBlocks: Map<string, Readonly<MessageBlock>> | null
   terminal: { status: string; terminalSeq: number } | null
   disposed: boolean
-  snapshot: () => { blocks: MessageBlock[] }
+  snapshot: () => { blocks: readonly Readonly<MessageBlock>[] }
 }
 
 const MAX_RETAINED_TERMINALS_PER_ROUTE = 2
@@ -79,7 +84,10 @@ let nextOrder = 1
 const entries = new Map<number, Entry>()
 const routeVersions = new Map<string, number>()
 const listeners = new Map<string, Set<() => void>>()
-const composedCache = new Map<string, { version: number; memberKey: string; result: Map<string, MessageBlock> }>()
+const composedCache = new Map<
+  string,
+  { version: number; memberKey: string; result: Map<string, Readonly<MessageBlock>> }
+>()
 
 /** Test/diagnostic reset: drops every entry, version, listener, and composed cache. */
 export function resetExecutionOverlayForTests(): void {
@@ -203,7 +211,7 @@ export function registerExecutionOverlay(params: RegisterExecutionOverlayParams)
   const capture = (): void => {
     try {
       const snap = entry.snapshot()
-      const map = new Map<string, MessageBlock>()
+      const map = new Map<string, Readonly<MessageBlock>>()
       for (const block of snap.blocks ?? []) {
         if (block && typeof (block as { id?: unknown }).id === 'string') {
           map.set((block as { id: string }).id, block)
@@ -218,7 +226,10 @@ export function registerExecutionOverlay(params: RegisterExecutionOverlayParams)
   return {
     id,
     notifyDelta: () => {
-      if (entry.disposed) return entry.seq
+      // Monotonic terminal: after the first terminal ack the entry is frozen.
+      // Post-terminal deltas are no-ops: no snapshot capture, no sequence
+      // advance, no emit. The freeze lasts until handoff/dispose.
+      if (entry.disposed || entry.terminal) return entry.seq
       entry.seq += 1
       // Snapshots are captured only while a consumer subscribes; the local
       // sequence still advances so a later subscriber recomposes from current state.
@@ -232,6 +243,9 @@ export function registerExecutionOverlay(params: RegisterExecutionOverlayParams)
     },
     recordTerminalPersisted: (status: string) => {
       if (entry.disposed) return
+      // First-wins monotonic: a repeat record keeps the first terminal token,
+      // status, and snapshot body unchanged — no recapture, no emit.
+      if (entry.terminal) return
       // Local terminal token only: the per-execution sequence at ack time.
       // Never reads the closure cache — ordering evidence comes from the
       // read-side witness captured before each closure read.
@@ -272,7 +286,7 @@ export function registerExecutionOverlay(params: RegisterExecutionOverlayParams)
 export function getComposedOverlayBlocks(
   routeKey: string,
   acceptedMemberBlockIds: readonly string[]
-): Map<string, MessageBlock> {
+): Map<string, Readonly<MessageBlock>> {
   const version = getExecutionOverlayVersion(routeKey)
   const memberKey = acceptedMemberBlockIds.join('\u0000')
   const cached = composedCache.get(routeKey)
@@ -280,8 +294,8 @@ export function getComposedOverlayBlocks(
     return cached.result
   }
   const wanted = new Set(acceptedMemberBlockIds)
-  const active = new Map<string, MessageBlock>()
-  const terminal = new Map<string, MessageBlock>()
+  const active = new Map<string, Readonly<MessageBlock>>()
+  const terminal = new Map<string, Readonly<MessageBlock>>()
   for (const entry of Array.from(entries.values()).sort((a, b) => a.order - b.order)) {
     // A disposed-but-retained terminal still composes while subscribed: the
     // handoff window keeps the terminal body on screen (no flash/revert)
@@ -295,7 +309,7 @@ export function getComposedOverlayBlocks(
       }
     }
   }
-  const result = new Map<string, MessageBlock>(terminal)
+  const result = new Map<string, Readonly<MessageBlock>>(terminal)
   for (const [blockId, block] of active) {
     result.set(blockId, block)
   }

@@ -101,6 +101,22 @@ export interface MessageExchange {
 }
 
 /**
+ * Per-write activity-clock control for message write operations.
+ *
+ * `touchActivity` gates ONLY the `updateTopicUpdatedAt` dispatch that marks
+ * the topic as user-active. It defaults to true: ordinary user-visible changes
+ * (send handover writes, edits, deletions, selections) always bump the
+ * clock. Execution-internal writes (send-path stub appends covered by the
+ * handover touch, streaming intermediate/final writes) pass false so one
+ * user intent produces exactly one clock value. It never suppresses the
+ * runtime topic-ordering note: successful append/updateMessage/
+ * updateMessageAndBlocks always report the write via `noteTopicMessageWrite`.
+ */
+export interface MessageWriteOptions {
+  touchActivity?: boolean
+}
+
+/**
  * Unified interface for message data operations
  * Implementations can be backed by Dexie, IPC, or other storage mechanisms
  */
@@ -144,18 +160,19 @@ export interface MessageDataSource {
     insertIndex?: number,
     sendContext?: SendDiagnosticsContext,
     resendAttemptId?: string,
-    branchId?: BranchRoute
+    branchId?: BranchRoute,
+    options?: MessageWriteOptions
   ): Promise<AppendMessageResponse>
 
   /**
    * Update an existing message in one route
-   */
   updateMessage(
     topicId: string,
     messageId: string,
     updates: Partial<Message>,
     resendAttemptId?: string,
-    branchId?: BranchRoute
+    branchId?: BranchRoute,
+    options?: MessageWriteOptions
   ): Promise<void>
 
   /**
@@ -178,7 +195,8 @@ export interface MessageDataSource {
     blockIdsToDelete?: string[],
     resendAttemptId?: string,
     branchId?: BranchRoute,
-    onAckPersisted?: UpdateAckPersistedHook
+    onAckPersisted?: UpdateAckPersistedHook,
+    options?: MessageWriteOptions
   ): Promise<UpdateMessageAndBlocksResponse>
 
   /**

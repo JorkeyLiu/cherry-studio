@@ -110,9 +110,9 @@ vi.mock('@renderer/store', () => ({
   default: { dispatch: mockDispatch }
 }))
 
-vi.mock('@renderer/store/assistants', () => ({
+vi.mock('@renderer/store/topicActivity', () => ({
   updateTopicUpdatedAt: vi.fn((payload: { topicId: string }) => ({
-    type: 'assistants/updateTopicUpdatedAt',
+    type: 'topicActivity/updateTopicUpdatedAt',
     payload
   }))
 }))
@@ -747,6 +747,72 @@ describe('SqliteMessageDataSource', () => {
   })
 
   // =========================================================================
+  // Frozen executionState snapshot → wire boundary
+  // =========================================================================
+
+  describe('frozen snapshot wire boundary', () => {
+    const deepFreeze = <T>(value: T): T => {
+      if (value !== null && typeof value === 'object') {
+        for (const v of Object.values(value)) deepFreeze(v)
+        Object.freeze(value)
+      }
+      return value
+    }
+
+    it('detaches frozen snapshot inputs: source untouched, wire deep-equal with fresh references', async () => {
+      api.appendMessage.mockResolvedValue(ackResult('m-1'))
+      api.updateSingleBlock.mockResolvedValue(successResult(null))
+      api.bulkAddBlocks.mockResolvedValue(successResult(null))
+      // A frozen executionState-style snapshot: top level and nested frozen.
+      const message = deepFreeze({ id: 'm-1', role: 'assistant', content: { text: 'hi', items: [1, 2] } })
+      const blocks = deepFreeze([{ id: 'b-1', messageId: 'm-1', content: { text: 'hi' } }])
+      const updates = deepFreeze({ content: { text: 'edited' } })
+      const messageJson = JSON.parse(JSON.stringify(message))
+      const blocksJson = JSON.parse(JSON.stringify(blocks))
+      const updatesJson = JSON.parse(JSON.stringify(updates))
+      expect(Object.isFrozen(message)).toBe(true)
+
+      await ds.appendMessage('topic-1', message as any, blocks as any)
+      await ds.updateSingleBlock('b-1', updates as any)
+      await ds.bulkAddBlocks(blocks as any)
+
+      // Source snapshots are unchanged and still frozen.
+      expect(message).toEqual(messageJson)
+      expect(blocks).toEqual(blocksJson)
+      expect(updates).toEqual(updatesJson)
+      expect(Object.isFrozen(message)).toBe(true)
+      expect(Object.isFrozen(blocks)).toBe(true)
+
+      // Wire payloads are deep-equal but fully detached (top level + nested).
+      const appendReq = api.appendMessage.mock.calls[0][0] as any
+      expect(appendReq.message).toEqual(messageJson)
+      expect(appendReq.message).not.toBe(message)
+      expect(appendReq.message.content).not.toBe((message as any).content)
+      expect(appendReq.blocks).toEqual(blocksJson)
+      expect(appendReq.blocks).not.toBe(blocks)
+      expect(appendReq.blocks[0].content).not.toBe((blocks as any)[0].content)
+      const updateReq = api.updateSingleBlock.mock.calls[0][0] as any
+      expect(updateReq.blockId).toBe('b-1')
+      expect(updateReq.updates).toEqual(updatesJson)
+      expect(updateReq.updates).not.toBe(updates)
+      expect(updateReq.updates.content).not.toBe((updates as any).content)
+      const bulkReq = api.bulkAddBlocks.mock.calls[0][0] as any
+      expect(bulkReq.blocks).toEqual(blocksJson)
+      expect(bulkReq.blocks).not.toBe(blocks)
+
+      // Wire objects are unfrozen working copies: mutating them never reaches the source.
+      expect(Object.isFrozen(appendReq.message)).toBe(false)
+      appendReq.message.content.text = 'mutated'
+      appendReq.blocks[0].content.text = 'mutated'
+      updateReq.updates.content.text = 'mutated'
+      bulkReq.blocks[0].content.text = 'mutated'
+      expect((message as any).content.text).toBe('hi')
+      expect((blocks as any)[0].content.text).toBe('hi')
+      expect((updates as any).content.text).toBe('edited')
+    })
+  })
+
+  // =========================================================================
   // Unsupported JSON values reject locally
   // =========================================================================
 
@@ -973,7 +1039,7 @@ describe('SqliteMessageDataSource', () => {
       expect(callTypes).toEqual(
         expect.arrayContaining([
           'residentRegistry/invalidateForDeletion',
-          'assistants/updateTopicUpdatedAt',
+          'topicActivity/updateTopicUpdatedAt',
           'topicBranch/branchesRemoved'
         ])
       )
@@ -1343,6 +1409,37 @@ describe('SqliteMessageDataSource', () => {
         })
       )
       await dispatchesAfter(() => ds.updateMessageAndBlocks('t-1', { id: 'm-1' } as any, []))
+    })
+
+    it('does NOT dispatch after appendMessage with touchActivity:false', async () => {
+      api.appendMessage.mockResolvedValue(ackResult('m-1'))
+      await doesNotDispatchAfter(() =>
+        ds.appendMessage('t-1', { id: 'm-1' } as any, [], undefined, undefined, undefined, undefined, {
+          touchActivity: false
+        })
+      )
+    })
+
+    it('does NOT dispatch after updateMessage with touchActivity:false', async () => {
+      api.updateMessage.mockResolvedValue(successResult(null))
+      await doesNotDispatchAfter(() =>
+        ds.updateMessage('t-1', 'm-1', {} as any, undefined, undefined, { touchActivity: false })
+      )
+    })
+
+    it('does NOT dispatch after updateMessageAndBlocks with touchActivity:false', async () => {
+      api.updateMessageAndBlocks.mockResolvedValue(
+        successResult({
+          affectedFileIds: [],
+          remainingReferenceCounts: {},
+          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] }
+        })
+      )
+      await doesNotDispatchAfter(() =>
+        ds.updateMessageAndBlocks('t-1', { id: 'm-1' } as any, [], [], undefined, undefined, undefined, {
+          touchActivity: false
+        })
+      )
     })
 
     it('dispatches EXACTLY ONCE after selectAnswerMessage (one timestamp per logical selection)', async () => {

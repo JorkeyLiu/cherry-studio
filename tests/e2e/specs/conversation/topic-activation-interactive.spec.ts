@@ -30,6 +30,7 @@
  */
 
 import { expect, test } from '../../fixtures/electron.fixture'
+import { ensureComposerExpanded } from '../../utils/composer'
 
 const DISPLAY_LIMIT = 20
 const SMALL_TOTAL = 6
@@ -286,6 +287,7 @@ async function waitForBoundedInteractive(page: any, topicId: string, expectedIds
 }
 
 async function expectInputEditableWhileBlocked(page: any): Promise<void> {
+  await ensureComposerExpanded(page)
   const textarea = page.locator('.inputbar textarea, textarea[placeholder]').first()
   await expect(textarea).toBeVisible({ timeout: 15000 })
   await expect(textarea).toBeEnabled({ timeout: 15000 })

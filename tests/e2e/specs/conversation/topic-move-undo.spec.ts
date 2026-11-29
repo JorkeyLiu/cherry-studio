@@ -25,7 +25,7 @@ async function getState(page: Page) {
   return page.evaluate(() => {
     const state = (window as any).store.getState()
     const assistants = state.assistants.assistants
-    const activeTopic = state.runtime.chat.activeTopic
+    const activeTopicId = state.messages?.currentTopicId || ''
     return {
       assistants: assistants.map((assistant: any) => ({
         id: assistant.id,
@@ -33,7 +33,7 @@ async function getState(page: Page) {
         topicIds: (assistant.topics || []).map((topic: any) => topic.id),
         topics: (assistant.topics || []).map((topic: any) => ({ id: topic.id, name: topic.name }))
       })),
-      activeTopicId: activeTopic?.id || ''
+      activeTopicId
     }
   })
 }
@@ -88,7 +88,7 @@ async function createTopicFromUI(page: Page, assistantId: string, expectedCount:
     ({ assistantId, expectedCount }) => {
       const state = (window as any).store?.getState()
       const assistant = state?.assistants?.assistants?.find((item: any) => item.id === assistantId)
-      return (state?.runtime?.chat?.activeTopic?.id || '') !== '' && (assistant?.topics?.length || 0) >= expectedCount
+      return (state?.messages?.currentTopicId || '') !== '' && (assistant?.topics?.length || 0) >= expectedCount
     },
     { assistantId, expectedCount }
   )
@@ -108,9 +108,13 @@ async function createTopicFromUI(page: Page, assistantId: string, expectedCount:
 async function createSecondAssistantViaUI(page: Page): Promise<{ id: string; name: string }> {
   const before = await getState(page)
   const assistantName = `E2E Move Target ${Date.now()}`
-  // LOCK-NAV: the assistant list panel always renders; no tab switching needed.
-  await expect(page.locator('.assistants-tab')).toBeVisible()
-  await page.getByRole('button', { name: 'Add Assistant', exact: true }).click()
+  // Unified sidebar: .assistants-tab only mounts inside the temporary
+  // [data-testid=assistant-switcher] Popover — open the drawer first, then
+  // use the existing assistant-add/agent real entry.
+  await page.getByTestId('assistant-switcher').click()
+  const drawerList = page.locator('.assistants-tab')
+  await expect(drawerList).toBeVisible()
+  await drawerList.getByRole('button', { name: 'Add Assistant', exact: true }).click()
   const search = page.getByPlaceholder('Search assistants...')
   await search.fill(assistantName)
   const customPreset = page.locator('.agent-item').filter({ hasText: assistantName }).first()
@@ -134,20 +138,27 @@ async function createSecondAssistantViaUI(page: Page): Promise<{ id: string; nam
 }
 
 /**
- * LOCK-NAV: activate an assistant by clicking its row in the always-rendered
- * assistant list panel. There is no Assistants tab to switch to.
+ * Activate an assistant through the temporary switcher drawer: open the
+ * drawer, click the assistant row (real selection closes the drawer), then
+ * confirm on the production surface. No store writes, no fixed sleep.
  */
 async function activateAssistantViaUI(page: Page, assistantName: string): Promise<void> {
-  await expect(page.locator('.assistants-tab')).toBeVisible()
-  await page.getByText(assistantName, { exact: true }).first().click()
-  await page.waitForTimeout(500)
+  await page.getByTestId('assistant-switcher').click()
+  const drawerList = page.locator('.assistants-tab')
+  await expect(drawerList).toBeVisible()
+  await drawerList.getByText(assistantName, { exact: true }).first().click()
+  await expect(drawerList).toBeHidden()
+  await expect(page.getByTestId('assistant-switcher')).toContainText(assistantName)
 }
 
 /**
- * LOCK-NAV: the topics list panel always renders beside the assistant list;
- * assert its readiness instead of switching to a Topics tab.
+ * Unified workspace sidebar: a single left panel, never two permanent
+ * columns. Readiness is the sidebar itself plus the current-assistant
+ * display and the topic list.
  */
 async function assertTopicsPanelReady(page: Page): Promise<void> {
+  await expect(page.getByTestId('workspace-sidebar')).toBeVisible()
+  await expect(page.getByTestId('assistant-switcher')).toBeVisible()
   await expect(page.locator('.topics-tab')).toBeVisible()
 }
 

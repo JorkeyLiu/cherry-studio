@@ -46,7 +46,7 @@ import editMode from './editMode'
 import inputToolsReducer from './inputTools'
 import knowledge from './knowledge'
 import llm from './llm'
-import messageBlocksReducer from './messageBlock'
+import messageBlocksReducer, { upsertManyBlocks } from './messageBlock'
 import migrate from './migrate'
 import newMessagesReducer from './newMessage'
 import { setNotesPath } from './note'
@@ -62,6 +62,7 @@ import runtime from './runtime'
 import settings from './settings'
 import shortcuts from './shortcuts'
 import tabs from './tabs'
+import topicActivity from './topicActivity'
 import topicBranch, { topicBranchPersistTransform } from './topicBranch'
 import topicSegment from './topicSegment'
 import translate from './translate'
@@ -86,6 +87,7 @@ const appReducer = combineReducers({
   clipboard,
   editMode,
   undoStack,
+  topicActivity,
   topicBranch,
   topicSegments: topicSegment,
   residentRegistry: residentRegistryReducer
@@ -214,6 +216,96 @@ function areJointSegmentsIdentical(state: any, topicId: string, incoming: any[])
     return true
   } catch {
     return false
+  }
+}
+/**
+ * Topic-activity atomic maintenance.
+ *
+ * `topicActivity.updatedAtByTopic` is the sole `updatedAt` authority, so the
+ * topicId set before/after every dispatch is diffed in the same dispatch: no
+ * second state, no second dispatch. Any action that adds topicIds seeds them
+ * (the topic's own legacy `updatedAt` verbatim, else now), any action that
+ * removes topicIds drops their keys, and retained ids are never touched.
+ * Deletion paths only drop keys; the original topic-deletion semantics are
+ * untouched.
+ *
+ * Boot (no previous state) carries no transition to reconcile, so the
+ * installed map (slice initial state, migration, rehydrate) stands as is.
+ */
+/**
+ * The live topicId set with the seed each id would take if newly added (the
+ * topic's own legacy `updatedAt` verbatim, else undefined for a now-stamp at
+ * the maintenance seam). First occurrence wins, mirroring the assistants
+ * slice prepend/uniqBy order.
+ */
+function collectTopicSeeds(rootState: any): Map<string, string | undefined> {
+  const seeds = new Map<string, string | undefined>()
+  const assistants = rootState?.assistants?.assistants
+  if (!Array.isArray(assistants)) return seeds
+  for (const assistant of assistants) {
+    if (!assistant || !Array.isArray(assistant.topics)) continue
+    for (const topic of assistant.topics) {
+      if (!topic || typeof topic.id !== 'string' || topic.id.length === 0) continue
+      if (!seeds.has(topic.id)) {
+        seeds.set(topic.id, typeof topic.updatedAt === 'string' ? topic.updatedAt : undefined)
+      }
+    }
+  }
+  return seeds
+}
+
+function maintainTopicActivity(prevState: any, appliedState: any, action: any): any {
+  if (!prevState || !Array.isArray(prevState?.assistants?.assistants)) return appliedState
+  // Hot-path fast exit: combineReducers preserves the assistants slice reference
+  // when no assistants reducer handled the action, so reference equality proves
+  // the topicId set is unchanged without scanning any topic (selection/input
+  // and other unrelated dispatches skip both collect passes here).
+  if (prevState.assistants === appliedState?.assistants) return appliedState
+  const type = typeof action?.type === 'string' ? (action.type as string) : ''
+  const prevSeeds = collectTopicSeeds(prevState)
+  const nextSeeds = collectTopicSeeds(appliedState)
+  const now = new Date().toISOString()
+  let init: Array<{ id: string; updatedAt: string }> | null = null
+  for (const [id, seed] of nextSeeds) {
+    if (!prevSeeds.has(id)) {
+      ;(init ??= []).push({ id, updatedAt: seed ?? now })
+    }
+  }
+  let dropIds: string[] | null = null
+  for (const id of prevSeeds.keys()) {
+    if (!nextSeeds.has(id)) {
+      ;(dropIds ??= []).push(id)
+    }
+  }
+  // The `assistants/updateTopic` metadata write keeps its explicit bump: the
+  // topicId set is unchanged by it, so the diff above is empty for it.
+  let bumpId: string | null = null
+  if (type === 'assistants/updateTopic') {
+    const topic = action?.payload?.topic
+    if (topic && typeof topic.id === 'string' && topic.id.length > 0 && nextSeeds.has(topic.id)) {
+      bumpId = topic.id
+    }
+  }
+  if ((!init || init.length === 0) && !bumpId && (!dropIds || dropIds.length === 0)) return appliedState
+  try {
+    const prevMap = appliedState?.topicActivity?.updatedAtByTopic
+    const updated: Record<string, string> = { ...prevMap }
+    if (init) {
+      for (const entry of init) updated[entry.id] = entry.updatedAt
+    }
+    if (bumpId) updated[bumpId] = now
+    if (dropIds) {
+      for (const id of dropIds) delete updated[id]
+    }
+    return {
+      ...appliedState,
+      topicActivity: {
+        ...appliedState?.topicActivity,
+        updatedAtByTopic: updated
+      }
+    }
+  } catch {
+    return appliedState
   }
 }
 
@@ -440,11 +532,55 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
     }
   }
 
-  const nextState = appReducer(state, action)
+  // Atomic single-append row + block projection: one dispatch installs the
+  // loaded row/capability (messages slice) and its associated blocks
+  // (messageBlocks slice) with no intermediate frame. Empty/absent `blocks`
+  // short-circuits above (row-only commit, zero extra work); otherwise the
+  // row commits first via `appReducer`, then the blocks commit through the
+  // inner `appReducer` (never a recursive `rootReducer`) with the same
+  // `upsertManyBlocks` action, inheriting its stale-status filter.
+  // Fail-closed: a missing/invalid topic/message, a stored resident route
+  // mismatch (same guard as the row reducer), or any block whose `messageId`
+  // is not the committed row writes no blocks.
+  if (action?.type === 'newMessages/applyAppendAcknowledgment') {
+    const blocks = action?.payload?.blocks
+    if (Array.isArray(blocks) && blocks.length > 0) {
+      const nextStatePre = appReducer(state, action)
+      try {
+        const payload = action.payload as {
+          topicId?: unknown
+          route?: unknown
+          message?: { id?: unknown }
+        }
+        const topicId = typeof payload.topicId === 'string' && payload.topicId.length > 0 ? payload.topicId : null
+        const messageId =
+          payload.message && typeof payload.message.id === 'string' && payload.message.id.length > 0
+            ? payload.message.id
+            : null
+        const route = (payload.route ?? null) as string | null
+        const owned =
+          topicId !== null &&
+          messageId !== null &&
+          (blocks as Array<{ messageId?: unknown }>).every((b) => !!b && b.messageId === messageId)
+        const routes = ((state as any)?.messages?.mutableRouteByTopic ?? {}) as Record<string, string | null>
+        const routeOk =
+          topicId !== null &&
+          (!Object.prototype.hasOwnProperty.call(routes, topicId) || (routes[topicId] ?? null) === route)
+        if (owned && routeOk) {
+          return maintainTopicActivity(state, appReducer(nextStatePre, upsertManyBlocks(blocks)) as any, action)
+        }
+      } catch {
+        // Fail-closed: a malformed atomic patch never breaks the row commit.
+      }
+      return maintainTopicActivity(state, nextStatePre as any, action)
+    }
+  }
+
+  const nextState = maintainTopicActivity(state, appReducer(state, action), action)
 
   if (shouldInvalidateSegments && segmentAffected && segmentAffected.length > 0) {
     try {
-      const prevEntries = (nextState as any).residentRegistry?.entries ?? {}
+      const prevEntries = nextState.residentRegistry?.entries ?? {}
       const newEntries: Record<string, any> = { ...prevEntries }
       for (const tid of segmentAffected) {
         const prev = prevEntries[tid]
@@ -462,10 +598,10 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
       return {
         ...nextState,
         residentRegistry: {
-          ...(nextState as any).residentRegistry,
+          ...nextState.residentRegistry,
           entries: newEntries
         }
-      } as any
+      }
     } catch {
       // invalidation is best-effort; never break dispatch
     }
@@ -478,7 +614,7 @@ const persistedReducer = persistReducer<RootState>(
   {
     key: 'cherry-studio',
     storage,
-    version: 231,
+    version: 232,
     transforms: [topicBranchPersistTransform],
     blacklist: [
       'runtime',
@@ -509,7 +645,7 @@ const persistedReducer = persistReducer<RootState>(
  * Call storeSyncService.subscribe() in the window's entryPoint.tsx
  */
 storeSyncService.setOptions({
-  syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/']
+  syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/', 'topicActivity/']
 })
 
 /**

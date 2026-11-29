@@ -62,6 +62,7 @@ import {
   test
 } from '../../fixtures/electron.fixture'
 import { cmContent, replaceEditorContent } from '../../utils/message-editor'
+import { ensureComposerExpanded } from '../../utils/composer'
 
 // ---------------------------------------------------------------------------
 // Deterministic instants. Topic metadata deliberately CONTRADICTS the
@@ -134,6 +135,15 @@ async function findTopicRedux(page: Page, topicId: string): Promise<any | null> 
   }, topicId)
 }
 
+/** Display activity clock for one topic (the sole `updatedAt` authority). */
+async function topicActivityUpdatedAt(page: Page, topicId: string): Promise<string | null> {
+  return page.evaluate((id: string) => {
+    const s = (window as any).store.getState()
+    const value = s.topicActivity?.updatedAtByTopic?.[id]
+    return (typeof value === 'string' ? value : null) as string | null
+  }, topicId)
+}
+
 /** Real DOM order of the rendered topic rows (the virtualizer renders in list order). */
 async function domTopicIds(page: Page): Promise<string[]> {
   return page.evaluate(() =>
@@ -158,22 +168,18 @@ function orderMatches(page: Page, expected: string[], assistantId?: string): () 
 }
 
 async function dismissMenus(page: Page): Promise<void> {
-  // Ant keeps hidden menu DOM alive; the oracle is zero VISIBLE menus. A real
-  // outside click closes the dropdown AND its open submenu popup (focus-based
-  // Escape handling is unreliable for submenu portals).
+  // Ant keeps hidden menu DOM alive; the oracle is zero VISIBLE menus. A
+  // real Escape closes the dropdown AND its open submenu popup; when one
+  // survives, a real outside click through the production composer closes
+  // it: expand through the production trigger and focus the real textarea
+  // (never a bare hidden-textarea click while collapsed, never a fixed
+  // #messages coordinate).
   if ((await page.locator('.ant-dropdown-menu:visible').count()) === 0) return
-  const input = page.locator('.inputbar textarea, textarea[placeholder]').first()
   try {
-    if ((await input.count()) > 0) {
-      await input.click({ timeout: 5000 })
-    } else {
-      await page.locator('#messages').click({ position: { x: 8, y: 8 }, timeout: 5000 })
-    }
-  } catch {
-    try {
-      await page.keyboard.press('Escape')
-    } catch {}
-  }
+    await page.keyboard.press('Escape')
+  } catch {}
+  if ((await page.locator('.ant-dropdown-menu:visible').count()) === 0) return
+  await ensureComposerExpanded(page)
   await expect(page.locator('.ant-dropdown-menu:visible')).toHaveCount(0, { timeout: 10000 })
 }
 
@@ -449,7 +455,7 @@ async function activateTopic(page: Page, topicId: string): Promise<void> {
   await page.waitForFunction(
     (id: string) => {
       const s = (window as any).store.getState()
-      return s.runtime?.chat?.activeTopic?.id === id
+      return s.messages?.currentTopicId === id
     },
     topicId,
     { timeout: 20000 }
@@ -471,9 +477,11 @@ async function assistantCount(page: Page, topicId: string): Promise<number> {
 
 /** Real textarea fill + Enter through the production inputbar send path. */
 async function uiSendMessage(page: Page, text: string): Promise<void> {
-  const textarea = page.locator('.inputbar textarea, textarea[placeholder]').first()
-  await textarea.waitFor({ state: 'visible', timeout: 15000 })
-  await textarea.click()
+  // Shared input-island readiness: the composer starts collapsed behind
+  // `inert` once the topic is non-empty — expand through the production
+  // trigger exactly as a user would, then use the composer-scoped textarea.
+  await ensureComposerExpanded(page)
+  const textarea = page.locator('#inputbar textarea').first()
   await page.evaluate(
     ({ selector, value }: { selector: string; value: string }) => {
       const el = document.querySelector(selector) as HTMLTextAreaElement | null
@@ -484,7 +492,7 @@ async function uiSendMessage(page: Page, text: string): Promise<void> {
       el.dispatchEvent(new Event('input', { bubbles: true }))
       el.dispatchEvent(new Event('change', { bubbles: true }))
     },
-    { selector: '.inputbar textarea, textarea[placeholder]', value: text }
+    { selector: '#inputbar textarea', value: text }
   )
   await expect(textarea).toHaveValue(text, { timeout: 5000 })
   await textarea.press('Enter')
@@ -1043,7 +1051,7 @@ test.describe('topic list ordering', () => {
       await activateTopic(page, ids.t1)
       await page.waitForTimeout(500)
       expect(await reduxTopicIds(page, assistantId)).toEqual(before)
-      const active = await page.evaluate(() => (window as any).store.getState().runtime?.chat?.activeTopic?.id ?? null)
+      const active = await page.evaluate(() => (window as any).store.getState().messages?.currentTopicId ?? null)
       expect(active).toBe(ids.t1)
     })
 
@@ -1088,7 +1096,7 @@ test.describe('topic list ordering', () => {
       expect(before.indexOf(ids.t1)).toBeGreaterThan(0)
       const beforeMessage = await messageState(page, editedMessageId!)
       expect(beforeMessage, 'the just-sent user message must be loaded').not.toBeNull()
-      const beforeTopicUpdatedAt = (await findTopicRedux(page, ids.t1))?.updatedAt
+      const beforeTopicUpdatedAt = await topicActivityUpdatedAt(page, ids.t1)
       const beforeTimes = await mainTopicMessageTimes(page, [ids.t1])
       expect(beforeTimes[ids.t1], 'Main latest instant of the sent topic').not.toBe('2024-01-01T00:00:00.000Z')
 
@@ -1103,7 +1111,7 @@ test.describe('topic list ordering', () => {
       // `updatedAt`, and left the ordering key and the authority maximum alone.
       expect(afterMessage!.createdAt).toBe(beforeMessage!.createdAt)
       expect(afterMessage!.updatedAt).not.toBe(beforeMessage!.updatedAt)
-      expect((await findTopicRedux(page, ids.t1))?.updatedAt).not.toBe(beforeTopicUpdatedAt)
+      expect(await topicActivityUpdatedAt(page, ids.t1)).not.toBe(beforeTopicUpdatedAt)
       const afterTimes = await mainTopicMessageTimes(page, [ids.t1])
       expect(afterTimes[ids.t1]).toBe(beforeTimes[ids.t1])
       // Nothing moved — byte-identical Redux and DOM order, same policy.

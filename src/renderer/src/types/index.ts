@@ -296,7 +296,12 @@ export type Topic = {
   assistantId: string
   name: string
   createdAt: string
-  updatedAt: string
+  /**
+   * @deprecated Compatibility only: no longer written by new code and never
+   * read as authority. Old values stay frozen on the row and are ignored;
+   * the per-topic activity clock lives in the `topicActivity` slice.
+   */
+  updatedAt?: string
   deletedAt?: string
   messages: Message[]
   pinned?: boolean

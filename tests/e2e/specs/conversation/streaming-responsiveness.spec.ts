@@ -30,7 +30,7 @@ import {
   SLOW_STREAM_MARKER,
   type MockRequestEntry
 } from '../../fixtures/mock-openai-server'
-import { ensureComposerExpanded } from '../../utils/composer'
+import { COMPOSER_CONTAINER_SELECTOR, ensureComposerExpanded } from '../../utils/composer'
 import {
   parseComposerTailInsetPx,
   resolveUnobscuredBottom,
@@ -436,10 +436,11 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
     // ═══════════════════════════════════════════════════════════════════
     const seqBeforeA = getRequestSequence()
     await uiSendMessage(page, `xl continuity probe ${EXTENDED_SLOW_STREAM_MARKER}`)
-    const textarea = page.locator('.inputbar textarea, textarea[placeholder]').first()
-    await expect(textarea).toHaveValue('', { timeout: 10000 })
     await ensureComposerExpanded(page)
-    await textarea.click()
+    const textarea = page.locator(`${COMPOSER_CONTAINER_SELECTOR} textarea`).first()
+    await expect(textarea).toBeVisible({ timeout: 15000 })
+    await expect(textarea).toBeEnabled({ timeout: 15000 })
+    await expect(textarea).toHaveValue('', { timeout: 10000 })
     await textarea.pressSequentially(CONTINUITY_DRAFT, { delay: 15 })
     await expect(textarea).toHaveValue(CONTINUITY_DRAFT, { timeout: 5000 })
 

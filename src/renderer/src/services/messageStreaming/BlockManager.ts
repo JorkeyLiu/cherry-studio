@@ -56,10 +56,12 @@ interface BlockManagerDependencies {
   // 节流器管理从外部传入
   throttledBlockUpdate: (id: string, blockUpdate: any) => void
   /**
-   * Flush (never drop) a block's pending throttled trailing write, preserving
-   * the last state. Always wired to the execution scheduler.
+   * Flush (never drop) every pending throttled trailing write, preserving
+   * the last state of each block. Always wired to the execution scheduler's
+   * `flushAll`: the scheduler — not the caller — owns the pending scope, so
+   * no block set is tracked or passed here.
    */
-  flushThrottledBlockUpdate: (id: string) => void
+  flushAllThrottledUpdates: () => void
   cancelThrottledBlockUpdate: (id: string) => void
   /**
    * Notify the execution-owned UI overlay that the local execution fact
@@ -80,8 +82,7 @@ interface BlockManagerDependencies {
 export class BlockManager {
   private deps: BlockManagerDependencies
   private readonly exec: AssistantExecutionState
-  /** Block ids this execution sent to the throttler (F2 flush scope). */
-  private readonly touchedThrottledBlocks = new Set<string>()
+  /** Execution-scoped pending writes live in the scheduler; this manager keeps no block set. */
   /**
    * Terminal settlement for this execution. The first terminal callback
    * (onComplete/onError) to run claims the slot; later terminals are
@@ -138,12 +139,12 @@ export class BlockManager {
     })
   }
 
-  /** Flush a block's pending trailing write without dropping last state. */
-  private flushBlock(id: string): void {
+  /** Flush every pending trailing write (scheduler owns the pending scope). */
+  private flushAll(): void {
     try {
-      this.deps.flushThrottledBlockUpdate(id)
+      this.deps.flushAllThrottledUpdates()
     } catch (error) {
-      logger.warn(`[flushBlock] Failed to flush throttled update for block ${id}:`, error as Error)
+      logger.warn('[flushAll] Failed to flush throttled updates:', error as Error)
     }
   }
 
@@ -188,7 +189,7 @@ export class BlockManager {
   ) {
     // Local-first: the execution state is updated before any Redux mirror.
     const existing = this.exec.getBlock(blockId)
-    let localAfter: MessageBlock
+    let localAfter: Readonly<MessageBlock>
     if (existing) {
       localAfter = this.exec.applyBlockPatch(blockId, changes) ?? existing
     } else {
@@ -216,13 +217,13 @@ export class BlockManager {
       !isBlockTypeChanged &&
       !isComplete
     if (isBlockTypeChanged || isComplete || isFirstThinkingChunk) {
-      // 如果块类型改变，则排空上一个块的节流更新（保留最后状态）
+      // 如果块类型改变，则排空待写的节流更新（保留最后状态，由scheduler统一pending范围）
       if (isBlockTypeChanged && this._activeBlockInfo) {
-        this.flushBlock(this._activeBlockInfo.id)
+        this.flushAll()
       }
       // 如果当前块完成，则排空当前块的节流更新（保留最后状态）
       if (isComplete) {
-        this.flushBlock(blockId)
+        this.flushAll()
         this._activeBlockInfo = null // 块完成时清空activeBlockInfo
       } else {
         this._activeBlockInfo = { id: blockId, type: blockType } // 更新活跃块信息
@@ -231,11 +232,14 @@ export class BlockManager {
         this.deps.dispatch(withClosureTopics(updateOneBlock({ id: blockId, changes }), this.deps.topicId))
         this.deps.notifyExecutionDelta?.()
       }
-      this.trackSave(this.deps.saveUpdatedBlockToDB(blockId, this.deps.assistantMsgId, this.deps.topicId, localAfter))
+      // Serialization boundary: the DB layer structured-clones the payload
+      // and never mutates it, so the frozen internal ref crosses unchanged.
+      this.trackSave(
+        this.deps.saveUpdatedBlockToDB(blockId, this.deps.assistantMsgId, this.deps.topicId, localAfter as MessageBlock)
+      )
       this._lastBlockType = blockType
     } else {
       this._activeBlockInfo = { id: blockId, type: blockType } // 更新活跃块信息
-      this.touchedThrottledBlocks.add(blockId)
       this.deps.throttledBlockUpdate(blockId, changes)
       // Throttled streaming chunks also advance the local execution fact
       // immediately; the throttler only mirrors to Redux/DB on its cadence.
@@ -254,7 +258,10 @@ export class BlockManager {
     // Local-first: execution fact owns the ordered reference.
     this.exec.upsertBlock(newBlock)
     this.exec.appendBlockReference(newBlock.id)
-    const localBlock = this.exec.getBlock(newBlock.id) ?? newBlock
+    // Dispatch/DB handoff: Redux (`upsertOneBlock`) and the DB layer only
+    // store/serialize the payload without mutating it, so the frozen internal
+    // ref crosses here unchanged.
+    const localBlock = (this.exec.getBlock(newBlock.id) ?? newBlock) as MessageBlock
     const orderedIds = this.exec.getBlockIds()
 
     // Redux is an optional live mirror: only when the message is still loaded.
@@ -280,7 +287,6 @@ export class BlockManager {
     }
 
     // DB streaming writes use the local execution fact, never the Redux entity.
-    this.touchedThrottledBlocks.add(newBlock.id)
     const save = this.deps.saveUpdatesToDB(this.deps.assistantMsgId, this.deps.topicId, { blocks: orderedIds }, [
       localBlock
     ])
@@ -292,15 +298,14 @@ export class BlockManager {
   }
 
   /**
-   * F2 finalization quiescence: flush every throttled trailing write this
-   * execution produced, then resolve after all tracked DB writes settle.
-   * Never rejects. Scoped to this execution's touched blocks — no global
+   * F2 finalization quiescence: flush every pending throttled trailing write
+   * (the scheduler owns the pending scope — no caller-owned set is
+   * iterated here), then resolve after all tracked DB writes settle.
+   * Never rejects. Scoped to this execution's scheduler — no global
    * wait, no cross-message blocking.
    */
   async quiesceWrites(): Promise<void> {
-    for (const id of this.touchedThrottledBlocks) {
-      this.flushBlock(id)
-    }
+    this.flushAll()
     if (this.deps.barrier) {
       await this.deps.barrier.quiesce()
     }

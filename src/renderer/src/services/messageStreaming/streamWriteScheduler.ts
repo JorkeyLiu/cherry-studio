@@ -1,5 +1,4 @@
 import { loggerService } from '@logger'
-import { throttle } from 'lodash'
 
 import type { WriteBarrier } from './writeBarrier'
 
@@ -32,19 +31,29 @@ export interface StreamWriteSchedulerOptions {
 }
 
 /**
- * Per-execution owner of streaming throttle + RAF tasks.
+ * Per-execution owner of streaming writes.
  *
  * Every generation (SSE response or channel stream) creates exactly one
  * instance bound to its immutable route/attempt and live loaded-gate. All
- * per-block throttle functions and `requestAnimationFrame` handles live and
- * die with this instance: two executions streaming the same block id can
- * never share a throttler or overwrite each other's trailing context, and
- * cancelling/flushing one execution cannot touch another's pending writes.
+ * per-block pending state lives in a single execution-scoped `pending` map —
+ * one record per block holding the latest update, its dirty flag, the last
+ * write timestamp, and the withheld RAF mirror — plus at most one shared
+ * timer armed for the earliest dirty expiry. Two executions streaming the
+ * same block id can never share pending state or overwrite each other's
+ * trailing update, and cancelling/flushing one execution cannot touch
+ * another's pending writes.
+ *
+ * Cadence is leading-edge immediate with latest-wins trailing: the first
+ * `schedule` for a block writes right away; further updates inside the
+ * throttle window only replace the latest update and mark the block dirty;
+ * the shared timer fires the earliest-due dirty block(s) once the window
+ * elapses. `flush`/`flushAll` write the latest state immediately (never
+ * drop); `cancel` drops the withheld trailing write and its RAF mirror.
  *
  * Lifecycle: the owning execution flushes (never drops) via its BlockManager
  * `quiesceWrites` before the success-final persist, then `dispose()`s the
  * scheduler when the execution settles (normal, error, or abort). Dispose
- * cancels pending throttle timers and RAF handles, unregisters from the live
+ * cancels the shared timer and every withheld RAF, unregisters from the live
  * registry, and drops any later `schedule` call — in-flight barrier-tracked
  * DB promises still settle, but no new write is produced afterwards.
  *
@@ -53,10 +62,17 @@ export interface StreamWriteSchedulerOptions {
  * scheduler. There is no shared throttler, no shared trailing context, no
  * persistent cache, and no TTL resurrection.
  */
-/** Withheld per-block frame: RAF handle plus its Redux-mirror callback. */
-interface PendingFrame {
-  rafId: number
-  mirror: () => void
+interface PendingWrite {
+  /** Latest update seen for this block (leading already written or trailing withheld). */
+  latestUpdate: any
+  /** True while a trailing update is withheld inside the throttle window. */
+  dirty: boolean
+  /** Timestamp of the last performed DB write (leading or trailing). */
+  lastWriteAt: number
+  /** Withheld Redux-mirror frame for the last performed write, if any. */
+  rafId?: number
+  /** Mirror callback paired with `rafId`; runs inline on drain. */
+  mirror?: () => void
 }
 
 export class StreamWriteScheduler {
@@ -68,13 +84,16 @@ export class StreamWriteScheduler {
   private readonly isLoaded?: () => boolean
   private readonly performWrite: StreamWriteSchedulerOptions['performWrite']
   private readonly mirrorToRedux: StreamWriteSchedulerOptions['mirrorToRedux']
-  private readonly throttlers = new Map<string, ReturnType<typeof throttle>>()
   /**
-   * Pending per-block frame keyed by block id (mirror drained inline on terminal).
-   * A single record keeps the withheld RAF handle and its Redux-mirror callback
-   * in step: set together, replaced together, dropped together.
+   * Single execution-scoped pending record per block. Replaces the former
+   * per-block throttler map plus pending-frame map: one record keeps the
+   * latest update, its dirty flag, the last write timestamp, and the
+   * withheld RAF mirror in step — set together, replaced together, dropped
+   * together.
    */
-  private readonly pendingFrames = new Map<string, PendingFrame>()
+  private readonly pending = new Map<string, PendingWrite>()
+  /** At most one shared timer, always armed for the earliest dirty expiry. */
+  private timerId: ReturnType<typeof setTimeout> | null = null
   private disposed = false
 
   constructor(options: StreamWriteSchedulerOptions) {
@@ -94,20 +113,41 @@ export class StreamWriteScheduler {
     return this.disposed
   }
 
-  /** Number of blocks with a live throttler on this instance (diagnostic). */
+  /** Number of blocks with pending state on this instance (diagnostic). */
   get pendingBlockCount(): number {
-    return this.throttlers.size
+    return this.pending.size
   }
 
   /**
-   * Schedule one throttled block write. Every write carries this execution's
-   * bound attempt/barrier/route/mirror-gate — there is no per-call override.
+   * Schedule one block write. The first call for a block writes immediately
+   * (leading); calls inside the throttle window only replace the latest
+   * update and mark the block dirty — the shared timer fires the trailing
+   * write with the latest state once the window elapses. Every write carries
+   * this execution's bound attempt/barrier/route/mirror-gate — there is no
+   * per-call override.
    */
   schedule = (id: string, blockUpdate: any): void => {
     if (this.disposed) {
       return
     }
-    this.getThrottler(id)(blockUpdate)
+    const now = Date.now()
+    const existing = this.pending.get(id)
+    if (!existing) {
+      this.pending.set(id, { latestUpdate: blockUpdate, dirty: false, lastWriteAt: now })
+      this.writeNow(id, blockUpdate)
+      return
+    }
+    existing.latestUpdate = blockUpdate
+    if (now - existing.lastWriteAt >= this.throttleMs) {
+      existing.dirty = false
+      existing.lastWriteAt = now
+      this.writeNow(id, blockUpdate)
+      return
+    }
+    if (!existing.dirty) {
+      existing.dirty = true
+      this.armTimerLocked()
+    }
   }
 
   /**
@@ -115,35 +155,55 @@ export class StreamWriteScheduler {
    * last state. No-op when nothing is pending.
    */
   flush = (id: string): void => {
-    const throttler = this.throttlers.get(id)
-    if (throttler) {
-      throttler.flush()
+    if (this.disposed) {
+      return
     }
+    const entry = this.pending.get(id)
+    if (!entry || !entry.dirty) {
+      return
+    }
+    entry.dirty = false
+    entry.lastWriteAt = Date.now()
+    this.writeNow(id, entry.latestUpdate)
+    this.rescheduleTimer()
   }
 
-  /** Flush every block id in scope (execution quiescence iterates its own set). */
-  flushBlocks = (ids: Iterable<string>): void => {
-    for (const id of ids) {
-      this.flush(id)
-    }
-  }
-
-  /** Cancel one block's pending throttle + RAF without running the trailing write. */
-  cancel = (id: string): void => {
-    const pending = this.pendingFrames.get(id)
-    if (pending !== undefined) {
-      cancelAnimationFrame(pending.rafId)
-      this.pendingFrames.delete(id)
-    }
-    const throttler = this.throttlers.get(id)
-    if (throttler) {
-      throttler.cancel()
-      this.throttlers.delete(id)
-    }
-  }
   /**
-   * Run every pending Redux-mirror callback inline, in registration order.
-   * DB writes are untouched and the barrier is never awaited here (a
+   * Flush (never drop) every pending trailing write on this execution, in
+   * first-scheduled order, preserving each block's last state. Quiescence
+   * iterates no caller-owned set — the scheduler owns the pending scope.
+   */
+  flushAll = (): void => {
+    if (this.disposed) {
+      return
+    }
+    const now = Date.now()
+    for (const [id, entry] of this.pending) {
+      if (entry.dirty) {
+        entry.dirty = false
+        entry.lastWriteAt = now
+        this.writeNow(id, entry.latestUpdate)
+      }
+    }
+    this.rescheduleTimer()
+  }
+
+  /** Cancel one block's pending trailing write + RAF without running it. */
+  cancel = (id: string): void => {
+    const entry = this.pending.get(id)
+    if (entry === undefined) {
+      return
+    }
+    if (entry.rafId !== undefined) {
+      cancelAnimationFrame(entry.rafId)
+    }
+    this.pending.delete(id)
+    this.rescheduleTimer()
+  }
+
+  /**
+   * Run every withheld Redux-mirror callback inline, in first-scheduled
+   * order. DB writes are untouched and the barrier is never awaited here (a
    * withheld frame still mirrors synchronously; the live-loaded gate is
    * evaluated at drain time, same as at frame time). Terminal paths call
    * this after quiescence so the final projection publishes complete text
@@ -153,20 +213,28 @@ export class StreamWriteScheduler {
     if (this.disposed) {
       return
     }
-    const pending = [...this.pendingFrames.entries()]
-    this.pendingFrames.clear()
-    for (const [id, frame] of pending) {
-      cancelAnimationFrame(frame.rafId)
+    const frames: Array<{ id: string; mirror: () => void }> = []
+    for (const [id, entry] of this.pending) {
+      if (entry.rafId !== undefined && entry.mirror !== undefined) {
+        cancelAnimationFrame(entry.rafId)
+        entry.rafId = undefined
+        const mirror = entry.mirror
+        entry.mirror = undefined
+        frames.push({ id, mirror })
+      }
+    }
+    for (const { id, mirror } of frames) {
       try {
-        frame.mirror()
+        mirror()
       } catch (error) {
         logger.warn(`[drainMirrors] Mirror callback failed for block ${id}:`, error as Error)
       }
     }
   }
+
   /**
-   * Release everything this execution owns: cancel all pending throttle
-   * timers and RAF handles, unregister from the live registry, and refuse
+   * Release everything this execution owns: cancel the shared timer and all
+   * withheld RAF handles, unregister from the live registry, and refuse
    * later `schedule` calls. Must run only after the execution's quiescence
    * (flush) so no tail DB write or RAF mirror is lost on the normal path;
    * on abort/error teardown it additionally guarantees no stale trailing
@@ -177,72 +245,139 @@ export class StreamWriteScheduler {
       return
     }
     this.disposed = true
-    for (const [, frame] of this.pendingFrames) {
-      cancelAnimationFrame(frame.rafId)
+    if (this.timerId !== null) {
+      clearTimeout(this.timerId)
+      this.timerId = null
     }
-    this.pendingFrames.clear()
-    for (const [, throttler] of this.throttlers) {
-      throttler.cancel()
+    for (const [, entry] of this.pending) {
+      if (entry.rafId !== undefined) {
+        cancelAnimationFrame(entry.rafId)
+      }
     }
-    this.throttlers.clear()
+    this.pending.clear()
     liveSchedulers.delete(this)
   }
 
-  private getThrottler = (id: string): ReturnType<typeof throttle> => {
-    const existing = this.throttlers.get(id)
-    if (existing) {
-      return existing
+  /**
+   * Perform one DB write now with the latest update: cancel the block's old
+   * RAF, withhold at most one new RAF mirror for this update, then invoke
+   * the write immediately and track it on the barrier. The RAF mirror never
+   * enters the barrier; the live-loaded gate is evaluated when the mirror
+   * runs (frame or drain time), never here.
+   */
+  private writeNow = (id: string, blockUpdate: any): void => {
+    if (this.disposed) {
+      return
     }
-    // The trailing invocation reuses the LATEST call args (lodash semantics);
-    // every write carries this execution's bound values (no per-call override).
-    const throttler = throttle(async (blockUpdate: any) => {
+    const entry = this.pending.get(id)
+    if (!entry) {
+      return
+    }
+    const resendAttemptId = this.resendAttemptId
+    const barrier = this.barrier
+    const shouldMirrorGate = this.isLoaded
+    const topicId = this.topicId
+    const branchId = this.branchId
+
+    if (entry.rafId !== undefined) {
+      cancelAnimationFrame(entry.rafId)
+      entry.rafId = undefined
+      entry.mirror = undefined
+    }
+    const mirror = (): void => {
+      const current = this.pending.get(id)
+      if (current && current.rafId === rafId) {
+        current.rafId = undefined
+        current.mirror = undefined
+      }
       if (this.disposed) {
         return
       }
-      const resendAttemptId = this.resendAttemptId
-      const barrier = this.barrier
-      const shouldMirrorGate = this.isLoaded
-      const topicId = this.topicId
-      const branchId = this.branchId
+      let shouldMirror = true
+      if (shouldMirrorGate) {
+        try {
+          shouldMirror = shouldMirrorGate()
+        } catch {
+          shouldMirror = false
+        }
+      }
+      if (shouldMirror) {
+        this.mirrorToRedux(id, blockUpdate, topicId)
+      }
+    }
+    const rafId = requestAnimationFrame(mirror)
+    entry.rafId = rafId
+    entry.mirror = mirror
 
-      const prev = this.pendingFrames.get(id)
-      if (prev !== undefined) {
-        cancelAnimationFrame(prev.rafId)
-      }
-      const mirror = (): void => {
-        this.pendingFrames.delete(id)
-        if (this.disposed) {
-          return
-        }
-        let shouldMirror = true
-        if (shouldMirrorGate) {
-          try {
-            shouldMirror = shouldMirrorGate()
-          } catch {
-            shouldMirror = false
-          }
-        }
-        if (shouldMirror) {
-          this.mirrorToRedux(id, blockUpdate, topicId)
-        }
-      }
-      const rafId = requestAnimationFrame(mirror)
-      if (prev !== undefined) {
-        prev.rafId = rafId
-        prev.mirror = mirror
-      } else {
-        this.pendingFrames.set(id, { rafId, mirror })
-      }
+    let write: Promise<unknown> | unknown
+    try {
+      write = this.performWrite(id, blockUpdate, { resendAttemptId, topicId, branchId })
+    } catch (error) {
+      // A synchronously throwing persistence callback becomes a rejected
+      // write: same path as an async rejection below — tracked on the
+      // barrier (quiesce still gates it, never rejects) and observed so it
+      // never surfaces as an unhandled rejection. Nothing throws out of
+      // `writeNow`, so `onTimer` always reaches its reschedule below.
+      write = Promise.reject(error)
+    }
+    if (barrier && isThenable(write)) {
+      barrier.track(write)
+    }
+    if (isThenable(write)) {
+      // Observe settlement so a rejected write never surfaces as an
+      // unhandled rejection; the barrier still gates quiescence and never
+      // rejects.
+      write.then(
+        () => {},
+        () => {}
+      )
+    }
+  }
 
-      const write = this.performWrite(id, blockUpdate, { resendAttemptId, topicId, branchId })
-      if (barrier && isThenable(write)) {
-        await barrier.track(write)
-      } else {
-        await write
+  /** Arm the shared timer when none is active (earliest dirty expiry). */
+  private armTimerLocked = (): void => {
+    if (this.disposed || this.timerId !== null) {
+      return
+    }
+    let earliest = Number.POSITIVE_INFINITY
+    for (const entry of this.pending.values()) {
+      if (entry.dirty) {
+        earliest = Math.min(earliest, entry.lastWriteAt + this.throttleMs)
       }
-    }, this.throttleMs)
-    this.throttlers.set(id, throttler)
-    return throttler
+    }
+    if (earliest === Number.POSITIVE_INFINITY) {
+      return
+    }
+    const delay = Math.max(0, earliest - Date.now())
+    this.timerId = setTimeout(() => {
+      this.onTimer()
+    }, delay)
+  }
+
+  /** Recompute the shared timer from the current dirty set. */
+  private rescheduleTimer = (): void => {
+    if (this.timerId !== null) {
+      clearTimeout(this.timerId)
+      this.timerId = null
+    }
+    this.armTimerLocked()
+  }
+
+  /** Fire every dirty block whose window has elapsed, then re-arm. */
+  private onTimer = (): void => {
+    this.timerId = null
+    if (this.disposed) {
+      return
+    }
+    const now = Date.now()
+    for (const [id, entry] of this.pending) {
+      if (entry.dirty && now - entry.lastWriteAt >= this.throttleMs) {
+        entry.dirty = false
+        entry.lastWriteAt = now
+        this.writeNow(id, entry.latestUpdate)
+      }
+    }
+    this.rescheduleTimer()
   }
 }
 
@@ -263,7 +398,7 @@ const liveSchedulers = new Set<StreamWriteScheduler>()
 
 /**
  * Cross-execution cancellation for block deletion: cancel one block's pending
- * throttle + RAF on every live scheduler. Used by the authoritative delete
+ * write + RAF on every live scheduler. Used by the authoritative delete
  * paths only; streaming flush/cancel stay execution-scoped.
  */
 export function cancelBlockEverywhere(id: string): void {

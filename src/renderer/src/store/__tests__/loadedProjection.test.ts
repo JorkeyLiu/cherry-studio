@@ -29,6 +29,7 @@ import messagesReducer, {
 import residentRegistryReducer, {
   bumpGeneration,
   publishResidentComplete,
+  resetAllResidentRegistry,
   retentionEvict
 } from '@renderer/store/residentRegistry'
 import type { Message } from '@renderer/types/newMessage'
@@ -305,5 +306,233 @@ describe('loaded projection hooks (real store)', () => {
     })
     expect(messagesHook.result.current).toBe(messagesAfterResident)
     expect(projectionHook.result.current).toBe(projectionAfterResident)
+  })
+})
+
+describe('loaded projection per-topic tail-append cache', () => {
+  it('reuses old element refs on pure tail append; repeated selects share refs', () => {
+    const state = seedBase()
+    const root = asRoot(state)
+    const before = selectLoadedMessagesForTopic(root, TOPIC_A)!
+    const projBefore = selectLoadedTopicProjection(root, TOPIC_A)!
+    // Repeated selects on the same state share refs.
+    expect(selectLoadedMessagesForTopic(root, TOPIC_A)).toBe(before)
+    expect(selectLoadedTopicProjection(root, TOPIC_A)).toBe(projBefore)
+
+    const extended = rootReducer(
+      state,
+      newMessagesActions.addMessage({ topicId: TOPIC_A, message: makeMessage('a-3') })
+    )
+    const extRoot = asRoot(extended)
+    const after = selectLoadedMessagesForTopic(extRoot, TOPIC_A)!
+    const projAfter = selectLoadedTopicProjection(extRoot, TOPIC_A)!
+    expect(after.map((m) => m.id)).toEqual(['a-1', 'a-2', 'a-3'])
+    // Old elements reused by identity; array and projection rebuilt on the stored IDs ref.
+    expect(after[0]).toBe(before[0])
+    expect(after[1]).toBe(before[1])
+    expect(after).not.toBe(before)
+    expect(projAfter).not.toBe(projBefore)
+    expect(projAfter.messageIds).toBe(extended.messages.messageIdsByTopic[TOPIC_A])
+    expect(projAfter.messages).toBe(after)
+    // Repeated selects on the new state are stable again.
+    expect(selectLoadedMessagesForTopic(extRoot, TOPIC_A)).toBe(after)
+    expect(selectLoadedTopicProjection(extRoot, TOPIC_A)).toBe(projAfter)
+  })
+
+  it('rebuilds on entity update but keeps untouched element refs', () => {
+    const state = seedBase()
+    const root = asRoot(state)
+    const before = selectLoadedMessagesForTopic(root, TOPIC_A)!
+    const updated = rootReducer(
+      state,
+      newMessagesActions.updateMessage({ topicId: TOPIC_A, messageId: 'a-1', updates: { updatedAt: '2026-03-03' } })
+    )
+    const after = selectLoadedMessagesForTopic(asRoot(updated), TOPIC_A)!
+    expect(after).not.toBe(before)
+    expect(after[0]).not.toBe(before[0])
+    expect(after[0].updatedAt).toBe('2026-03-03')
+    expect(after[1]).toBe(before[1])
+  })
+
+  it('rebuilds on remove and reorder with stable surviving refs', () => {
+    const state = seedBase()
+    const root = asRoot(state)
+    const before = selectLoadedMessagesForTopic(root, TOPIC_A)!
+
+    const removed = rootReducer(state, newMessagesActions.removeMessage({ topicId: TOPIC_A, messageId: 'a-1' }))
+    const removedMessages = selectLoadedMessagesForTopic(asRoot(removed), TOPIC_A)!
+    expect(removedMessages.map((m) => m.id)).toEqual(['a-2'])
+    expect(removedMessages[0]).toBe(before[1])
+
+    const reordered = rootReducer(
+      state,
+      newMessagesActions.reorderLoadedMessageIdsForTopic({
+        topicId: TOPIC_A,
+        groupMessageIds: ['a-1', 'a-2'],
+        orderedMessageIds: ['a-2', 'a-1']
+      })
+    )
+    const reorderedMessages = selectLoadedMessagesForTopic(asRoot(reordered), TOPIC_A)!
+    expect(reorderedMessages.map((m) => m.id)).toEqual(['a-2', 'a-1'])
+    expect(reorderedMessages[0]).toBe(before[1])
+    expect(reorderedMessages[1]).toBe(before[0])
+  })
+
+  it('rebuilds on rebase to a new window', () => {
+    const state = seedBase()
+    const root = asRoot(state)
+    const before = selectLoadedMessagesForTopic(root, TOPIC_A)!
+    expect(before.map((m) => m.id)).toEqual(['a-1', 'a-2'])
+
+    const rebased = rootReducer(
+      state,
+      newMessagesActions.rebaseRouteMessages({ topicId: TOPIC_A, messages: [makeMessage('a-2'), makeMessage('a-3')] })
+    )
+    const rebasedRoot = asRoot(rebased)
+    expect(selectLoadedMessageIdsForTopic(rebasedRoot, TOPIC_A)).toEqual(['a-2', 'a-3'])
+    const rebasedMessages = selectLoadedMessagesForTopic(rebasedRoot, TOPIC_A)!
+    expect(rebasedMessages.map((m) => m.id)).toEqual(['a-2', 'a-3'])
+    const projection = selectLoadedTopicProjection(rebasedRoot, TOPIC_A)!
+    expect(projection.messageIds).toBe(rebased.messages.messageIdsByTopic[TOPIC_A])
+    expect(projection.messages).toBe(rebasedMessages)
+  })
+
+  it('drops the entry on retention evict: reseed rebuilds, other topics unaffected', () => {
+    const seeded = seedBase()
+    const projBefore = selectLoadedTopicProjection(asRoot(seeded), TOPIC_A)!
+    expect(projBefore).toBeDefined()
+
+    const evicted = rootReducer(seeded, retentionEvict(TOPIC_A))
+    const evictedRoot = asRoot(evicted)
+    expect(selectLoadedMessagesForTopic(evictedRoot, TOPIC_A)).toBeUndefined()
+    expect(selectLoadedTopicProjection(evictedRoot, TOPIC_A)).toBeUndefined()
+
+    const reseeded = seedResidentTopic(evicted, TOPIC_A, [makeMessage('a-1'), makeMessage('a-2')])
+    const projAfter = selectLoadedTopicProjection(asRoot(reseeded), TOPIC_A)!
+    expect(projAfter).toBeDefined()
+    expect(projAfter).not.toBe(projBefore)
+    expect(projAfter.messages.map((m) => m.id)).toEqual(['a-1', 'a-2'])
+    // The unrelated resident topic is unaffected by either path.
+    expect(selectLoadedMessagesForTopic(asRoot(reseeded), TOPIC_B)!.map((m) => m.id)).toEqual(['b-1'])
+  })
+
+  it('drops all entries on residency reset: reseed rebuilds', () => {
+    const seeded = seedBase()
+    const projABefore = selectLoadedTopicProjection(asRoot(seeded), TOPIC_A)!
+    const projBBefore = selectLoadedTopicProjection(asRoot(seeded), TOPIC_B)!
+
+    const reset = rootReducer(seeded, resetAllResidentRegistry())
+    const resetRoot = asRoot(reset)
+    expect(selectLoadedMessagesForTopic(resetRoot, TOPIC_A)).toBeUndefined()
+    expect(selectLoadedTopicProjection(resetRoot, TOPIC_A)).toBeUndefined()
+    expect(selectLoadedMessagesForTopic(resetRoot, TOPIC_B)).toBeUndefined()
+
+    let reseeded = seedResidentTopic(reset, TOPIC_A, [makeMessage('a-1'), makeMessage('a-2')])
+    reseeded = seedResidentTopic(reseeded, TOPIC_B, [makeMessage('b-1', TOPIC_B)])
+    const reseededRoot = asRoot(reseeded)
+    const projAAfter = selectLoadedTopicProjection(reseededRoot, TOPIC_A)!
+    const projBAfter = selectLoadedTopicProjection(reseededRoot, TOPIC_B)!
+    expect(projAAfter).not.toBe(projABefore)
+    expect(projBAfter).not.toBe(projBBefore)
+    expect(projAAfter.messages.map((m) => m.id)).toEqual(['a-1', 'a-2'])
+    expect(projBAfter.messages.map((m) => m.id)).toEqual(['b-1'])
+  })
+
+  it('keeps per-topic entries isolated across route switch', () => {
+    const state = seedBase()
+    const root = asRoot(state)
+    const bBefore = selectLoadedMessagesForTopic(root, TOPIC_B)!
+    const bProjBefore = selectLoadedTopicProjection(root, TOPIC_B)!
+
+    // Activity on topic A (the "route switch" away and back) must not disturb B.
+    const extended = rootReducer(
+      state,
+      newMessagesActions.addMessage({ topicId: TOPIC_A, message: makeMessage('a-3') })
+    )
+    const extRoot = asRoot(extended)
+    expect(selectLoadedMessagesForTopic(extRoot, TOPIC_A)!.map((m) => m.id)).toEqual(['a-1', 'a-2', 'a-3'])
+    expect(selectLoadedMessagesForTopic(extRoot, TOPIC_B)).toBe(bBefore)
+    expect(selectLoadedTopicProjection(extRoot, TOPIC_B)).toBe(bProjBefore)
+  })
+
+  it('does not serve or pollute the cache for non-resident topics', () => {
+    let state = rootReducer(undefined, { type: '@@INIT' } as never)
+    state = rootReducer(
+      state,
+      newMessagesActions.messagesReceived({ topicId: TOPIC_A, messages: [makeMessage('a-1'), makeMessage('a-2')] })
+    )
+    // Loaded IDs exist but residency was never established: undefined, no entry.
+    const root = asRoot(state)
+    expect(selectLoadedMessagesForTopic(root, TOPIC_A)).toBeUndefined()
+    expect(selectLoadedTopicProjection(root, TOPIC_A)).toBeUndefined()
+
+    // Establish residency reusing the exact same entity refs; the resident
+    // select must serve fresh correct data (no stale pollution).
+    const entities = state.messages.entities
+    const resident = (() => {
+      const next = rootReducer(state, bumpGeneration(TOPIC_A))
+      const generation = next.residentRegistry.entries[TOPIC_A].applicabilityGeneration
+      return rootReducer(
+        next,
+        publishResidentComplete({
+          topicId: TOPIC_A,
+          generation,
+          windowResponse: { messages: [entities['a-1'], entities['a-2']], blocks: [] } as never,
+          segments: []
+        })
+      )
+    })()
+    const residentRoot = asRoot(resident)
+    const messages = selectLoadedMessagesForTopic(residentRoot, TOPIC_A)!
+    expect(messages.map((m) => m.id)).toEqual(['a-1', 'a-2'])
+    // Adapter upsert shallow-merges on publish, so pin against the resident entities.
+    expect(messages[0]).toBe(resident.messages.entities['a-1'])
+    expect(messages[1]).toBe(resident.messages.entities['a-2'])
+    const projection = selectLoadedTopicProjection(residentRoot, TOPIC_A)!
+    expect(projection.messageIds).toBe(resident.messages.messageIdsByTopic[TOPIC_A])
+    expect(projection.messages).toBe(messages)
+  })
+})
+
+describe('loaded projection cache invalidation on topic removal', () => {
+  it('drops the entry on whole-topic removeMessages; reseed rebuilds without old refs', () => {
+    const state = seedBase()
+    const root = asRoot(state)
+    const before = selectLoadedMessagesForTopic(root, TOPIC_A)!
+    const projBefore = selectLoadedTopicProjection(root, TOPIC_A)!
+    const oldFirst = before[0]
+
+    // Topic-deletion funnel: remove every message of the topic at once.
+    const removed = rootReducer(
+      state,
+      newMessagesActions.removeMessages({ topicId: TOPIC_A, messageIds: ['a-1', 'a-2'] })
+    )
+    const removedRoot = asRoot(removed)
+    // Resident topic with explicit [] still yields a defined empty projection.
+    expect(selectLoadedMessageIdsForTopic(removedRoot, TOPIC_A)).toEqual([])
+    expect(selectLoadedMessagesForTopic(removedRoot, TOPIC_A)).toBe(EMPTY_LOADED_MESSAGES)
+
+    // Reseed the same topic: the rebuilt projection must not reuse the
+    // deleted entry — new object, new element refs, no stale content.
+    const reseeded = seedResidentTopic(removed, TOPIC_A, [makeMessage('a-1'), makeMessage('a-2')])
+    const projAfter = selectLoadedTopicProjection(asRoot(reseeded), TOPIC_A)!
+    expect(projAfter).not.toBe(projBefore)
+    expect(projAfter.messages).not.toBe(before)
+    expect(projAfter.messages.map((m) => m.id)).toEqual(['a-1', 'a-2'])
+    expect(projAfter.messages[0]).not.toBe(oldFirst)
+    expect(projAfter.messages).toBe(selectLoadedMessagesForTopic(asRoot(reseeded), TOPIC_A))
+  })
+
+  it('keeps partial removeMessages observable without pinning removed refs', () => {
+    const state = seedBase()
+    const root = asRoot(state)
+    const before = selectLoadedMessagesForTopic(root, TOPIC_A)!
+
+    const removed = rootReducer(state, newMessagesActions.removeMessages({ topicId: TOPIC_A, messageIds: ['a-1'] }))
+    const after = selectLoadedMessagesForTopic(asRoot(removed), TOPIC_A)!
+    expect(after.map((m) => m.id)).toEqual(['a-2'])
+    // Surviving element keeps its ref; the removed message is gone.
+    expect(after[0]).toBe(before[1])
+    expect(after).not.toContain(before[0])
   })
 })

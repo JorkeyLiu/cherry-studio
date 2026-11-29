@@ -16,8 +16,8 @@ const { mockDispatch, mockNoteTopicMessageWrite, mockPrepareTopicMessageWrite } 
   mockPrepareTopicMessageWrite: vi.fn(async () => {})
 }))
 vi.mock('@renderer/store', () => ({ default: { dispatch: mockDispatch } }))
-vi.mock('@renderer/store/assistants', () => ({
-  updateTopicUpdatedAt: vi.fn((p: any) => ({ type: 'assistants/updateTopicUpdatedAt', payload: p }))
+vi.mock('@renderer/store/topicActivity', () => ({
+  updateTopicUpdatedAt: vi.fn((p: any) => ({ type: 'topicActivity/updateTopicUpdatedAt', payload: p }))
 }))
 vi.mock('@renderer/services/topicMessageTimes', () => ({
   noteTopicMessageWrite: mockNoteTopicMessageWrite,
@@ -141,10 +141,13 @@ describe('SqliteMessageDataSource — message write seam', () => {
     await ds.appendMessage('t1', { id: 'm1' } as any, [])
 
     // The existing Redux timestamp bookkeeping is untouched...
+    // The existing Redux timestamp bookkeeping is untouched: one dispatch of
+    // the topicActivity action; payload carries prepare's updatedAt, so match
+    // the topicId only.
     expect(mockDispatch).toHaveBeenCalledTimes(1)
     expect(mockDispatch).toHaveBeenCalledWith({
-      type: 'assistants/updateTopicUpdatedAt',
-      payload: { topicId: 't1' }
+      type: 'topicActivity/updateTopicUpdatedAt',
+      payload: expect.objectContaining({ topicId: 't1' })
     })
     // ...and the ordering service is told about the write, once, after the
     // pre-write preparation for the same topic.
@@ -189,5 +192,61 @@ describe('SqliteMessageDataSource — message write seam', () => {
     expect(mockNoteTopicMessageWrite).not.toHaveBeenCalled()
     // Streaming blocks are not a message write: no pre-write baseline read.
     expect(mockPrepareTopicMessageWrite).not.toHaveBeenCalled()
+  })
+
+  it('still reports an appendMessage write with touchActivity:false without the activity dispatch', async () => {
+    const api = {
+      appendMessage: vi.fn(async () => ({ ok: true, value: { messageId: 'm1' } }))
+    } as any
+    const ds = new SqliteMessageDataSource(api)
+    mockDispatch.mockClear()
+    mockNoteTopicMessageWrite.mockClear()
+
+    await ds.appendMessage('t1', { id: 'm1' } as any, [], undefined, undefined, undefined, undefined, {
+      touchActivity: false
+    })
+
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledOnce()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledWith('t1')
+  })
+
+  it('still reports an updateMessage write with touchActivity:false without the activity dispatch', async () => {
+    const api = {
+      updateMessage: vi.fn(async () => ({ ok: true, value: null }))
+    } as any
+    const ds = new SqliteMessageDataSource(api)
+    mockDispatch.mockClear()
+    mockNoteTopicMessageWrite.mockClear()
+
+    await ds.updateMessage('t1', 'm1', {} as any, undefined, undefined, { touchActivity: false })
+
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledOnce()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledWith('t1')
+  })
+
+  it('still reports an updateMessageAndBlocks write with touchActivity:false without the activity dispatch', async () => {
+    const api = {
+      updateMessageAndBlocks: vi.fn(async () => ({
+        ok: true,
+        value: {
+          affectedFileIds: [],
+          remainingReferenceCounts: {},
+          contextInvalidation: { scope: 'topics', topicIds: ['t1'] }
+        }
+      }))
+    } as any
+    const ds = new SqliteMessageDataSource(api)
+    mockDispatch.mockClear()
+    mockNoteTopicMessageWrite.mockClear()
+
+    await ds.updateMessageAndBlocks('t1', { id: 'm1' } as any, [], [], undefined, undefined, undefined, {
+      touchActivity: false
+    })
+
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledOnce()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledWith('t1')
   })
 })

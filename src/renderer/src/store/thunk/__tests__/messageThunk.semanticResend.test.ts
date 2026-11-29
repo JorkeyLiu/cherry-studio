@@ -196,6 +196,51 @@ describe('semantic resend/regenerate renderer', () => {
     })
   })
 
+  it('resend synthetic ack stays a plain commit: no blocks, no authority-handled marker', async () => {
+    const { resendMessageThunk } = await import('../messageThunk')
+    const u = user()
+    st.messages.entities = { 'u-1': u }
+    st.messages.messageIdsByTopic = { 't-1': ['u-1'] }
+    syncCap()
+    const created = msg({ id: 'a-new', askId: 'u-1' })
+    mocks.resendUserMessages.mockResolvedValue({
+      affectedFileIds: [],
+      remainingReferenceCounts: {},
+      topicId: 't-1',
+      branchId: null,
+      askId: 'u-1',
+      userMessage: u,
+      userBlocks: [],
+      executionMessages: [{ message: created, blocks: [] }],
+      removedBlockIds: [],
+      createdMessageIds: ['a-new'],
+      mutableMessageIds: ['a-new'],
+      attempts: [{ messageId: 'a-new', attemptId: 'att-n' }]
+    })
+    const dispatch = vi.fn()
+    await resendMessageThunk('t-1', u, { id: 'as-1', model: fullModel(), topics: [], settings: {} } as never)(
+      dispatch,
+      () => st as never
+    )
+    // Same setup as the injection test above: exactly one synthetic ack.
+    const ackCalls = dispatch.mock.calls.filter((c) => (c[0] as { type: string }).type === 'applyAck')
+    expect(ackCalls).toHaveLength(1)
+    const ack = ackCalls[0][0] as { type: string; p: Record<string, unknown> }
+    // Synthetic locally-built ack: row + capability only, so no blocks key and
+    // no withAuthorityHandled meta marker — closure invalidation still infers.
+    expect('blocks' in ack.p).toBe(false)
+    expect(ack).toEqual({
+      type: 'applyAck',
+      p: {
+        topicId: 't-1',
+        route: null,
+        message: expect.anything(),
+        createdMessageIds: ['a-new'],
+        mutableMessageIds: ['a-new']
+      }
+    })
+  })
+
   it('route echo mismatch publishes nothing (no authority guess)', async () => {
     const { resendMessageThunk } = await import('../messageThunk')
     const u = user()

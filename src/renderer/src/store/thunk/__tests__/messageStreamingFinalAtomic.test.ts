@@ -185,7 +185,7 @@ async function createHarness(
     topicId: TOPIC_ID,
     executionState,
     throttledBlockUpdate: vi.fn(),
-    flushThrottledBlockUpdate: vi.fn(),
+    flushAllThrottledUpdates: vi.fn(),
     cancelThrottledBlockUpdate: vi.fn(),
     drainMirrors: vi.fn(),
     ...managerOverrides
@@ -411,16 +411,16 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
       )
     })
     const { manager, callbacks } = await createHarness(store, undefined, {
-      flushThrottledBlockUpdate: flushDuringQuiesce,
+      flushAllThrottledUpdates: flushDuringQuiesce,
       throttledBlockUpdate: vi.fn()
     })
-    // Mark the block as touched via the throttled path so quiesce flushes it.
+    // Route the block through the throttled path so quiesce flushes it.
     manager.smartBlockUpdate('b-streaming', { content: 'partial' }, MessageBlockType.MAIN_TEXT)
     expect(store.getState().messageBlocks.entities['b-streaming']?.status).toBe(MessageBlockStatus.STREAMING)
 
     await callbacks.onComplete(AssistantMessageStatus.SUCCESS, successResponse)
 
-    expect(flushDuringQuiesce).toHaveBeenCalledWith('b-streaming')
+    expect(flushDuringQuiesce).toHaveBeenCalledTimes(1)
     expect(mocks.updateMessageAndBlocks).toHaveBeenCalledTimes(1)
     const [, updates, blocks] = mocks.updateMessageAndBlocks.mock.calls[0] as unknown as [
       string,
@@ -523,6 +523,7 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
       [],
       ATTEMPT,
       null,
+      undefined,
       undefined
     )
     expect(mocks.consumeFileCleanupResult).toHaveBeenCalledWith(cleanup)
@@ -545,6 +546,7 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
       [],
       undefined,
       null,
+      undefined,
       undefined
     )
   })
@@ -655,7 +657,7 @@ describe('Naming lifecycle: post-persist only', () => {
       topicId: TOPIC_ID,
       executionState: new AssistantExecutionState(store.getState().messages.entities[ASSISTANT_MSG_ID], []),
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -721,7 +723,7 @@ describe('Detached execution: request-local state completes without Redux inject
       topicId: TOPIC_ID,
       executionState,
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -801,7 +803,7 @@ describe('Detached execution: request-local state completes without Redux inject
       topicId: TOPIC_ID,
       executionState,
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -878,7 +880,7 @@ describe('Detached execution: request-local state completes without Redux inject
       topicId: TOPIC_ID,
       executionState,
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -1003,7 +1005,7 @@ describe('Detached execution: request-local state completes without Redux inject
       topicId: TOPIC_ID,
       executionState,
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -1126,7 +1128,7 @@ describe('BlockManager local-first: transition + patch order/dedup', () => {
       topicId: TOPIC_ID,
       executionState,
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })
@@ -1160,7 +1162,7 @@ describe('BlockManager local-first: transition + patch order/dedup', () => {
       topicId: TOPIC_ID,
       executionState,
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })

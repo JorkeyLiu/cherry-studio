@@ -31,7 +31,7 @@ import { dbService } from '@renderer/services/db'
 import { createSendDiagnosticsContext, type SendDiagnosticsContext } from '@renderer/services/db/sendTimingDiagnostics'
 import { ChatDbResultError } from '@renderer/services/db/SqliteMessageDataSource'
 import { consumeFileCleanupResult } from '@renderer/services/db/topicTrashLifecycle'
-import type { BlockWriteRouteContext, UpdateAckPersistedHook } from '@renderer/services/db/types'
+import type { BlockWriteRouteContext, MessageWriteOptions, UpdateAckPersistedHook } from '@renderer/services/db/types'
 import { registerExecutionOverlay } from '@renderer/services/executionOverlayRegistry'
 import { BlockManager } from '@renderer/services/messageStreaming/BlockManager'
 import { createCallbacks } from '@renderer/services/messageStreaming/callbacks'
@@ -59,7 +59,8 @@ import {
 } from '@renderer/services/topicDeletionInvalidation'
 import { isValidWindowResponse } from '@renderer/services/windowCoverage'
 import store from '@renderer/store'
-import { updateAssistantSettings, updateTopicUpdatedAt } from '@renderer/store/assistants'
+import { updateAssistantSettings } from '@renderer/store/assistants'
+import { updateTopicUpdatedAt } from '@renderer/store/topicActivity'
 import { type Assistant, type ContextWindowAnchor, type FileMetadata, type Model, type Topic } from '@renderer/types'
 import { ChunkType } from '@renderer/types/chunk'
 import type { GroupAnchor, StagedCutSourceProjection } from '@renderer/types/editMode'
@@ -214,9 +215,9 @@ const updateExistingMessageAndBlocksInDB = async (
         return acc
       }, {})
 
-      await updateMessage(updatedMessage.topicId, updatedMessage.id, messageUpdatesPayload, resendAttemptId, route)
-
-      store.dispatch(updateTopicUpdatedAt({ topicId: updatedMessage.topicId }))
+      await updateMessage(updatedMessage.topicId, updatedMessage.id, messageUpdatesPayload, resendAttemptId, route, {
+        touchActivity: false
+      })
     }
   } catch (error) {
     logger.error(`[updateExistingMsg] Failed to update message ${updatedMessage.id}:`, error as Error)
@@ -305,7 +306,8 @@ export const saveFinalMessageAndBlocksAtomically = async (
    * Optional synchronous post-persist / pre-invalidation hook, forwarded to
    * the data source (see `UpdateAckPersistedHook`). Never serialized into IPC.
    */
-  onAckPersisted?: UpdateAckPersistedHook
+  onAckPersisted?: UpdateAckPersistedHook,
+  options?: MessageWriteOptions
 ): Promise<UpdateMessageAndBlocksResponse> => {
   try {
     // An explicitly pinned null addresses the main route and is never
@@ -318,7 +320,8 @@ export const saveFinalMessageAndBlocksAtomically = async (
       [...blockIdsToDelete],
       resendAttemptId,
       route,
-      onAckPersisted
+      onAckPersisted,
+      options
     )
     await consumeFileCleanupResult(response)
     return response
@@ -419,6 +422,11 @@ const isAppendRouteCurrencyValid = (
  * publication). Synthetic locally-built acks (e.g. the resend per-message
  * publication) must leave it false: this same-ack projection commit is then
  * NOT exempt from closure invalidation inference.
+ *
+ * `blocks` rides the same commit (ordinary user sends and channel user
+ * appends only): `rootReducer` installs row + blocks atomically in ONE
+ * dispatch, so no separate `upsertManyBlocks` follow-up is dispatched on
+ * these paths. Assistant stubs, resends, and plural batches pass none.
  */
 const publishAppendAck = (
   dispatch: AppDispatch,
@@ -428,7 +436,8 @@ const publishAppendAck = (
   ack: AppendEchoFields | null | undefined,
   capturedRoute: string | null,
   capturedGeneration: number,
-  ackEffectConsumed?: boolean
+  ackEffectConsumed?: boolean,
+  blocks: MessageBlock[] = []
 ): boolean => {
   try {
     const entry = toValidAppendEntry(topicId, message, ack, capturedRoute)
@@ -439,7 +448,8 @@ const publishAppendAck = (
       route: capturedRoute,
       message: entry.message,
       createdMessageIds: entry.createdMessageIds,
-      mutableMessageIds: entry.mutableMessageIds
+      mutableMessageIds: entry.mutableMessageIds,
+      ...(blocks.length > 0 ? { blocks } : {})
     })
     dispatch(ackEffectConsumed === true ? withAuthorityHandled(commitAction) : commitAction)
     return true
@@ -546,7 +556,9 @@ const dispatchMultiModelResponses = async (
   const confirmed: Array<{ message: Message; createdMessageIds: string[]; mutableMessageIds: string[] }> = []
   try {
     for (const stub of assistantMessageStubs) {
-      const stubAck = await saveMessageAndBlocksToDB(topicId, stub, [], -1, sendContext, stubRoute)
+      const stubAck = await saveMessageAndBlocksToDB(topicId, stub, [], -1, sendContext, stubRoute, {
+        touchActivity: false
+      })
       const entry = toValidAppendEntry(topicId, stub, stubAck, stubRoute)
       if (entry) confirmed.push(entry)
     }
@@ -793,7 +805,8 @@ const fetchAndProcessAssistantResponseImpl = async (
         if (typeof terminalStatus === 'string') {
           execOverlay.recordTerminalPersisted(terminalStatus)
         }
-      }
+      },
+      { touchActivity: false }
     )
   }
   // 创建 BlockManager 实例 (request-local execution state; Redux only a mirror)
@@ -854,7 +867,7 @@ const fetchAndProcessAssistantResponseImpl = async (
       barrier: writeBarrier,
       executionState,
       throttledBlockUpdate: (id: string, blockUpdate: any) => writeScheduler.schedule(id, blockUpdate),
-      flushThrottledBlockUpdate: (id: string) => writeScheduler.flush(id),
+      flushAllThrottledUpdates: () => writeScheduler.flushAll(),
       cancelThrottledBlockUpdate: (id: string) => writeScheduler.cancel(id),
       drainMirrors: () => writeScheduler.drainMirrors(),
       notifyExecutionDelta: () => execOverlay.notifyDelta()
@@ -1221,7 +1234,8 @@ export const sendMessage =
         userMessageBlocks,
         -1,
         sendContext,
-        sendRoute
+        sendRoute,
+        { touchActivity: false }
       )
       const userEntryValid = toValidAppendEntry(topicId, userMessage, userAck, sendRoute) !== null
       userAccepted = userEntryValid
@@ -1233,18 +1247,16 @@ export const sendMessage =
         userAck,
         sendRoute,
         sendGeneration,
-        true
+        true,
+        userMessageBlocks
       )
       // Invalid user ack fails closed before any generation: no anchor step,
       // no assistant stub, no provider queue. Nothing authoritatively received.
       if (!userEntryValid) {
         return { accepted: false }
       }
-      // Associated block projection rides the successful row/capability
-      // publication only: a rejected/stale ack emits no orphan blocks.
-      if (userPublished && userMessageBlocks.length > 0) {
-        dispatch(withAuthorityHandled(withClosureTopics(upsertManyBlocks(userMessageBlocks), topicId)))
-      }
+      // Associated blocks ride the same atomic row/capability commit above
+      // (rootReducer): no separate block dispatch follows.
       dispatch(updateTopicUpdatedAt({ topicId }))
       // OPTIONAL estimate stays display-only and publication-gated (unchanged).
       usageEstimateEligible = userPublished
@@ -1292,7 +1304,9 @@ export const sendMessage =
           model: assistant.model,
           traceId: userMessage.traceId
         })
-        const assistantAck = await saveMessageAndBlocksToDB(topicId, assistantMessage, [], -1, sendContext, sendRoute)
+        const assistantAck = await saveMessageAndBlocksToDB(topicId, assistantMessage, [], -1, sendContext, sendRoute, {
+          touchActivity: false
+        })
         // `publishAppendAck` reports PROJECTION publication (route/generation
         // currency). The provider gate is the acknowledgment itself: an
         // unacknowledged stub has no authority row, so a request against it
@@ -3506,8 +3520,6 @@ export const updateMessageAndBlocksThunk =
       dispatch(withAuthorityHandled(withClosureTopics(removeManyBlocks(blockIdsToDelete), topicId)))
     }
 
-    dispatch(updateTopicUpdatedAt({ topicId }))
-
     return response
   }
 
@@ -3674,8 +3686,6 @@ export const removeBlocksThunk =
       if (blockIdsToRemove.length > 0) {
         dispatch(withAuthorityHandled(withClosureTopics(removeManyBlocks(blockIdsToRemove), topicId)))
       }
-
-      dispatch(updateTopicUpdatedAt({ topicId }))
     } catch (error) {
       logger.error(`[removeBlocksThunk] Failed to remove blocks from message ${messageId}:`, error as Error)
       throw error
@@ -4718,7 +4728,8 @@ export const saveMessageAndBlocksToDB = async (
   blocks: MessageBlock[],
   messageIndex: number = -1,
   sendContext?: SendDiagnosticsContext,
-  branchId?: string | null
+  branchId?: string | null,
+  options?: MessageWriteOptions
 ): Promise<AppendMessageResponse> => {
   try {
     const blockIds = blocks.map((block) => block.id)
@@ -4737,7 +4748,8 @@ export const saveMessageAndBlocksToDB = async (
       messageIndex,
       sendContext,
       undefined,
-      route
+      route,
+      options
     )
     logger.silly('Saved message and blocks via DbService', {
       topicId,
@@ -4764,13 +4776,14 @@ export const updateMessage = async (
   messageId: string,
   updates: Partial<Message>,
   resendAttemptId?: string,
-  branchId?: string | null
+  branchId?: string | null,
+  options?: MessageWriteOptions
 ): Promise<void> => {
   try {
     // An explicitly pinned null addresses the main route and is never
     // re-resolved; only an absent route falls back to the active route.
     const route = branchId === undefined ? activeRouteOf(store.getState, topicId) : branchId
-    await dbService.updateMessage(topicId, messageId, updates, resendAttemptId, route)
+    await dbService.updateMessage(topicId, messageId, updates, resendAttemptId, route, options)
     store.dispatch(newMessagesActions.updateMessage({ topicId, messageId, updates }))
     logger.silly('Updated message via DbService', { topicId, messageId })
   } catch (error) {
@@ -4924,9 +4937,10 @@ export const addChannelUserMessage = (
   dbService
     .appendMessage(topicId, userMessage, allBlocks, undefined, undefined, undefined, null)
     .then((ack) => {
-      // Associated block projection rides the successful row/capability
-      // publication only: a rejected/stale ack emits no orphan blocks.
-      const published = publishAppendAck(
+      // Associated blocks ride the same atomic row/capability commit
+      // (rootReducer): a rejected/stale ack still emits no orphan blocks,
+      // and no separate block dispatch follows.
+      publishAppendAck(
         dispatch,
         store.getState,
         topicId,
@@ -4934,12 +4948,9 @@ export const addChannelUserMessage = (
         ack,
         null,
         capturedChannelGeneration,
-        true
+        true,
+        allBlocks
       )
-      if (!published) return
-      for (const block of allBlocks) {
-        dispatch(withAuthorityHandled(withClosureTopics(upsertOneBlock(block), topicId)))
-      }
     })
     .catch((err) => {
       logger.error('Failed to persist channel user message', err as Error)
@@ -4980,7 +4991,7 @@ export const setupChannelStream = (
   }
   const capturedStreamGeneration = channelStreamGeneration
   dbService
-    .appendMessage(topicId, assistantMessage, [], undefined, undefined, undefined, null)
+    .appendMessage(topicId, assistantMessage, [], undefined, undefined, undefined, null, { touchActivity: false })
     .then((ack) => {
       publishAppendAck(dispatch, store.getState, topicId, assistantMessage, ack, null, capturedStreamGeneration, true)
     })
@@ -5058,7 +5069,7 @@ export const setupChannelStream = (
     barrier: channelBarrier,
     executionState: channelExecutionState,
     throttledBlockUpdate: (id: string, blockUpdate: any) => channelScheduler.schedule(id, blockUpdate),
-    flushThrottledBlockUpdate: (id: string) => channelScheduler.flush(id),
+    flushAllThrottledUpdates: () => channelScheduler.flushAll(),
     cancelThrottledBlockUpdate: (id: string) => channelScheduler.cancel(id),
     drainMirrors: () => channelScheduler.drainMirrors()
   })
@@ -5092,7 +5103,9 @@ export const setupChannelStream = (
         blocksToUpdate,
         undefined,
         null,
-        blockIdsToDelete
+        blockIdsToDelete,
+        undefined,
+        { touchActivity: false }
       )
     },
     assistant

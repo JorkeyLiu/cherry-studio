@@ -495,7 +495,7 @@ export default async function observe({ page, capture, writeText }: ObservationC
   await capture('a0-after-topic-click')
   const FN_VIEW_INFO_SRC = `function () {
     let activeTopic = null
-    try { const s = window.store.getState(); activeTopic = (s.runtime && s.runtime.chat && s.runtime.chat.activeTopic && s.runtime.chat.activeTopic.id) || null } catch {}
+    try { const s = window.store.getState(); activeTopic = (s.messages && s.messages.currentTopicId) || null } catch {}
     return {
       activeTopic,
       messages: document.querySelectorAll('#messages [data-message-id]').length,

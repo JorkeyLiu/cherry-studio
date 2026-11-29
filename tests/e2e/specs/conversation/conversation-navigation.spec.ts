@@ -50,6 +50,7 @@ import {
 } from '../../fixtures/electron.fixture'
 import { EXTENDED_SLOW_STREAM_MARKER, getExtendedSlowStreamReply } from '../../fixtures/mock-openai-server'
 import { activateTopic, clickToolbarBranch, letterMessageId, seedSourceTopic } from '../../utils/branch-route-setup'
+import { ensureComposerExpanded } from '../../utils/composer'
 
 // Runner-cwd anchored repo root (same CJS-safe pattern as
 // startup/native-runtime.spec.ts): the Playwright runner executes at the repo
@@ -238,11 +239,14 @@ async function enableConversationNavigation(page: any): Promise<void> {
   expect(navEnabled).toBe(true)
 }
 
-/** Real UI send pattern copied from ordinary-chat.spec.ts (spec-local only). */
+/** Real UI send: input-island composer first, then the scoped composer textarea. */
 async function uiSendMessage(page: Page, text: string): Promise<void> {
-  const textarea = page.locator('.inputbar textarea, textarea[placeholder]').first()
-  await textarea.waitFor({ state: 'visible', timeout: 15000 })
-  await textarea.click()
+  // Non-empty topics start collapsed (textarea hidden behind inert): expand
+  // through the production trigger exactly as a user would, then use the
+  // composer-scoped textarea (never the bare placeholder fallback, which can
+  // resolve while still inert).
+  await ensureComposerExpanded(page)
+  const textarea = page.locator('#inputbar textarea').first()
   await page.evaluate(
     ({ selector, value }: { selector: string; value: string }) => {
       const el = document.querySelector(selector) as HTMLTextAreaElement
@@ -253,7 +257,7 @@ async function uiSendMessage(page: Page, text: string): Promise<void> {
       el.dispatchEvent(new Event('input', { bubbles: true }))
       el.dispatchEvent(new Event('change', { bubbles: true }))
     },
-    { selector: '.inputbar textarea, textarea[placeholder]', value: text }
+    { selector: '#inputbar textarea', value: text }
   )
   await expect(textarea).toHaveValue(text, { timeout: 5000 })
   // Send readiness (source: InputbarCore handleKeyDown gates Enter on
@@ -275,7 +279,7 @@ async function uiSendMessage(page: Page, text: string): Promise<void> {
   const clearedAt = Number(
     await page.waitForFunction(
       () => {
-        const el = document.querySelector('.inputbar textarea, textarea[placeholder]') as HTMLTextAreaElement | null
+        const el = document.querySelector('#inputbar textarea') as HTMLTextAreaElement | null
         return el !== null && el.value === '' ? Date.now() : false
       },
       undefined,
@@ -298,17 +302,17 @@ async function navItemIds(page: any): Promise<string[]> {
 }
 
 /**
- * The topic's authority timestamp exactly as the outline reads it (the redux
- * topic row the subscription selects). `null` means the topic carries none.
+ * The topic's authority timestamp exactly as the ordering/outline surfaces
+ * read it: the `topicActivity.updatedAtByTopic` clock (sole `updatedAt`
+ * authority). `null` means the clock carries no entry for the topic yet
+ * (pure-IPC seeds never dispatch, so T5 initializes it once as test setup).
  */
 async function readTopicUpdatedAt(page: any, topicId: string): Promise<string | null> {
   return page.evaluate((tid: string) => {
-    const topics = ((window as any).store.getState().assistants?.assistants ?? []).flatMap((a: any) => a.topics ?? [])
-    const topic = topics.find((t: any) => t.id === tid)
-    return typeof topic?.updatedAt === 'string' ? topic.updatedAt : null
+    const clock = (window as any).store.getState().topicActivity?.updatedAtByTopic?.[tid]
+    return typeof clock === 'string' ? clock : null
   }, topicId)
 }
-
 /**
  * Rendered outline order: stable-ID rows and their fork marker rows in DOM
  * order (`row:<id>` / `fork`). A divider's position relative to a row is then a
@@ -1830,7 +1834,7 @@ test.describe('conversation navigation redesign', () => {
           return {
             count: ids.length,
             loading: s?.messages?.loadingByTopic?.[id] ?? null,
-            activeMatch: (s?.runtime?.chat?.activeTopic?.id ?? null) === id,
+            activeMatch: (s?.messages?.currentTopicId ?? null) === id,
             msgStatus,
             blockStatus
           }
@@ -2194,6 +2198,20 @@ test.describe('conversation navigation redesign', () => {
     await hoverOriginalOutline(page)
     await page.getByTestId(`conversation-nav-item-${userA}`).click({ timeout: 10000 })
     await waitForViewportIntersection(page, userA)
+
+    // Authority-clock seeding (test setup only, same full-payload shape the
+    // app's own dispatch carries): the T5 seed path is pure IPC, which never
+    // dispatches, so the new clock has no entry yet — initialize it once so
+    // the switch/delete comparisons below measure the authority clock's own
+    // mutations. A pre-existing entry is left untouched.
+    if ((await readTopicUpdatedAt(page, topicId)) === null) {
+      await page.evaluate((tid: string) => {
+        ;(window as any).store.dispatch({
+          type: 'topicActivity/updateTopicUpdatedAt',
+          payload: { topicId: tid, updatedAt: new Date().toISOString() }
+        })
+      }, topicId)
+    }
 
     // The switch itself is NOT a mutation: capture the authority timestamp the
     // outline currently treats as its baseline.

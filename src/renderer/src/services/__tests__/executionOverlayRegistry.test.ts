@@ -419,4 +419,81 @@ describe('executionOverlayRegistry', () => {
     expect(getComposedOverlayBlocks(key, ['a1-block']).size).toBe(0)
     unsubscribe()
   })
+  it('freezes seq, snapshot, and emit after the first terminal until handoff/dispose', () => {
+    const key = routeKey(null)
+    const listener = vi.fn()
+    const unsubscribe = subscribeExecutionOverlay(key, listener)
+    try {
+      let content = 'v1'
+      const handle = registerExecutionOverlay({
+        topicId: TOPIC,
+        route: null,
+        messageId: 'a1',
+        snapshot: () => ({ blocks: [block('a1-block', content)] })
+      })
+      // Active-phase regression: deltas advance, capture, and emit.
+      expect(handle.notifyDelta()).toBe(1)
+      content = 'v2'
+      expect(handle.notifyDelta()).toBe(2)
+      expect(listener).toHaveBeenCalledTimes(2)
+      expect((getComposedOverlayBlocks(key, ['a1-block']).get('a1-block') as { content?: unknown })?.content).toBe('v2')
+      // First-terminal regression: records the token and emits once with a capture.
+      handle.recordTerminalPersisted('success')
+      expect(listener).toHaveBeenCalledTimes(3)
+      const versionAfterTerminal = getExecutionOverlayVersion(key)
+      // Post-terminal deltas are no-ops: seq frozen, no capture, no emit.
+      content = 'v3-post-terminal'
+      expect(handle.notifyDelta()).toBe(2)
+      expect(handle.notifyDelta()).toBe(2)
+      expect(listener).toHaveBeenCalledTimes(3)
+      expect(getExecutionOverlayVersion(key)).toBe(versionAfterTerminal)
+      expect((getComposedOverlayBlocks(key, ['a1-block']).get('a1-block') as { content?: unknown })?.content).toBe('v2')
+      handle.dispose()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('keeps the first terminal on repeat records and still hands off on the original token', () => {
+    const key = routeKey(null)
+    const listener = vi.fn()
+    const unsubscribe = subscribeExecutionOverlay(key, listener)
+    try {
+      let content = 'terminal-v1'
+      const handle = registerExecutionOverlay({
+        topicId: TOPIC,
+        route: null,
+        messageId: 'a1',
+        snapshot: () => ({ blocks: [block('a1-block', content)] })
+      })
+      handle.notifyDelta()
+      handle.recordTerminalPersisted('success')
+      const versionAfterFirst = getExecutionOverlayVersion(key)
+      const callsAfterFirst = listener.mock.calls.length
+      // Repeat record: status, token, snapshot, and emit all frozen.
+      content = 'terminal-v2-ignored'
+      handle.recordTerminalPersisted('error')
+      expect(listener).toHaveBeenCalledTimes(callsAfterFirst)
+      expect(getExecutionOverlayVersion(key)).toBe(versionAfterFirst)
+      expect((getComposedOverlayBlocks(key, ['a1-block']).get('a1-block') as { content?: unknown })?.content).toBe(
+        'terminal-v1'
+      )
+      // The witness still carries the original first-wins token.
+      const witness = witnessFor(null)
+      expect(witness.terminals).toHaveLength(1)
+      expect(witness.terminals[0]).toMatchObject({ executionId: handle.id, terminalSeq: 1 })
+      // A forged newer token never matches the retained first token.
+      const forged: TerminalReadWitness = {
+        routeKey: witness.routeKey,
+        terminals: [{ ...witness.terminals[0], terminalSeq: 999 }]
+      }
+      expect(tryHandoffAfterClosure(TOPIC, null, { messages: [{ id: 'a1' }] }, forged)).toBe(false)
+      // Handoff on the original token retires the entry.
+      expect(tryHandoffAfterClosure(TOPIC, null, { messages: [{ id: 'a1' }] }, witness)).toBe(true)
+      expect(getComposedOverlayBlocks(key, ['a1-block']).size).toBe(0)
+      handle.dispose()
+    } finally {
+      unsubscribe()
+    }
+  })
 })

@@ -8,6 +8,10 @@ import { useTranslation } from 'react-i18next'
 import Tools from './ChatNavBar/Tools'
 import { TitlebarChipRight, TitlebarFloatRight } from './TitlebarFloat'
 
+interface ChatFloatingToolsProps {
+  activeTopicId?: string
+}
+
 /**
  * Tool group floating in the overlay titlebar's right slot, on the
  * traffic-light row: global search plus the reused edit/settings tools. The
@@ -16,7 +20,7 @@ import { TitlebarChipRight, TitlebarFloatRight } from './TitlebarFloat'
  * controls by the shared right clearance. The sidebar has its own single
  * Home-level toggle — no re-open entry lives here.
  */
-const ChatFloatingTools: FC = () => {
+const ChatFloatingTools: FC<ChatFloatingToolsProps> = ({ activeTopicId }) => {
   const { t } = useTranslation()
 
   return (
@@ -27,7 +31,7 @@ const ChatFloatingTools: FC = () => {
             <Search size={18} />
           </NavbarIcon>
         </Tooltip>
-        <Tools />
+        <Tools activeTopicId={activeTopicId} />
       </TitlebarChipRight>
     </TitlebarFloatRight>
   )

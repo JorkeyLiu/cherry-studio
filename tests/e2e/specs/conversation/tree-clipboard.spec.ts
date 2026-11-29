@@ -729,6 +729,12 @@ async function selectTurn(page: any, askId: string): Promise<void> {
  * through.
  */
 async function waitForToastsCleared(page: any): Promise<void> {
+  // rc-notification pauses the toast timer on hover (pauseOnHover) and the
+  // copy toolbar shares the top-center band with toasts: after an ordinary
+  // copy the pointer rests over the toast, freezing its countdown. Move the
+  // real mouse to a safe blank point first so the timer resumes, exactly as
+  // a user moving the mouse away would; the 20s wait itself is unchanged.
+  await page.mouse.move(2, 2)
   await expect
     .poll(async () => page.locator('.ant-message-notice').count(), {
       timeout: 20000,
@@ -1110,7 +1116,7 @@ async function runTreeDeleteFromContextMenu(page: any, askId: string): Promise<S
 
 /** Active topic id from the app's own runtime state (setup/test oracle). */
 async function readActiveTopicId(page: any): Promise<string> {
-  return page.evaluate(() => (window as any).store.getState().runtime?.chat?.activeTopic?.id as string)
+  return page.evaluate(() => (window as any).store.getState().messages?.currentTopicId as string)
 }
 
 /** Active route of a topic from the app's own branch state (setup/test oracle). */
@@ -1169,8 +1175,8 @@ async function activateTopicThroughList(page: any, topicId: string, atLeast: num
         const state = (window as any).store.getState()
         const ids = state.messages?.messageIdsByTopic?.[topicId]
         const loading = state.messages?.loadingByTopic?.[topicId]
-        const activeTopicId = state.runtime?.chat?.activeTopic?.id ?? null
-        return Array.isArray(ids) && ids.length >= atLeast && loading !== true && activeTopicId === topicId
+        const currentTopicId = state.messages?.currentTopicId ?? null
+        return Array.isArray(ids) && ids.length >= atLeast && loading !== true && currentTopicId === topicId
       },
       { topicId, atLeast },
       { timeout: 30000 }
@@ -1183,7 +1189,7 @@ async function activateTopicThroughList(page: any, topicId: string, atLeast: num
       return {
         loadedLength: (state.messages?.messageIdsByTopic?.[tid] as string[] | undefined)?.length ?? null,
         loading: state.messages?.loadingByTopic?.[tid] ?? null,
-        activeTopicId: state.runtime?.chat?.activeTopic?.id ?? null,
+        currentTopicId: state.messages?.currentTopicId ?? null,
         activeBranch: state.topicBranch?.activeBranchIdByTopic?.[tid] ?? null,
         renderedRows: document.querySelectorAll('#messages [data-message-id]').length
       }

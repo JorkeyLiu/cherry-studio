@@ -427,7 +427,8 @@ describe('tree paste', () => {
       ['topic-t', 'topic-src'],
       'pasteTreeClipboard:cut',
       // The command's own committed route deltas are forwarded verbatim.
-      response.projections
+      response.projections,
+      'topic-t'
     )
   })
 
@@ -525,7 +526,8 @@ describe('tree delete', () => {
       expect.any(Function),
       ['topic-src'],
       'deleteTreeClipboard:delete',
-      deleteResult.projections
+      deleteResult.projections,
+      'topic-src'
     )
   })
 

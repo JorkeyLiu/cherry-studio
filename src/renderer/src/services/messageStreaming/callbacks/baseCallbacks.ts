@@ -68,7 +68,7 @@ interface FinalMainTextFold {
 const foldFinalMainTextBlocks = (
   finalBlocks: MessageBlock[],
   rosterIds: readonly string[],
-  resolveBlock: (blockId: string) => MessageBlock | undefined
+  resolveBlock: (blockId: string) => Readonly<MessageBlock> | undefined
 ): FinalMainTextFold => {
   const coalesced = coalesceAdjacentMainTextBlocks(finalBlocks, { preserveRunMetadata: true })
   // No adjacent run: the committed payload stays byte-identical to today's.
@@ -749,7 +749,7 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
         return
       }
 
-      const resolveNonSuccessBlock = (blockId: string): MessageBlock | undefined =>
+      const resolveNonSuccessBlock = (blockId: string): Readonly<MessageBlock> | undefined =>
         loaded
           ? (latestState.messageBlocks.entities[blockId] as MessageBlock | undefined)
           : executionState.getBlock(blockId)
@@ -757,7 +757,9 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
       for (const blockId of latestAssistantMsg.blocks ?? []) {
         const block = resolveNonSuccessBlock(blockId)
         if (block) {
-          finalBlocks.push(block)
+          // Serialization payload for the final atomic write: the DB layer
+          // structured-clones blocks without mutating them.
+          finalBlocks.push(block as MessageBlock)
         } else {
           const missingRefError = new Error(
             `[onComplete] Block ${blockId} missing from ${loaded ? 'Redux' : 'execution state'} after quiesce; refusing final persist without dropping the reference`

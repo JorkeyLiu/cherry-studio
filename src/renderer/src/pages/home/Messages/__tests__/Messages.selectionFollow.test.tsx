@@ -67,6 +67,32 @@ const mocks = vi.hoisted(() => {
     editSaveStable,
     resendWithEditStable,
     topicMessages: [] as Message[],
+    // Minimal Main window seam: the route pipeline's deferred read goes
+    // through dbService.fetchMessagesWindow. Answer the latest request from
+    // the currently loaded fixture projection (echoing the request's own
+    // limit/topic), with a neutral empty segment catalog, so the production
+    // joint publish + window commit run unmodified.
+    latestWindowForRequest: (request: any) => {
+      const messages = mocks.topicMessages as unknown as Array<{ id: string }>
+      const limit = typeof request?.limit === 'number' ? request.limit : 20
+      return {
+        window: {
+          kind: 'latest',
+          topicId: request?.topicId ?? 'topic-1',
+          completeness: 'window',
+          hasMoreBefore: false,
+          hasMoreAfter: false,
+          returnedCount: messages.length,
+          requested: { limit },
+          anchorMessageId: null,
+          firstMessageId: messages.length > 0 ? messages[0].id : null,
+          lastMessageId: messages.length > 0 ? messages[messages.length - 1].id : null
+        },
+        messages,
+        blocks: [],
+        structure: { catalog: [] }
+      }
+    },
     setTimeoutTimer: vi.fn((_name: string, fn: () => void) => fn()),
     clearTimeoutTimer: vi.fn(),
     eventHandlers: {} as Record<string, (...args: any[]) => any>,
@@ -205,7 +231,14 @@ vi.mock('@renderer/store/newMessage', async (importOriginal) => {
     selectLoadedMessagesForTopic: () => mocks.topicMessages
   }
 })
-vi.mock('@renderer/store/thunk/messageThunk', () => ({ updateMessageAndBlocksThunk: vi.fn() }))
+// Keep the real route-window entries (loadRouteMessagesThunk /
+// dispatchDeferredRouteWindowRead / joint-payload builders): the mount route
+// pipeline is production code under test. Only the persistence write thunk
+// stays stubbed.
+vi.mock('@renderer/store/thunk/messageThunk', async (importOriginal) => {
+  const actual = (await importOriginal()) as any
+  return { ...actual, updateMessageAndBlocksThunk: vi.fn() }
+})
 vi.mock('@renderer/services/anchorService', () => ({
   buildGroupList: vi.fn(() => []),
   ensureTopicAnchorEstablished: vi.fn(),
@@ -220,7 +253,7 @@ vi.mock('@renderer/services/AssistantService', () => ({
 vi.mock('@renderer/services/db/DbService', () => ({
   dbService: {
     resolveContextClosure: vi.fn(async () => ({ resolvedAnchorGroupKey: null }) as any),
-    fetchMessagesWindow: vi.fn(),
+    fetchMessagesWindow: vi.fn((request: any) => mocks.latestWindowForRequest(request)),
     // Route chrome co-commit reads lightweight qualification (listSegments);
     // empty wires here: this suite carries no segments.
     listSegments: vi.fn(async () => [])
@@ -230,7 +263,7 @@ vi.mock('@renderer/services/db/DbService', () => ({
 vi.mock('@renderer/services/db', () => ({
   dbService: {
     resolveContextClosure: vi.fn(async () => ({ resolvedAnchorGroupKey: null }) as any),
-    fetchMessagesWindow: vi.fn(),
+    fetchMessagesWindow: vi.fn((request: any) => mocks.latestWindowForRequest(request)),
     // Route chrome co-commit reads lightweight qualification (listSegments);
     // empty wires here: this suite carries no segments.
     listSegments: vi.fn(async () => [])
@@ -409,9 +442,11 @@ const makeTurns = (turns: number, topicId = 'topic-1'): Message[] =>
     }
   ]) as unknown as Message[]
 
-// Manual rAF queue: NEVER flushed by these tests. A geometry write that still
-// waits for the navigation transaction's double-frame settle can therefore never
-// appear here — the assertion itself proves the frame barrier is gone.
+// Manual rAF queue: drained ONLY by settleMount below (mount route-pipeline
+// settle). It is never drained between the input keydown and its assertions,
+// so a geometry write that still waited for the navigation transaction's
+// double-frame settle could never appear there — the assertion itself proves
+// the frame barrier is gone for the input turn.
 let rafQueue: FrameRequestCallback[] = []
 const installManualRaf = (): void => {
   rafQueue = []
@@ -426,6 +461,29 @@ const installManualRaf = (): void => {
     'cancelAnimationFrame',
     vi.fn(() => undefined)
   )
+}
+
+/**
+ * Mount-only settle: flush the mount route pipeline's deferred latest read +
+ * joint publish (microtasks + rAF-gated settle) so the initial window commits
+ * before rows are grafted. Never used after the input keydown: the input-turn
+ * assertions still prove the frame barrier is gone.
+ */
+const settleMount = async (rounds = 10): Promise<void> => {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  for (let i = 0; i < rounds; i++) {
+    const pending = rafQueue
+    rafQueue = []
+    for (const cb of pending) {
+      try {
+        cb(0)
+      } catch {}
+    }
+    await act(async () => {})
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
 }
 
 const cleanupRows = (): void => {
@@ -488,10 +546,10 @@ describe('Edit-selection follow (mounted Messages)', () => {
     mocks.topicMessages = makeTurns(3)
     const store = makeStore(true)
     renderMessages(store)
-    // Let the projection window land and the edit-mode heavy bridge publish the
-    // real selection handlers.
-    await act(async () => {})
-    await act(async () => {})
+    // Let the projection window land through the real mount route pipeline
+    // (deferred read + joint publish) and the edit-mode heavy bridge publish
+    // the real selection handlers.
+    await settleMount()
 
     const { scrollTo } = graftSelectionRows([
       { id: 'u0', top: 4900 },
@@ -518,8 +576,7 @@ describe('Edit-selection follow (mounted Messages)', () => {
     mocks.topicMessages = makeTurns(3)
     const store = makeStore(true)
     renderMessages(store)
-    await act(async () => {})
-    await act(async () => {})
+    await settleMount()
 
     // The second turn's row is NOT in the DOM: window load / reveal / settle
     // still own this step, so the synchronous path must not write.
@@ -538,8 +595,7 @@ describe('Edit-selection follow (mounted Messages)', () => {
     mocks.topicMessages = makeTurns(3)
     const store = makeStore(true)
     renderMessages(store)
-    await act(async () => {})
-    await act(async () => {})
+    await settleMount()
 
     const { scrollTo } = graftSelectionRows([
       { id: 'u0', top: 4900 },
@@ -561,8 +617,7 @@ describe('Edit-selection follow (mounted Messages)', () => {
     mocks.topicMessages = makeTurns(2)
     const store = makeStore(true)
     renderMessages(store)
-    await act(async () => {})
-    await act(async () => {})
+    await settleMount()
 
     const { scrollTo } = graftSelectionRows([
       { id: 'u0', top: 4900 },

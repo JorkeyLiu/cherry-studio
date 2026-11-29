@@ -19,7 +19,7 @@
 import { invalidateTopicsDeletion } from '@renderer/services/topicDeletionInvalidation'
 import { noteTopicMessageWrite, prepareTopicMessageWrite } from '@renderer/services/topicMessageTimes'
 import store from '@renderer/store'
-import { updateTopicUpdatedAt } from '@renderer/store/assistants'
+import { updateTopicUpdatedAt } from '@renderer/store/topicActivity'
 import type { Usage } from '@renderer/types'
 import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { cloneForWire } from '@renderer/utils/jsonWire'
@@ -171,7 +171,7 @@ import { elapsedMs } from '@shared/diagnostics/sendTiming'
 
 import { consumeAppendAckInvalidation, consumeUpdateAckInvalidation } from './authorityInvalidation'
 import { consumeNextAppendDiagnostics, logAppendDiagnostic, type SendDiagnosticsContext } from './sendTimingDiagnostics'
-import type { BlockWriteRouteContext, MessageDataSource, UpdateAckPersistedHook } from './types'
+import type { BlockWriteRouteContext, MessageDataSource, MessageWriteOptions, UpdateAckPersistedHook } from './types'
 
 // ---------------------------------------------------------------------------
 // ChatDbApi — narrow typed interface for the preload bridge
@@ -334,11 +334,20 @@ function sanitizeInsertIndex(index: number | undefined): number | undefined {
 // message/topic mutations only, and report the write to the runtime topic
 // ordering: while the assistant orders by real latest message time, that
 // module performs one bounded authoritative re-read for this topic.
+// `touchActivity:false` suppresses only the activity-clock dispatch; the
+// ordering note is unconditional so send-path stub/intermediate/final writes
+// still refresh topic ordering.
 // ---------------------------------------------------------------------------
 
-function dispatchTopicUpdatedAt(topicId: string): void {
-  store.dispatch(updateTopicUpdatedAt({ topicId }))
+function recordTopicMessageWrite(topicId: string, options?: MessageWriteOptions): void {
+  if (options?.touchActivity !== false) {
+    store.dispatch(updateTopicUpdatedAt({ topicId }))
+  }
   noteTopicMessageWrite(topicId)
+}
+
+function dispatchTopicUpdatedAt(topicId: string): void {
+  recordTopicMessageWrite(topicId)
 }
 
 /**
@@ -441,7 +450,8 @@ export class SqliteMessageDataSource implements MessageDataSource {
     insertIndex?: number,
     sendContext?: SendDiagnosticsContext,
     resendAttemptId?: string,
-    branchId?: string | null
+    branchId?: string | null,
+    options?: MessageWriteOptions
   ): Promise<AppendMessageResponse> {
     // LOCK-004: when this append belongs to the ordinary send path, consume
     // the ordinal from the CALLER'S OWN send context so renderer + main logs
@@ -513,7 +523,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
         ok: true
       })
     }
-    dispatchTopicUpdatedAt(topicId)
+    recordTopicMessageWrite(topicId, options)
     return ack
   }
 
@@ -522,7 +532,8 @@ export class SqliteMessageDataSource implements MessageDataSource {
     messageId: string,
     updates: Partial<Message>,
     resendAttemptId?: string,
-    branchId?: string | null
+    branchId?: string | null,
+    options?: MessageWriteOptions
   ): Promise<void> {
     const request: UpdateMessageRequest = {
       topicId,
@@ -533,7 +544,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
     }
     await prepareOrderingBaseline(topicId)
     unwrap(await this.api.updateMessage(request))
-    dispatchTopicUpdatedAt(topicId)
+    recordTopicMessageWrite(topicId, options)
   }
 
   /**
@@ -575,7 +586,8 @@ export class SqliteMessageDataSource implements MessageDataSource {
     blockIdsToDelete: string[] = [],
     resendAttemptId?: string,
     branchId?: string | null,
-    onAckPersisted?: UpdateAckPersistedHook
+    onAckPersisted?: UpdateAckPersistedHook,
+    options?: MessageWriteOptions
   ): Promise<UpdateMessageAndBlocksResponse> {
     // Clone and strip redundant identity/order fields for Dexie-compatible semantics
     const clonedUpdates = cloneForWire(messageUpdates as unknown as JsonObject) as Record<string, unknown>
@@ -599,7 +611,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
     // synchronous post-persist/pre-invalidation hook (never part of the IPC
     // request) where the ordinary terminal execution records its terminal token.
     const ack = unwrap(await this.api.updateMessageAndBlocks(request))
-    dispatchTopicUpdatedAt(topicId)
+    recordTopicMessageWrite(topicId, options)
     try {
       onAckPersisted?.(ack)
     } finally {

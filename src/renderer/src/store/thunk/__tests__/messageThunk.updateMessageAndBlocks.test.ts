@@ -64,7 +64,7 @@ vi.mock('@renderer/store/newMessage', () => ({
   selectLoadedMessagesForTopic: vi.fn()
 }))
 
-vi.mock('@renderer/store/assistants', () => ({
+vi.mock('@renderer/store/topicActivity', () => ({
   updateTopicUpdatedAt: mocks.updateTopicUpdatedAtAction,
   default: {}
 }))
@@ -285,8 +285,9 @@ describe('updateMessageAndBlocksThunk — LOCK-001 atomic persistence', () => {
     expect(mocks.updateMessageAction).toHaveBeenCalled()
     // upsertManyBlocks dispatched
     expect(mocks.upsertManyBlocksAction).toHaveBeenCalledWith(blocks)
-    // updateTopicUpdatedAt dispatched
-    expect(mocks.updateTopicUpdatedAtAction).toHaveBeenCalledWith({ topicId })
+    // updateTopicUpdatedAt is NOT dispatched by the thunk; the data source
+    // (mocked dbService here) owns the single touch on success.
+    expect(mocks.updateTopicUpdatedAtAction).not.toHaveBeenCalled()
   })
 
   it('strips topicId and sortOrder from Redux patch (LOCK-002)', async () => {
@@ -372,10 +373,10 @@ describe('updateMessageAndBlocksThunk — LOCK-001 atomic persistence', () => {
     await updateMessageAndBlocksThunk(topicId, null, [])(dispatch)
 
     // updateMessageAndBlocks is still called (atomic — minimal transaction)
-    expect(mocks.dbUpdateMessageAndBlocks).toHaveBeenCalledTimes(1)
-    // Only updateTopicUpdatedAt is called unconditionally
-    expect(dispatch).toHaveBeenCalledTimes(1)
-    expect(mocks.updateTopicUpdatedAtAction).toHaveBeenCalledWith({ topicId })
+    // No Redux commit at all: the thunk dispatches nothing (the data source,
+    // mocked here, owns the single touch on success).
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(mocks.updateTopicUpdatedAtAction).not.toHaveBeenCalled()
   })
 
   it('returns FileCleanupResult to callers', async () => {

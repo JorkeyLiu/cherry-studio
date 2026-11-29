@@ -52,8 +52,14 @@ export async function convergeAfterClipboardTreeWrite(
   getState: () => RootState,
   affectedTopicIds: ReadonlyArray<string | null>,
   reason: string,
-  projections: readonly ClipboardTreeRouteProjection[] = []
+  projections: readonly ClipboardTreeRouteProjection[] = [],
+  displayedTopicId: string | null
 ): Promise<void> {
+  if (displayedTopicId === undefined) {
+    throw new TypeError(
+      `[${reason}] convergeAfterClipboardTreeWrite requires an explicit displayedTopicId string|null; undefined is not expressible`
+    )
+  }
   const deltasByTopic = groupDeltasByTopic(projections)
   const topicIds = [
     ...new Set([
@@ -136,8 +142,7 @@ export async function convergeAfterClipboardTreeWrite(
     // touched and scroll snapshots survive — so the next activation is a real
     // authority read instead of the resident cache hit that would keep
     // rendering the pre-command rows.
-    const displayedState = getState()
-    if (!isDisplayedTopic(displayedState, topicId)) {
+    if (!isDisplayedTopic(displayedTopicId, topicId)) {
       try {
         dispatch(retentionEvict(topicId))
       } catch (error) {
@@ -439,13 +444,13 @@ function readResidentGeneration(state: RootState, topicId: string): number {
   }
 }
 
-/** True when this topic is the chat route currently rendered. */
-function isDisplayedTopic(state: RootState, topicId: string): boolean {
-  try {
-    const active = (state as unknown as { runtime?: { chat?: { activeTopic?: { id?: string } | null } } }).runtime?.chat
-      ?.activeTopic
-    return typeof active?.id === 'string' && active.id === topicId
-  } catch {
-    return false
-  }
+/**
+ * True when this topic is the chat route currently rendered. The displayed id
+ * is passed in by the caller (the topic the user acted in) — never re-read
+ * from a second state copy. `null` means no topic is displayed, so every
+ * affected topic converges as evicted; `undefined` is not expressible and is
+ * rejected at the API boundary before reaching this check.
+ */
+function isDisplayedTopic(displayedTopicId: string | null, topicId: string): boolean {
+  return typeof displayedTopicId === 'string' && displayedTopicId.length > 0 && displayedTopicId === topicId
 }

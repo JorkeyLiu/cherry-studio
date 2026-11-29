@@ -236,7 +236,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     })
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     // Complete success: history advances (action returned).
     expect(result.status).toBe('success')
@@ -292,7 +292,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     mocks.insertMessageGroups.mockRejectedValue(new Error('SQLITE_RESTORE_FAIL'))
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     // Failure: history does not advance.
     expect(result.status).toBe('failed')
@@ -358,7 +358,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     mocks.selectLoadedMessagesForTopic.mockImplementation((() => [{ id: 'u1' }, { id: 'a1' }]) as any)
 
     const { executeRedo } = await import('../UndoService')
-    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     // Staged-cut authority helper with the stored route and complete member
@@ -425,7 +425,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     storeState.undoStack = { undoStack: [action], redoStack: [] }
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
@@ -471,7 +471,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     storeState.undoStack = { undoStack: [action], redoStack: [] }
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     // Source restore addressed the staged source branch explicitly.
@@ -516,7 +516,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     storeState.undoStack = { undoStack: [], redoStack: [action] }
 
     const { executeRedo } = await import('../UndoService')
-    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     expect(mocks.executeStagedCutSourceDelete).toHaveBeenCalledExactlyOnceWith(
@@ -581,7 +581,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     })
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     // Target copy removal stays on the pinned original route.
@@ -641,7 +641,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     storeState.undoStack = { undoStack: [action], redoStack: [] }
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     // Message phase still addressed at the staged routes.
@@ -703,7 +703,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     storeState.undoStack = { undoStack: [action], redoStack: [] }
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     // Explicit main (null) is a pinned address, not an omission.
@@ -760,7 +760,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     storeState.undoStack = { undoStack: [], redoStack: [action] }
 
     const { executeRedo } = await import('../UndoService')
-    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     expect(mocks.executeStagedCutSourceDelete).toHaveBeenCalledExactlyOnceWith(
@@ -813,7 +813,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     storeState.undoStack = { undoStack: [action], redoStack: [] }
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status).toBe('success')
     expect(mocks.restoreSegmentsAfterUndo).toHaveBeenCalledTimes(1)
@@ -860,7 +860,7 @@ describe('UndoService cut-paste undo/redo (same-topic hazard + semantic redo)', 
     })
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
     expect(result.status).toBe('success')
     // Source restore ack carries the source catalog in the same transaction
     // (no follow-up re-read); only the target copy-removal — a primitive Main

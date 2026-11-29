@@ -11,7 +11,7 @@ import {
   tryHandoffAfterClosure
 } from '@renderer/services/executionOverlayRegistry'
 import type { Assistant } from '@renderer/types'
-import type { Message } from '@renderer/types/newMessage'
+import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { createSnapshotBlockMap } from '@renderer/utils/messageUtils/snapshotBlocks'
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
@@ -91,7 +91,9 @@ export function useContextPresentation(options: {
     }
     const overlay = getComposedOverlayBlocks(routeKey, acceptedMemberBlockIds)
     if (overlay.size === 0) return acceptedBase
-    const composed = new Map(acceptedBase)
+    // Overlay values are frozen execution-internal refs: the composed map
+    // holds them read-only and never writes them back anywhere.
+    const composed: Map<string, Readonly<MessageBlock>> = new Map(acceptedBase)
     for (const [blockId, block] of overlay) {
       if (acceptedBase.has(blockId)) {
         composed.set(blockId, block)

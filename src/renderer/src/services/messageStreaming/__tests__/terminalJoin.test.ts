@@ -224,7 +224,7 @@ async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Pro
     barrier,
     executionState,
     throttledBlockUpdate: (id: string, blockUpdate: any) => scheduler.schedule(id, blockUpdate),
-    flushThrottledBlockUpdate: (id: string) => scheduler.flush(id),
+    flushAllThrottledUpdates: () => scheduler.flushAll(),
     cancelThrottledBlockUpdate: (id: string) => scheduler.cancel(id),
     drainMirrors: () => scheduler.drainMirrors()
   })
@@ -516,5 +516,23 @@ describe('Terminal join: owner waits for the triggered terminal before dispose',
     const loadingFlags = seen.filter((a) => typeof a?.type === 'string' && a.type.includes('setTopicLoading'))
     expect(loadingFlags.length).toBeGreaterThan(0)
     expect(loadingFlags[loadingFlags.length - 1].payload).toMatchObject({ topicId: TOPIC_ID, loading: false })
+    // The channel assistant stub append skips its own activity touch (the user
+    // append's default touch owns the single clock value for the intent).
+    expect(mocks.appendMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.appendMessage.mock.calls[0][7]).toEqual({ touchActivity: false })
+  })
+
+  it('channel user append keeps the default touch (no skip options)', async () => {
+    const { addChannelUserMessage } = await import('../../../store/thunk/messageThunk')
+    const store = createTestStore()
+    storeHolder.current = store
+    addChannelUserMessage(store.dispatch as any, TOPIC_ID, 'agent-1', 'hello channel')
+    expect(mocks.appendMessage).toHaveBeenCalledTimes(1)
+    const call = mocks.appendMessage.mock.calls[0]
+    expect(call[0]).toBe(TOPIC_ID)
+    // No trailing options: the data source default (touchActivity !== false)
+    // marks the topic once — this is the single clock value for the intent.
+    expect(call.length).toBe(7)
+    expect(call[7]).toBeUndefined()
   })
 })
