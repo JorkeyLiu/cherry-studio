@@ -96,6 +96,10 @@ vi.mock('@renderer/store/assistants', () => ({
   updateTopicUpdatedAt: mocks.updateTopicUpdatedAt
 }))
 
+vi.mock('@renderer/store/topicActivity', () => ({
+  updateTopicUpdatedAt: mocks.updateTopicUpdatedAt
+}))
+
 vi.mock('@renderer/utils/queue', () => ({
   getTopicQueue: () => ({ add: mocks.queueAdd }),
   waitForTopicQueue: vi.fn()
@@ -263,6 +267,15 @@ describe('sendMessage handover result (accepted)', () => {
     expect(mocks.appendMessage).toHaveBeenCalledTimes(2)
     expect(appendRoutes()).toEqual([null, null])
     expect(mocks.queueAdd).toHaveBeenCalledTimes(1)
+    // Ordinary send touches the activity clock exactly once via the explicit
+    // handover dispatch; both internal appends (user + assistant stub) skip
+    // their own data-source touch.
+    expect(mocks.updateTopicUpdatedAt).toHaveBeenCalledTimes(1)
+    expect(mocks.updateTopicUpdatedAt).toHaveBeenCalledWith({ topicId: 't-1' })
+    expect(mocks.appendMessage.mock.calls.map((c) => c[7])).toEqual([
+      { touchActivity: false },
+      { touchActivity: false }
+    ])
   })
 
   it(
@@ -348,6 +361,8 @@ describe('sendMessage handover result (accepted)', () => {
     expect(mocks.appendMessage).toHaveBeenCalledTimes(1)
     expect(mocks.applyAppendAck).not.toHaveBeenCalled()
     expect(mocks.queueAdd).not.toHaveBeenCalled()
+    // No row was received, so the activity clock is untouched.
+    expect(mocks.updateTopicUpdatedAt).not.toHaveBeenCalled()
   })
 
   it('empty blocks report unreceived with zero writes', { timeout: 60_000 }, async () => {

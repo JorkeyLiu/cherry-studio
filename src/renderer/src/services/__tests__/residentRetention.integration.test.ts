@@ -260,7 +260,18 @@ describe('B-01..B-05 retention integration — renderer-local only (production r
     // Wait for stream processing finally (adapter processes and dispatches setTopicLoading false)
     await new Promise((r) => setTimeout(r, 30))
     // Ensure pinned cleared via production path (loading flag) and queue-idle fallback
+    // Ensure pinned cleared via production path (loading flag) and queue-idle fallback
     expect(retention.isTopicPinned('t-stream-0', store.getState())).toBe(false)
+    // Activity-clock boundary for the channel path: the assistant stub append
+    // and the channel terminal write skip their own touch; only the channel
+    // user append (default touch) marks the topic — one clock value per intent.
+    const { dbService } = await import('@renderer/services/db')
+    const stubAppends = vi.mocked(dbService.appendMessage).mock.calls.filter((c) => c[0] === 't-stream-0')
+    expect(stubAppends).toHaveLength(1)
+    expect(stubAppends[0][7]).toEqual({ touchActivity: false })
+    const terminalWrites = vi.mocked(dbService.updateMessageAndBlocks).mock.calls.filter((c) => c[0] === 't-stream-0')
+    expect(terminalWrites.length).toBeGreaterThan(0)
+    for (const c of terminalWrites) expect(c[c.length - 1]).toEqual({ touchActivity: false })
     // After idle auto-enforce, count is already at bound (8). Make t-stream-0 TTL-expired to force eviction
     retention.setRetentionLastAccessForTests('t-stream-0', NOW - RETENTION_TTL_MS - 5000)
     for (let i = 1; i < 10; i++) retention.setRetentionLastAccessForTests(`t-stream-${i}`, NOW - 1000)

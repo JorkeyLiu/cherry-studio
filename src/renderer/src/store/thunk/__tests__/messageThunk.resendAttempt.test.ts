@@ -391,7 +391,14 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
     } as never)(dispatch, getState as never)
 
     await updateMessage('topic-1', 'assistant-1', { content: 'x' } as never)
-    expect(mocks.updateMessage).toHaveBeenCalledWith('topic-1', 'assistant-1', { content: 'x' }, undefined, null)
+    expect(mocks.updateMessage).toHaveBeenCalledWith(
+      'topic-1',
+      'assistant-1',
+      { content: 'x' },
+      undefined,
+      null,
+      undefined
+    )
   })
 
   it('explicit updateMessageAndBlocksThunk never carries an execution attempt', async () => {

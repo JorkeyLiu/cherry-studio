@@ -110,9 +110,9 @@ vi.mock('@renderer/store', () => ({
   default: { dispatch: mockDispatch }
 }))
 
-vi.mock('@renderer/store/assistants', () => ({
+vi.mock('@renderer/store/topicActivity', () => ({
   updateTopicUpdatedAt: vi.fn((payload: { topicId: string }) => ({
-    type: 'assistants/updateTopicUpdatedAt',
+    type: 'topicActivity/updateTopicUpdatedAt',
     payload
   }))
 }))
@@ -973,7 +973,7 @@ describe('SqliteMessageDataSource', () => {
       expect(callTypes).toEqual(
         expect.arrayContaining([
           'residentRegistry/invalidateForDeletion',
-          'assistants/updateTopicUpdatedAt',
+          'topicActivity/updateTopicUpdatedAt',
           'topicBranch/branchesRemoved'
         ])
       )
@@ -1343,6 +1343,37 @@ describe('SqliteMessageDataSource', () => {
         })
       )
       await dispatchesAfter(() => ds.updateMessageAndBlocks('t-1', { id: 'm-1' } as any, []))
+    })
+
+    it('does NOT dispatch after appendMessage with touchActivity:false', async () => {
+      api.appendMessage.mockResolvedValue(ackResult('m-1'))
+      await doesNotDispatchAfter(() =>
+        ds.appendMessage('t-1', { id: 'm-1' } as any, [], undefined, undefined, undefined, undefined, {
+          touchActivity: false
+        })
+      )
+    })
+
+    it('does NOT dispatch after updateMessage with touchActivity:false', async () => {
+      api.updateMessage.mockResolvedValue(successResult(null))
+      await doesNotDispatchAfter(() =>
+        ds.updateMessage('t-1', 'm-1', {} as any, undefined, undefined, { touchActivity: false })
+      )
+    })
+
+    it('does NOT dispatch after updateMessageAndBlocks with touchActivity:false', async () => {
+      api.updateMessageAndBlocks.mockResolvedValue(
+        successResult({
+          affectedFileIds: [],
+          remainingReferenceCounts: {},
+          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] }
+        })
+      )
+      await doesNotDispatchAfter(() =>
+        ds.updateMessageAndBlocks('t-1', { id: 'm-1' } as any, [], [], undefined, undefined, undefined, {
+          touchActivity: false
+        })
+      )
     })
 
     it('dispatches EXACTLY ONCE after selectAnswerMessage (one timestamp per logical selection)', async () => {

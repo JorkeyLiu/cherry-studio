@@ -523,6 +523,7 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
       [],
       ATTEMPT,
       null,
+      undefined,
       undefined
     )
     expect(mocks.consumeFileCleanupResult).toHaveBeenCalledWith(cleanup)
@@ -545,6 +546,7 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
       [],
       undefined,
       null,
+      undefined,
       undefined
     )
   })

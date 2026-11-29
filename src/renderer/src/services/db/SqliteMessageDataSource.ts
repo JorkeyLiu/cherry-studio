@@ -171,7 +171,7 @@ import { elapsedMs } from '@shared/diagnostics/sendTiming'
 
 import { consumeAppendAckInvalidation, consumeUpdateAckInvalidation } from './authorityInvalidation'
 import { consumeNextAppendDiagnostics, logAppendDiagnostic, type SendDiagnosticsContext } from './sendTimingDiagnostics'
-import type { BlockWriteRouteContext, MessageDataSource, UpdateAckPersistedHook } from './types'
+import type { BlockWriteRouteContext, MessageDataSource, MessageWriteOptions, UpdateAckPersistedHook } from './types'
 
 // ---------------------------------------------------------------------------
 // ChatDbApi — narrow typed interface for the preload bridge
@@ -441,7 +441,8 @@ export class SqliteMessageDataSource implements MessageDataSource {
     insertIndex?: number,
     sendContext?: SendDiagnosticsContext,
     resendAttemptId?: string,
-    branchId?: string | null
+    branchId?: string | null,
+    options?: MessageWriteOptions
   ): Promise<AppendMessageResponse> {
     // LOCK-004: when this append belongs to the ordinary send path, consume
     // the ordinal from the CALLER'S OWN send context so renderer + main logs
@@ -513,7 +514,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
         ok: true
       })
     }
-    dispatchTopicUpdatedAt(topicId)
+    if (options?.touchActivity !== false) dispatchTopicUpdatedAt(topicId)
     return ack
   }
 
@@ -522,7 +523,8 @@ export class SqliteMessageDataSource implements MessageDataSource {
     messageId: string,
     updates: Partial<Message>,
     resendAttemptId?: string,
-    branchId?: string | null
+    branchId?: string | null,
+    options?: MessageWriteOptions
   ): Promise<void> {
     const request: UpdateMessageRequest = {
       topicId,
@@ -533,7 +535,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
     }
     await prepareOrderingBaseline(topicId)
     unwrap(await this.api.updateMessage(request))
-    dispatchTopicUpdatedAt(topicId)
+    if (options?.touchActivity !== false) dispatchTopicUpdatedAt(topicId)
   }
 
   /**
@@ -575,7 +577,8 @@ export class SqliteMessageDataSource implements MessageDataSource {
     blockIdsToDelete: string[] = [],
     resendAttemptId?: string,
     branchId?: string | null,
-    onAckPersisted?: UpdateAckPersistedHook
+    onAckPersisted?: UpdateAckPersistedHook,
+    options?: MessageWriteOptions
   ): Promise<UpdateMessageAndBlocksResponse> {
     // Clone and strip redundant identity/order fields for Dexie-compatible semantics
     const clonedUpdates = cloneForWire(messageUpdates as unknown as JsonObject) as Record<string, unknown>
@@ -599,7 +602,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
     // synchronous post-persist/pre-invalidation hook (never part of the IPC
     // request) where the ordinary terminal execution records its terminal token.
     const ack = unwrap(await this.api.updateMessageAndBlocks(request))
-    dispatchTopicUpdatedAt(topicId)
+    if (options?.touchActivity !== false) dispatchTopicUpdatedAt(topicId)
     try {
       onAckPersisted?.(ack)
     } finally {
