@@ -193,4 +193,60 @@ describe('SqliteMessageDataSource — message write seam', () => {
     // Streaming blocks are not a message write: no pre-write baseline read.
     expect(mockPrepareTopicMessageWrite).not.toHaveBeenCalled()
   })
+
+  it('still reports an appendMessage write with touchActivity:false without the activity dispatch', async () => {
+    const api = {
+      appendMessage: vi.fn(async () => ({ ok: true, value: { messageId: 'm1' } }))
+    } as any
+    const ds = new SqliteMessageDataSource(api)
+    mockDispatch.mockClear()
+    mockNoteTopicMessageWrite.mockClear()
+
+    await ds.appendMessage('t1', { id: 'm1' } as any, [], undefined, undefined, undefined, undefined, {
+      touchActivity: false
+    })
+
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledOnce()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledWith('t1')
+  })
+
+  it('still reports an updateMessage write with touchActivity:false without the activity dispatch', async () => {
+    const api = {
+      updateMessage: vi.fn(async () => ({ ok: true, value: null }))
+    } as any
+    const ds = new SqliteMessageDataSource(api)
+    mockDispatch.mockClear()
+    mockNoteTopicMessageWrite.mockClear()
+
+    await ds.updateMessage('t1', 'm1', {} as any, undefined, undefined, { touchActivity: false })
+
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledOnce()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledWith('t1')
+  })
+
+  it('still reports an updateMessageAndBlocks write with touchActivity:false without the activity dispatch', async () => {
+    const api = {
+      updateMessageAndBlocks: vi.fn(async () => ({
+        ok: true,
+        value: {
+          affectedFileIds: [],
+          remainingReferenceCounts: {},
+          contextInvalidation: { scope: 'topics', topicIds: ['t1'] }
+        }
+      }))
+    } as any
+    const ds = new SqliteMessageDataSource(api)
+    mockDispatch.mockClear()
+    mockNoteTopicMessageWrite.mockClear()
+
+    await ds.updateMessageAndBlocks('t1', { id: 'm1' } as any, [], [], undefined, undefined, undefined, {
+      touchActivity: false
+    })
+
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledOnce()
+    expect(mockNoteTopicMessageWrite).toHaveBeenCalledWith('t1')
+  })
 })

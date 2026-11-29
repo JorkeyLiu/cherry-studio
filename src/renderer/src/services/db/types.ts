@@ -103,12 +103,14 @@ export interface MessageExchange {
 /**
  * Per-write activity-clock control for message write operations.
  *
- * `touchActivity` gates the `updateTopicUpdatedAt` dispatch that marks the
- * topic as user-active. It defaults to true: ordinary user-visible changes
+ * `touchActivity` gates ONLY the `updateTopicUpdatedAt` dispatch that marks
+ * the topic as user-active. It defaults to true: ordinary user-visible changes
  * (send handover writes, edits, deletions, selections) always bump the
  * clock. Execution-internal writes (send-path stub appends covered by the
  * handover touch, streaming intermediate/final writes) pass false so one
- * user intent produces exactly one clock value.
+ * user intent produces exactly one clock value. It never suppresses the
+ * runtime topic-ordering note: successful append/updateMessage/
+ * updateMessageAndBlocks always report the write via `noteTopicMessageWrite`.
  */
 export interface MessageWriteOptions {
   touchActivity?: boolean

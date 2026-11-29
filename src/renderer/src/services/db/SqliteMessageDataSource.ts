@@ -334,11 +334,20 @@ function sanitizeInsertIndex(index: number | undefined): number | undefined {
 // message/topic mutations only, and report the write to the runtime topic
 // ordering: while the assistant orders by real latest message time, that
 // module performs one bounded authoritative re-read for this topic.
+// `touchActivity:false` suppresses only the activity-clock dispatch; the
+// ordering note is unconditional so send-path stub/intermediate/final writes
+// still refresh topic ordering.
 // ---------------------------------------------------------------------------
 
-function dispatchTopicUpdatedAt(topicId: string): void {
-  store.dispatch(updateTopicUpdatedAt({ topicId }))
+function recordTopicMessageWrite(topicId: string, options?: MessageWriteOptions): void {
+  if (options?.touchActivity !== false) {
+    store.dispatch(updateTopicUpdatedAt({ topicId }))
+  }
   noteTopicMessageWrite(topicId)
+}
+
+function dispatchTopicUpdatedAt(topicId: string): void {
+  recordTopicMessageWrite(topicId)
 }
 
 /**
@@ -514,7 +523,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
         ok: true
       })
     }
-    if (options?.touchActivity !== false) dispatchTopicUpdatedAt(topicId)
+    recordTopicMessageWrite(topicId, options)
     return ack
   }
 
@@ -535,7 +544,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
     }
     await prepareOrderingBaseline(topicId)
     unwrap(await this.api.updateMessage(request))
-    if (options?.touchActivity !== false) dispatchTopicUpdatedAt(topicId)
+    recordTopicMessageWrite(topicId, options)
   }
 
   /**
@@ -602,7 +611,7 @@ export class SqliteMessageDataSource implements MessageDataSource {
     // synchronous post-persist/pre-invalidation hook (never part of the IPC
     // request) where the ordinary terminal execution records its terminal token.
     const ack = unwrap(await this.api.updateMessageAndBlocks(request))
-    if (options?.touchActivity !== false) dispatchTopicUpdatedAt(topicId)
+    recordTopicMessageWrite(topicId, options)
     try {
       onAckPersisted?.(ack)
     } finally {
