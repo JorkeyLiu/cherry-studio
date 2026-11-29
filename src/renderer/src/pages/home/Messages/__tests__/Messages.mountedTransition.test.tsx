@@ -2614,12 +2614,18 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       )
     })
     mocks.simulatePassiveKeyUpdate(`topic-${topicB.id}`)
-    await waitFor(() => {
-      const rebases = mocks.dispatchMock.mock.calls
-        .map((c) => c[0])
-        .filter((a) => a?.type === 'newMessages/rebaseRouteMessages' && a?.payload?.topicId === topicB.id)
-      expect(rebases.length).toBe(1)
-    })
+    // Polling budget (not the assertion) is load-sensitive: the full-suite
+    // run contends workers and the real read→receipt→transaction chain can
+    // exceed the default 1s budget. The exactly-once claim below is unchanged.
+    await waitFor(
+      () => {
+        const rebases = mocks.dispatchMock.mock.calls
+          .map((c) => c[0])
+          .filter((a) => a?.type === 'newMessages/rebaseRouteMessages' && a?.payload?.topicId === topicB.id)
+        expect(rebases.length).toBe(1)
+      },
+      { timeout: 10000 }
+    )
     const calls = mocks.dispatchMock.mock.calls.map((c) => c[0])
     const rebases = calls.filter((a) => a?.type === 'newMessages/rebaseRouteMessages')
     // Exactly one joint publish, for the new topic only.

@@ -17,7 +17,7 @@ import {
   type MessageViewportState
 } from '../messageViewportReducer'
 import { createTargetMessageWindow } from '../messageWindow'
-import { createViewportCommitWaiter } from '../viewportCommitWaiter'
+import { createViewportCommitWaiter, VIEWPORT_COMMIT_TIMEOUT_MS } from '../viewportCommitWaiter'
 
 const message = (id: string, role: Message['role'] = 'user', askId?: string): Message => ({
   id,
@@ -54,20 +54,28 @@ const buildHarness = (options: { hidden?: boolean; current?: () => boolean; sett
   const getState = () => state
   const begin: MessageNavigationPrepareDeps['begin'] = (token, targetId, source, alignment) => {
     const generation = getState().navigation.generation
-    const committed = waiter.wait(getState(), (committedState) => {
-      if (committedState.navigation.token === token) return true
-      if (committedState.navigation.generation > generation) return false
-      return null
-    })
+    const committed = waiter.wait(
+      getState(),
+      (committedState) => {
+        if (committedState.navigation.token === token) return true
+        if (committedState.navigation.generation > generation) return false
+        return null
+      },
+      VIEWPORT_COMMIT_TIMEOUT_MS
+    )
     dispatch({ type: 'navigation/begin', token, targetId, source, alignment })
     return committed
   }
   const applyWindow: MessageNavigationPrepareDeps['applyWindow'] = (token, window) => {
     const initialState = getState()
-    const committed = waiter.wait(initialState, (committedState) => {
-      if (committedState.navigation.token !== token) return false
-      return committedState.window === window ? true : null
-    })
+    const committed = waiter.wait(
+      initialState,
+      (committedState) => {
+        if (committedState.navigation.token !== token) return false
+        return committedState.window === window ? true : null
+      },
+      VIEWPORT_COMMIT_TIMEOUT_MS
+    )
     dispatch({ type: 'navigation/apply-window', token, window })
     return committed
   }

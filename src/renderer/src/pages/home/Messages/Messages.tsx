@@ -286,7 +286,7 @@ import { MessagesContainer, MessagesWrapper, ScrollContainer } from './shared'
 import { hasActiveStreamingReply, shouldPauseStreamingOnPrimaryMouseDown } from './streamingPause'
 import TopicSegmentLine from './TopicSegmentLine'
 import { requestTopicBranches, useBranchTree } from './useBranchTree'
-import { createViewportCommitWaiter } from './viewportCommitWaiter'
+import { createViewportCommitWaiter, VIEWPORT_COMMIT_TIMEOUT_MS } from './viewportCommitWaiter'
 import {
   isViewportTransitionCurrent,
   type ViewportFirstPositionOutcome,
@@ -2779,22 +2779,30 @@ const Messages = ({
   const anchorGroupKey = acceptedContextVisual.anchorGroupKey
 
   const waitForNavigationCommit = useCallback((token: MessageViewportNavigationToken, generation: number) => {
-    return viewportCommitWaiterRef.current.wait(viewportStateRef.current, (committedState) => {
-      if (committedState.navigation.token === token) return true
-      if (committedState.navigation.generation > generation) return false
-      return null
-    })
+    return viewportCommitWaiterRef.current.wait(
+      viewportStateRef.current,
+      (committedState) => {
+        if (committedState.navigation.token === token) return true
+        if (committedState.navigation.generation > generation) return false
+        return null
+      },
+      VIEWPORT_COMMIT_TIMEOUT_MS
+    )
   }, [])
 
   const beginScroll = useCallback(
     (mode: Exclude<MessageViewportScrollMode, 'user'>, token: MessageViewportScrollToken) => {
       const initialState = viewportStateRef.current
-      const committed = viewportCommitWaiterRef.current.wait(initialState, (committedState) => {
-        if (committedState.scrollToken === token && committedState.scrollMode === mode) return true
-        if (committedState.topicGeneration !== initialState.topicGeneration) return false
-        if (committedState.scrollGeneration > initialState.scrollGeneration + 1) return false
-        return null
-      })
+      const committed = viewportCommitWaiterRef.current.wait(
+        initialState,
+        (committedState) => {
+          if (committedState.scrollToken === token && committedState.scrollMode === mode) return true
+          if (committedState.topicGeneration !== initialState.topicGeneration) return false
+          if (committedState.scrollGeneration > initialState.scrollGeneration + 1) return false
+          return null
+        },
+        VIEWPORT_COMMIT_TIMEOUT_MS
+      )
       viewportDispatch({ type: 'scroll/begin', mode, token })
       return committed
     },
@@ -3646,10 +3654,14 @@ const Messages = ({
           chooseNavigationWindow(messagesRef.current, viewportStateRef.current.window, resolved, displayCount),
         applyWindow: (token, window) => {
           const initialState = viewportStateRef.current
-          const committed = viewportCommitWaiterRef.current.wait(initialState, (committedState) => {
-            if (committedState.navigation.token !== token) return false
-            return committedState.window === window ? true : null
-          })
+          const committed = viewportCommitWaiterRef.current.wait(
+            initialState,
+            (committedState) => {
+              if (committedState.navigation.token !== token) return false
+              return committedState.window === window ? true : null
+            },
+            VIEWPORT_COMMIT_TIMEOUT_MS
+          )
           viewportDispatch({ type: 'navigation/apply-window', token, window })
           return committed
         },
@@ -4361,10 +4373,14 @@ const Messages = ({
         },
         applyWindow: (token, window) => {
           const initialState = viewportStateRef.current
-          const committed = viewportCommitWaiterRef.current.wait(initialState, (committedState) => {
-            if (committedState.navigation.token !== token) return false
-            return committedState.window === window ? true : null
-          })
+          const committed = viewportCommitWaiterRef.current.wait(
+            initialState,
+            (committedState) => {
+              if (committedState.navigation.token !== token) return false
+              return committedState.window === window ? true : null
+            },
+            VIEWPORT_COMMIT_TIMEOUT_MS
+          )
           // Final acceptance gate, immediately before the window is committed.
           // The handoff is request-local; revalidate it against live currency
           // and the same controller session/route intent that owns this
@@ -8457,10 +8473,14 @@ const Messages = ({
       // `canHandleUserViewportScroll` — the anchoring token closes that gate
       // by design and would self-cancel.
       try {
-        await viewportCommitWaiterRef.current.wait(viewportStateRef.current, (committedState) => {
-          if (committedState.window?.displayMessages?.length) return true
-          return null
-        })
+        await viewportCommitWaiterRef.current.wait(
+          viewportStateRef.current,
+          (committedState) => {
+            if (committedState.window?.displayMessages?.length) return true
+            return null
+          },
+          VIEWPORT_COMMIT_TIMEOUT_MS
+        )
       } catch {
         // fail-closed: continue to rAF search attempt
       }
