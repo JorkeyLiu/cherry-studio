@@ -419,6 +419,11 @@ const isAppendRouteCurrencyValid = (
  * publication). Synthetic locally-built acks (e.g. the resend per-message
  * publication) must leave it false: this same-ack projection commit is then
  * NOT exempt from closure invalidation inference.
+ *
+ * `blocks` rides the same commit (ordinary user sends and channel user
+ * appends only): `rootReducer` installs row + blocks atomically in ONE
+ * dispatch, so no separate `upsertManyBlocks` follow-up is dispatched on
+ * these paths. Assistant stubs, resends, and plural batches pass none.
  */
 const publishAppendAck = (
   dispatch: AppDispatch,
@@ -428,7 +433,8 @@ const publishAppendAck = (
   ack: AppendEchoFields | null | undefined,
   capturedRoute: string | null,
   capturedGeneration: number,
-  ackEffectConsumed?: boolean
+  ackEffectConsumed?: boolean,
+  blocks: MessageBlock[] = []
 ): boolean => {
   try {
     const entry = toValidAppendEntry(topicId, message, ack, capturedRoute)
@@ -439,7 +445,8 @@ const publishAppendAck = (
       route: capturedRoute,
       message: entry.message,
       createdMessageIds: entry.createdMessageIds,
-      mutableMessageIds: entry.mutableMessageIds
+      mutableMessageIds: entry.mutableMessageIds,
+      ...(blocks.length > 0 ? { blocks } : {})
     })
     dispatch(ackEffectConsumed === true ? withAuthorityHandled(commitAction) : commitAction)
     return true
@@ -1233,18 +1240,16 @@ export const sendMessage =
         userAck,
         sendRoute,
         sendGeneration,
-        true
+        true,
+        userMessageBlocks
       )
       // Invalid user ack fails closed before any generation: no anchor step,
       // no assistant stub, no provider queue. Nothing authoritatively received.
       if (!userEntryValid) {
         return { accepted: false }
       }
-      // Associated block projection rides the successful row/capability
-      // publication only: a rejected/stale ack emits no orphan blocks.
-      if (userPublished && userMessageBlocks.length > 0) {
-        dispatch(withAuthorityHandled(withClosureTopics(upsertManyBlocks(userMessageBlocks), topicId)))
-      }
+      // Associated blocks ride the same atomic row/capability commit above
+      // (rootReducer): no separate block dispatch follows.
       dispatch(updateTopicUpdatedAt({ topicId }))
       // OPTIONAL estimate stays display-only and publication-gated (unchanged).
       usageEstimateEligible = userPublished
@@ -4924,9 +4929,10 @@ export const addChannelUserMessage = (
   dbService
     .appendMessage(topicId, userMessage, allBlocks, undefined, undefined, undefined, null)
     .then((ack) => {
-      // Associated block projection rides the successful row/capability
-      // publication only: a rejected/stale ack emits no orphan blocks.
-      const published = publishAppendAck(
+      // Associated blocks ride the same atomic row/capability commit
+      // (rootReducer): a rejected/stale ack still emits no orphan blocks,
+      // and no separate block dispatch follows.
+      publishAppendAck(
         dispatch,
         store.getState,
         topicId,
@@ -4934,12 +4940,9 @@ export const addChannelUserMessage = (
         ack,
         null,
         capturedChannelGeneration,
-        true
+        true,
+        allBlocks
       )
-      if (!published) return
-      for (const block of allBlocks) {
-        dispatch(withAuthorityHandled(withClosureTopics(upsertOneBlock(block), topicId)))
-      }
     })
     .catch((err) => {
       logger.error('Failed to persist channel user message', err as Error)

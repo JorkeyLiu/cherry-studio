@@ -19,7 +19,7 @@ import type { EntityState, PayloadAction } from '@reduxjs/toolkit'
 import { createEntityAdapter, createSlice } from '@reduxjs/toolkit'
 import { diffRouteRebase } from '@renderer/pages/home/Messages/messageWindow'
 // Separate type-only imports from value imports
-import type { Message } from '@renderer/types/newMessage'
+import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { AssistantMessageStatus, MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
 import type { HistoryReferenceMeta } from '@shared/chatDb'
 
@@ -359,6 +359,13 @@ export interface ApplyAppendAcknowledgmentPayload {
   createdMessageIds: string[]
   /** Main-authoritative mutability delta (subset of createdMessageIds). */
   mutableMessageIds: string[]
+  /**
+   * Optional associated blocks for the atomic cross-slice projection. The
+   * messages reducer itself ignores this field; `rootReducer` installs it
+   * into `messageBlocks` in the same dispatch via `upsertManyBlocks`
+   * (inheriting its stale-status filter). Absent/empty = row-only commit.
+   */
+  blocks?: MessageBlock[]
 }
 
 /**
