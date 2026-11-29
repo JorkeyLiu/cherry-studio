@@ -191,7 +191,9 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   // `useLayoutEpisodeFrame`, but the chat canvas no longer consumes expanded
   // heights: its tail reservation is the fixed collapsed-capsule projection
   // (30 + 32 = 62px), so expanded animation settles nothing and drives no
-  // keeper input. The width ResizeObserver above stays local visual width
+  // keeper input. The composer episode therefore stays per-frame idle: only
+  // the completion handoff converges the visual final and closes the
+  // episode. The width ResizeObserver above stays local visual width
   // and never reaches Chat. The Motion size shell (islandRef) is deliberately
   // never observed: it animates every frame during transitions.
   const expandedContentRef = useRef<HTMLDivElement>(null)
@@ -537,7 +539,10 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
           whileHover={!isExpanded ? { width: CAPSULE_HOVER_WIDTH_PX } : undefined}
           whileTap={!isExpanded ? { scale: 0.96 } : undefined}
           transition={ISLAND_TRANSITION}
-          onUpdate={composerEpisode.publishFrame}
+          // Per-frame idle: no composer visual consumer exists (Chat reserves
+          // the fixed 62px tail), so Motion performs no geometry read per
+          // frame here. Completion still converges the visual final and
+          // settles the episode.
           onAnimationComplete={composerEpisode.complete}
           className={classNames('inputbar-container', isDragging && 'file-dragging', !isExpanded && 'is-collapsed')}>
           <ExpandedContent
