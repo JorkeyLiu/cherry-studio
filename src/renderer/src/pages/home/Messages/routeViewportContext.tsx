@@ -3243,8 +3243,8 @@ export function useStableVisualAnchor(containerRef: React.RefObject<HTMLElement 
       // scroll-away is never fought here (its takeover owns the new anchor
       // instead).
       const displayed = vp.controller.displayedRoute
-      const anchor = vp.controller.getAnchorFor(displayed)
-      if (!anchor) {
+      const viewport = vp.controller.currentViewport
+      if (viewport === 'bottom') {
         // Bottom semantic: pin the normal-flow bottom through layout growth.
         // During a live gesture the pin only applies while the viewport is STILL
         // at the genuine bottom (a gesture that left the bottom published its own
@@ -3313,6 +3313,15 @@ export function useStableVisualAnchor(containerRef: React.RefObject<HTMLElement 
           recordCompensationWrite(vp.controller, container, activeOp)
           bottomPinRef.current = { routeKey: bottomRouteKey, scrollTop: container.scrollTop }
         } catch {}
+        return
+      }
+      if (viewport !== 'anchored') {
+        layoutHoldRef.current = null
+        return
+      }
+      const anchor = vp.controller.getAnchorFor(displayed)
+      if (!anchor) {
+        rememberUnreadableHold()
         return
       }
       const el = resolveRow(anchor)

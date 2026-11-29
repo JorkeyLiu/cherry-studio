@@ -2278,7 +2278,7 @@ const Messages = ({
   // in the SAME bounded effect. Divider-owned sessions refuse there so a
   // generic activation never overwrites an explicit divider continuation.
   const commitDisplayedStable = useCallback(
-    (tid: string, route: string | null, epoch: number, opts?: { savedBottomIntent?: boolean }): boolean => {
+    (tid: string, route: string | null, epoch: number): boolean => {
       if (unmountedRef.current) {
         return false
       }
@@ -2296,17 +2296,12 @@ const Messages = ({
       if (!measured) {
         return false
       }
-      const { commit } = controller.commitStable(
-        epoch,
-        {
-          messageId: measured.messageId ?? null,
-          intraRowOffset: measured.intraRowOffset ?? null,
-          scrollTop: measured.scrollTop,
-          isAtBottom: measured.isAtBottom
-        },
-        undefined,
-        opts
-      )
+      const { commit } = controller.commitStable(epoch, {
+        messageId: measured.messageId ?? null,
+        intraRowOffset: measured.intraRowOffset ?? null,
+        scrollTop: measured.scrollTop,
+        isAtBottom: measured.isAtBottom
+      })
       if (!commit) {
         return false
       }
@@ -2349,14 +2344,7 @@ const Messages = ({
   // user input to become stable. Top-selector path only; the divider path
   // keeps its own capture commit untouched.
   const commitDisplayedStableWithAnchor = useCallback(
-    (
-      tid: string,
-      route: string | null,
-      epoch: number,
-      anchorId: string,
-      wantOffset: number | null,
-      opts?: { savedBottomIntent?: boolean }
-    ): boolean => {
+    (tid: string, route: string | null, epoch: number, anchorId: string, wantOffset: number | null): boolean => {
       if (unmountedRef.current) {
         return false
       }
@@ -2385,17 +2373,12 @@ const Messages = ({
       } catch {
         atBottom = false
       }
-      const { commit } = controller.commitStable(
-        epoch,
-        {
-          messageId: anchorId,
-          intraRowOffset: wantOffset,
-          scrollTop,
-          isAtBottom: atBottom
-        },
-        undefined,
-        opts
-      )
+      const { commit } = controller.commitStable(epoch, {
+        messageId: anchorId,
+        intraRowOffset: wantOffset,
+        scrollTop,
+        isAtBottom: atBottom
+      })
       if (!commit) {
         return false
       }
@@ -5587,18 +5570,14 @@ const Messages = ({
             }
             controller.revealed(bootstrapRestoreEpoch)
             notifyViewport()
-            // Final bootstrap restore commit: thread the SAME decision-time
-            // saved-bottom source as explicit commit context. The controller
-            // additionally verifies the session-carried source, so an explicit
-            // pending navigation (no saved source) can never force bottom here.
-            const restoreBottomIntent = isSavedBottomIntent(savedForPlan)
+            // Final bootstrap restore commit consumes the canonical session
+            // viewport intent (no out-of-band bottom flag).
             const anchoredCommitted = commitDisplayedStableWithAnchor(
               topic.id,
               routeRef.current,
               bootstrapRestoreEpoch,
               requestedRestoreId,
-              requestedRestoreOffset,
-              { savedBottomIntent: restoreBottomIntent }
+              requestedRestoreOffset
             )
             if (!anchoredCommitted && controller.isSessionCurrent(bootstrapRestoreEpoch)) {
               failVisibleTransition(bootstrapRestoreEpoch)
@@ -5607,9 +5586,7 @@ const Messages = ({
           }
           controller.revealed(bootstrapRestoreEpoch)
           notifyViewport()
-          commitDisplayedStable(topic.id, routeRef.current, bootstrapRestoreEpoch, {
-            savedBottomIntent: isSavedBottomIntent(savedForPlan)
-          })
+          commitDisplayedStable(topic.id, routeRef.current, bootstrapRestoreEpoch)
         } else {
           failVisibleTransition(bootstrapRestoreEpoch)
         }
@@ -9025,12 +9002,8 @@ const Messages = ({
       return
     }
     const preCommitted = anchorForPre
-      ? commitDisplayedStableWithAnchor(tidForPre, routeForPre, preEpoch, anchorForPre, wantOffsetForPre, {
-          savedBottomIntent: isSavedBottomIntent(savedForPre)
-        })
-      : commitDisplayedStable(tidForPre, routeForPre, preEpoch, {
-          savedBottomIntent: isSavedBottomIntent(savedForPre)
-        })
+      ? commitDisplayedStableWithAnchor(tidForPre, routeForPre, preEpoch, anchorForPre, wantOffsetForPre)
+      : commitDisplayedStable(tidForPre, routeForPre, preEpoch)
     if (!preCommitted && controller.isSessionCurrent(preEpoch)) {
       failVisibleTransition(preEpoch)
     }
@@ -9465,8 +9438,7 @@ const Messages = ({
                     routeAtEffect,
                     inPlaceRestoreEpoch,
                     anchorForInPlace,
-                    identityOffset,
-                    { savedBottomIntent: isSavedBottomIntent(saved) }
+                    identityOffset
                   )
                   if (!inPlaceCommitted) {
                     if (controller.isSessionCurrent(inPlaceRestoreEpoch)) {
@@ -9496,10 +9468,7 @@ const Messages = ({
                   const inPlaceBottomCommitted = commitDisplayedStable(
                     topicIdAtEffect,
                     routeAtEffect,
-                    inPlaceRestoreEpoch,
-                    {
-                      savedBottomIntent: isSavedBottomIntent(saved)
-                    }
+                    inPlaceRestoreEpoch
                   )
                   if (!inPlaceBottomCommitted) {
                     if (controller.isSessionCurrent(inPlaceRestoreEpoch)) {
@@ -10190,13 +10159,10 @@ const Messages = ({
                   routeAtEffect,
                   topRestoreEpoch,
                   routeSavedRowAnchor,
-                  identityOffset,
-                  { savedBottomIntent: isSavedBottomIntent(saved) }
+                  identityOffset
                 )
               } else {
-                topCommitted = commitDisplayedStable(topicIdAtEffect, routeAtEffect, topRestoreEpoch, {
-                  savedBottomIntent: isSavedBottomIntent(saved)
-                })
+                topCommitted = commitDisplayedStable(topicIdAtEffect, routeAtEffect, topRestoreEpoch)
               }
               // Bounded rejection: a CURRENT owner's rejected stable commit
               // must not stay hidden (fail-visible preserving snapshot/release

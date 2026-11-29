@@ -297,4 +297,49 @@ describe('same-route appended tail: keeper bottom pin after the commit', () => {
     // Another route's append never suspends this route's keeper either.
     expect(suspendKeeperForAppendedTailBottom(controller, { topicId: 't2', route: null })).toBe(false)
   })
+
+  it('cold default bottom stable (no suspension) pins late growth through the canonical intent', () => {
+    const controller = new RouteViewportController({ topicId: TARGET.topicId, route: TARGET.route })
+    // Cold start: top request with no saved source carries the bottom viewport.
+    const { epoch } = controller.request({
+      kind: 'top',
+      topicId: TARGET.topicId,
+      targetRoute: null,
+      saved: null
+    })
+    expect(controller.currentViewport).toBe('bottom')
+    controller.appliedWindow(epoch)
+    controller.firstPositioned(epoch, 'placed')
+    controller.revealed(epoch)
+    const out = controller.commitStable(epoch, {
+      messageId: 'm-tail',
+      intraRowOffset: ANCHOR_OFFSET,
+      scrollTop: BOTTOM_BEFORE,
+      isAtBottom: true
+    })
+    expect(out.committed).toBe(true)
+    expect(out.commit?.snapshot).toEqual({
+      scrollTop: BOTTOM_BEFORE,
+      messageId: null,
+      intraRowOffset: null,
+      isAtBottom: true
+    })
+    expect(controller.currentViewport).toBe('bottom')
+    expect(controller.getAnchorFor(TARGET)).toBeNull()
+    const surface = buildSurface()
+    const keeper = renderKeeper(controller, surface.ref)
+    act(() => {
+      surface.setScrollHeight(HEIGHT_AFTER_PASTE)
+      keeper.rerender(1)
+    })
+    // No row anchor to hold: late growth pins the new normal-flow bottom.
+    expect(surface.container.scrollTop).toBe(HEIGHT_AFTER_PASTE - CLIENT_HEIGHT)
+    act(() => {
+      surface.setScrollHeight(HEIGHT_AFTER_CHROME)
+      keeper.rerender(2)
+    })
+    expect(surface.container.scrollTop).toBe(HEIGHT_AFTER_CHROME - CLIENT_HEIGHT)
+    expect(controller.getAnchorFor(TARGET)).toBeNull()
+    keeper.unmount()
+  })
 })

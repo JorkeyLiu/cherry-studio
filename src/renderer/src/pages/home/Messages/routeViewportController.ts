@@ -38,6 +38,7 @@ export type RouteId = string | null
 export type RouteViewportPhase = 'idle' | 'fetch-hold' | 'positioning' | 'searching' | 'aligned' | 'stable' | 'terminal'
 
 export type RouteViewportIntentKind = 'top' | 'divider' | 'generic'
+export type RouteViewportCurrent = 'bottom' | 'anchored' | 'unresolved'
 
 export type RouteViewportTerminalReason =
   | 'unplaced-fallback'
@@ -300,6 +301,8 @@ export class RouteViewportController {
   private epoch = 0
   private phase: RouteViewportPhase = 'idle'
   private intent: RouteViewportIntent | null = null
+  /** Canonical current viewport intent (single owner: this controller). Bottom pins the physical bottom through growth; anchored holds the live row; unresolved holds nothing (pending explicit navigation with no saved source, or invalidated lifetime). Updated explicitly by every viewport writer (request / firstPositioned unplaced / userTakeover / programmatic adopt / interaction adopt / send-bottom / commitStable / invalidateAll / rebaseClean sync); consumed by commitStable forcing and by the keeper fork. Never inferred from anchor null or an out-of-band savedBottomIntent flag. */
+  private viewport: RouteViewportCurrent = 'unresolved'
   private displayed: RouteRef
   private rendered: RenderedProvenance | null
   private anchor: RouteVisualAnchor | null = null
@@ -537,6 +540,21 @@ export class RouteViewportController {
 
   get currentIntent(): RouteViewportIntent | null {
     return this.intent ? { ...this.intent } : null
+  }
+
+  /** Canonical current viewport intent (single source for bottom/anchored/unresolved). */
+  get currentViewport(): RouteViewportCurrent {
+    return this.viewport
+  }
+
+  private static viewportForRequest(req: RouteTransitionRequest): RouteViewportCurrent {
+    if (req.kind === 'divider') return 'anchored'
+    if (req.kind === 'top' && req.snapshotInvalid === true) return 'bottom'
+    if (isSavedBottomIntent(req.saved)) return 'bottom'
+    const mid = (req.saved as { messageId?: unknown } | null | undefined)?.messageId
+    if (typeof mid === 'string' && mid.length > 0) return 'anchored'
+    if (req.kind === 'top') return 'bottom'
+    return 'unresolved'
   }
 
   get displayedRoute(): RouteRef {
@@ -924,6 +942,7 @@ export class RouteViewportController {
         this.anchorRoute = null
       }
     }
+    this.viewport = this.anchor ? 'anchored' : 'bottom'
     return true
   }
 
@@ -1004,6 +1023,7 @@ export class RouteViewportController {
       req.kind === 'top' || req.kind === 'generic'
         ? { kind: req.kind, topicId: req.topicId, targetRoute: req.targetRoute, saved: req.saved ?? null }
         : { kind: req.kind, topicId: req.topicId, targetRoute: req.targetRoute }
+    this.viewport = RouteViewportController.viewportForRequest(req)
     this.ownershipHeld = true
     this.terminalReason = null
     // request() starts the TARGET session but never claims rendered: the DOM
@@ -1313,6 +1333,7 @@ export class RouteViewportController {
       Number.isFinite(anchor.offset)
     ) {
       this.setAnchorLocked({ kind: 'message', messageId: anchor.messageId, offset: anchor.offset }, { ...target })
+      this.viewport = 'anchored'
       try {
         const key = routeViewportKey(target.topicId, target.route)
         if (this.anchor) this.anchorCache.set(key, { ...this.anchor })
@@ -1517,6 +1538,7 @@ export class RouteViewportController {
       this.phase = 'searching'
       return true
     }
+    this.viewport = 'unresolved'
     this.toTerminalLocked('unplaced-fallback')
     return true
   }
@@ -1555,23 +1577,21 @@ export class RouteViewportController {
    * once. Only from `aligned`. A programmatic restore needs no user input to
    * be stable — currency + alignment + quiet (verified by the caller) suffice.
    *
-   * `opts.savedBottomIntent` (top / bootstrap-generic restore only): the
-   * target's preserved saved-bottom intent is threaded explicitly to this
-   * final commit — never read from cleared session state. When set AND the
-   * session carries the same saved-bottom source (`intent.saved.isAtBottom`)
-   * AND the final measurement is at the bottom, the persisted snapshot is
-   * forced to `{messageId:null,intraRowOffset:null,isAtBottom:true}` with a
-   * null anchor commit. Without the flag a bottom measurement still commits
-   * its row: no global `isAtBottom` priority, and divider/search/user-scroll
-   * commits are untouched. A generic session without the session-carried
-   * saved-bottom source never forces, even with the flag (no arbitrary
-   * generic widening; explicit pending navigation carries no saved source).
+   * Bottom forcing consumes the canonical current viewport intent (never an
+   * out-of-band commit flag and never the anchor null): a top or
+   * bootstrap-generic restore session whose viewport is `bottom` and whose
+   * final measurement is actually at the bottom persists
+   * `{messageId:null,intraRowOffset:null,isAtBottom:true}` with a null anchor
+   * commit, so the keeper bottom-pins through late growth. Every other commit
+   * (anchored viewport, non-bottom measurement, divider/search/user-scroll)
+   * keeps the measured identity untouched. A generic pending navigation has
+   * viewport `unresolved` (no saved source), so it never forces even when the
+   * measurement lands at the bottom.
    */
   commitStable(
     epoch: number,
     measured: { messageId: string | null; intraRowOffset: number | null; scrollTop: number; isAtBottom: boolean },
-    windowId?: string,
-    opts?: { savedBottomIntent?: boolean }
+    windowId?: string
   ): { committed: boolean; commit: StableCommit | null; didRelease: boolean } {
     if (!this.checkSession(epoch)) return { committed: false, commit: null, didRelease: false }
     if (this.phase !== 'aligned') return { committed: false, commit: null, didRelease: false }
@@ -1588,18 +1608,14 @@ export class RouteViewportController {
     if (typeof windowId === 'string' && windowId.length > 0 && cur.windowId !== windowId) {
       return { committed: false, commit: null, didRelease: false }
     }
-    // Restore saved-bottom forcing (explicit commit context + session source):
-    // the target's preserved bottom intent outranks the measured row — but
-    // only for a top or bootstrap-generic restore session whose session
-    // source is itself saved-bottom, whose explicit commit flag is set, and
-    // whose final measurement is actually at the bottom. Every other commit
-    // (divider/search/user-scroll, non-bottom, no flag, or generic without
-    // the saved-bottom session source) keeps the measured identity untouched.
+    // Canonical bottom forcing: the session viewport intent outranks the
+    // measured row — but only for a top or bootstrap-generic restore session
+    // whose viewport is `bottom` and whose final measurement is actually at
+    // the bottom. Every other commit (anchored/unresolved viewport,
+    // non-bottom measurement, divider intent) keeps the measured identity
+    // untouched.
     const forceBottomSnapshot =
-      (intent.kind === 'top' || intent.kind === 'generic') &&
-      isSavedBottomIntent(intent.saved) &&
-      opts?.savedBottomIntent === true &&
-      measured.isAtBottom === true
+      (intent.kind === 'top' || intent.kind === 'generic') && this.viewport === 'bottom' && measured.isAtBottom === true
     const effective = forceBottomSnapshot
       ? {
           messageId: null as string | null,
@@ -1646,6 +1662,13 @@ export class RouteViewportController {
       else this.anchorCache.delete(key)
     } catch {
       // best-effort
+    }
+    if (snapshot.messageId) {
+      this.viewport = 'anchored'
+    } else if (snapshot.isAtBottom === true) {
+      this.viewport = 'bottom'
+    } else {
+      this.viewport = 'unresolved'
     }
     this.phase = 'stable'
     // A live user gesture survives the programmatic commit: a wheel declared
@@ -1938,6 +1961,7 @@ export class RouteViewportController {
       // Owned takeover provenance: the measured viewport belongs to the
       // rendered route (never selected/incoming inference).
       this.setAnchorLocked(nextAnchor, nextAnchor ? { ...takeover } : null)
+      this.viewport = nextAnchor ? 'anchored' : 'bottom'
       try {
         const key = routeViewportKey(takeover.topicId, takeover.route)
         if (this.anchor) this.anchorCache.set(key, { ...this.anchor })
@@ -1997,6 +2021,7 @@ export class RouteViewportController {
     // already refused above: null here is proven bottom only.)
     this.clearAnswerTabLocked()
     this.setAnchorLocked(nextAnchor, nextAnchor ? { ...this.displayed } : null)
+    this.viewport = nextAnchor ? 'anchored' : 'bottom'
     try {
       const key = routeViewportKey(this.displayed.topicId, this.displayed.route)
       if (this.anchor) this.anchorCache.set(key, { ...this.anchor })
@@ -2056,16 +2081,20 @@ export class RouteViewportController {
     if (cur.messageId === visibleMessageId) {
       if (nextOffset !== cur.offset) {
         this.setAnchorLocked({ kind: 'message', messageId: visibleMessageId, offset: nextOffset }, { ...target })
+        this.viewport = 'anchored'
         try {
           const key = routeViewportKey(target.topicId, target.route)
           if (this.anchor) this.anchorCache.set(key, { ...this.anchor })
         } catch {
           // best-effort
         }
+      } else {
+        this.viewport = 'anchored'
       }
       return true
     }
     this.setAnchorLocked({ kind: 'message', messageId: visibleMessageId, offset: nextOffset }, { ...target })
+    this.viewport = 'anchored'
     try {
       const key = routeViewportKey(target.topicId, target.route)
       if (this.anchor) this.anchorCache.set(key, { ...this.anchor })
@@ -2109,6 +2138,7 @@ export class RouteViewportController {
     // pulling back to the old reading row. No snapshot write, no ownership
     // release, no epoch change, no interaction touch.
     this.setAnchorLocked(null, null)
+    this.viewport = 'bottom'
     return true
   }
 
@@ -2169,6 +2199,7 @@ export class RouteViewportController {
           : null
     this.clearAnswerTabLocked()
     this.setAnchorLocked(nextAnchor, nextAnchor ? { ...this.displayed } : null)
+    this.viewport = snapshot.isAtBottom === true ? 'bottom' : 'anchored'
     try {
       const key = routeViewportKey(this.displayed.topicId, this.displayed.route)
       if (this.anchor) this.anchorCache.set(key, { ...this.anchor })
@@ -2252,6 +2283,7 @@ export class RouteViewportController {
       : null
     this.clearAnswerTabLocked()
     this.setAnchorLocked(nextAnchor, nextAnchor ? { ...this.displayed } : null)
+    this.viewport = nextAnchor ? 'anchored' : 'bottom'
     try {
       const key = routeViewportKey(this.displayed.topicId, this.displayed.route)
       if (this.anchor) this.anchorCache.set(key, { ...this.anchor })
@@ -2344,6 +2376,7 @@ export class RouteViewportController {
     this.continuationEpoch = null
     if (!this.ownershipHeld) {
       this.intent = null
+      this.viewport = 'unresolved'
       this.setAnchorLocked(null, null)
       this.rendered = null
       this.phase = 'idle'
@@ -2355,6 +2388,7 @@ export class RouteViewportController {
     }
     this.toTerminalLocked(reason)
     this.intent = null
+    this.viewport = 'unresolved'
     this.setAnchorLocked(null, null)
     this.rendered = null
     this.phase = 'idle'

@@ -1297,7 +1297,7 @@ describe('top-restore saved bottom intent outranks the saved row anchor', () => 
   })
 })
 
-describe('commitStable saved-bottom forcing (explicit commit context + session source)', () => {
+describe('commitStable canonical viewport forcing (session viewport intent)', () => {
   const driveToAligned = (c: RouteViewportController, epoch: number, topicId: string, route: string | null): void => {
     c.applyTransitionWindow(epoch, { topicId, route }, wid('25'))
     c.firstPositioned(epoch, 'placed')
@@ -1316,8 +1316,7 @@ describe('commitStable saved-bottom forcing (explicit commit context + session s
     const out = c.commitStable(
       epoch,
       { messageId: 'm1', intraRowOffset: -12, scrollTop: -50, isAtBottom: true },
-      wid('25'),
-      { savedBottomIntent: true }
+      wid('25')
     )
     expect(out.committed).toBe(true)
     expect(out.commit?.snapshot).toEqual({
@@ -1341,15 +1340,14 @@ describe('commitStable saved-bottom forcing (explicit commit context + session s
     const out = c.commitStable(
       epoch,
       { messageId: 'm1', intraRowOffset: -12, scrollTop: -400, isAtBottom: false },
-      wid('25'),
-      { savedBottomIntent: true }
+      wid('25')
     )
     expect(out.committed).toBe(true)
     expect(out.commit?.snapshot).toMatchObject({ messageId: 'm1', intraRowOffset: -12, isAtBottom: false })
     expect(c.getAnchorFor(displayed('t1', 'b1'))).toEqual({ kind: 'message', messageId: 'm1', offset: -12 })
   })
 
-  it('top without the flag still commits the row even when the measurement is at the bottom (no global priority)', () => {
+  it('top with a saved row (non-bottom) keeps the measured row (anchored viewport, no forcing)', () => {
     const c = new RouteViewportController(displayed('t1', null))
     const { epoch } = c.request({
       kind: 'top',
@@ -1368,7 +1366,7 @@ describe('commitStable saved-bottom forcing (explicit commit context + session s
     expect(c.getAnchorFor(displayed('t1', 'b1'))).toEqual({ kind: 'message', messageId: 'm1', offset: -12 })
   })
 
-  it('divider restores ignore the flag and keep the measured row', () => {
+  it('divider restores keep the measured row (anchored viewport)', () => {
     const c = new RouteViewportController(displayed('t1', null))
     const { epoch } = c.request({
       kind: 'divider',
@@ -1381,39 +1379,13 @@ describe('commitStable saved-bottom forcing (explicit commit context + session s
     const out = c.commitStable(
       epoch,
       { messageId: 'm1', intraRowOffset: -12, scrollTop: -50, isAtBottom: true },
-      wid('25'),
-      { savedBottomIntent: true }
+      wid('25')
     )
     expect(out.committed).toBe(true)
     expect(out.commit?.snapshot).toMatchObject({ messageId: 'm1', isAtBottom: true })
   })
 
-  it('generic bootstrap restore + session saved-bottom + explicit context + bottom measurement forces null/null/true', () => {
-    const c = new RouteViewportController(displayed('t1', null))
-    const { epoch } = c.request({
-      kind: 'generic',
-      topicId: 't1',
-      targetRoute: 'b1',
-      saved: { scrollTop: -8, messageId: 'm1', intraRowOffset: -12, isAtBottom: true }
-    })
-    driveToAligned(c, epoch, 't1', 'b1')
-    const out = c.commitStable(
-      epoch,
-      { messageId: 'm1', intraRowOffset: -12, scrollTop: -8, isAtBottom: true },
-      wid('25'),
-      { savedBottomIntent: true }
-    )
-    expect(out.committed).toBe(true)
-    expect(out.commit?.snapshot).toEqual({
-      scrollTop: -8,
-      messageId: null,
-      intraRowOffset: null,
-      isAtBottom: true
-    })
-    expect(c.getAnchorFor(displayed('t1', 'b1'))).toBeNull()
-  })
-
-  it('generic without explicit context keeps the measured row (no impersonation)', () => {
+  it('generic bootstrap restore + session saved-bottom + bottom measurement forces null/null/true', () => {
     const c = new RouteViewportController(displayed('t1', null))
     const { epoch } = c.request({
       kind: 'generic',
@@ -1428,25 +1400,56 @@ describe('commitStable saved-bottom forcing (explicit commit context + session s
       wid('25')
     )
     expect(out.committed).toBe(true)
-    expect(out.commit?.snapshot).toMatchObject({ messageId: 'm1', isAtBottom: true })
+    expect(out.commit?.snapshot).toEqual({
+      scrollTop: -8,
+      messageId: null,
+      intraRowOffset: null,
+      isAtBottom: true
+    })
+    expect(c.getAnchorFor(displayed('t1', 'b1'))).toBeNull()
   })
 
-  it('generic without session saved-bottom never forces even with the flag (pending explicit isolation)', () => {
+  it('generic session saved-bottom forces bottom with no out-of-band flag (canonical viewport)', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    const { epoch } = c.request({
+      kind: 'generic',
+      topicId: 't1',
+      targetRoute: 'b1',
+      saved: { scrollTop: -8, messageId: 'm1', intraRowOffset: -12, isAtBottom: true }
+    })
+    expect(c.currentViewport).toBe('bottom')
+    driveToAligned(c, epoch, 't1', 'b1')
+    const out = c.commitStable(
+      epoch,
+      { messageId: 'm1', intraRowOffset: -12, scrollTop: -8, isAtBottom: true },
+      wid('25')
+    )
+    expect(out.committed).toBe(true)
+    expect(out.commit?.snapshot).toEqual({
+      scrollTop: -8,
+      messageId: null,
+      intraRowOffset: null,
+      isAtBottom: true
+    })
+    expect(c.getAnchorFor(displayed('t1', 'b1'))).toBeNull()
+    expect(c.currentViewport).toBe('bottom')
+  })
+
+  it('generic cold session (saved null) never forces (unresolved viewport keeps the row)', () => {
     const c = new RouteViewportController(displayed('t1', null))
     const { epoch } = c.request({ kind: 'generic', topicId: 't1', targetRoute: 'b1', saved: null })
     driveToAligned(c, epoch, 't1', 'b1')
     const out = c.commitStable(
       epoch,
       { messageId: 'm1', intraRowOffset: -12, scrollTop: -8, isAtBottom: true },
-      wid('25'),
-      { savedBottomIntent: true }
+      wid('25')
     )
     expect(out.committed).toBe(true)
     expect(out.commit?.snapshot).toMatchObject({ messageId: 'm1', isAtBottom: true })
     expect(c.getAnchorFor(displayed('t1', 'b1'))).toEqual({ kind: 'message', messageId: 'm1', offset: -12 })
   })
 
-  it('generic with session saved row (non-bottom) never forces even with the flag + bottom measurement', () => {
+  it('generic with session saved row (non-bottom) never forces (anchored viewport keeps the row)', () => {
     const c = new RouteViewportController(displayed('t1', null))
     const { epoch } = c.request({
       kind: 'generic',
@@ -1458,8 +1461,7 @@ describe('commitStable saved-bottom forcing (explicit commit context + session s
     const out = c.commitStable(
       epoch,
       { messageId: 'm1', intraRowOffset: -12, scrollTop: -8, isAtBottom: true },
-      wid('25'),
-      { savedBottomIntent: true }
+      wid('25')
     )
     expect(out.committed).toBe(true)
     expect(out.commit?.snapshot).toMatchObject({ messageId: 'm1', intraRowOffset: -12, isAtBottom: true })
@@ -1477,10 +1479,88 @@ describe('commitStable saved-bottom forcing (explicit commit context + session s
     const out = c.commitStable(
       epoch,
       { messageId: 'm1', intraRowOffset: -12, scrollTop: -400, isAtBottom: false },
-      wid('25'),
-      { savedBottomIntent: true }
+      wid('25')
     )
     expect(out.committed).toBe(true)
     expect(out.commit?.snapshot).toMatchObject({ messageId: 'm1', intraRowOffset: -12, isAtBottom: false })
+  })
+})
+
+describe('canonical viewport intent lifecycle (cold default / saved-bottom / scroll-up)', () => {
+  const driveToAligned = (c: RouteViewportController, epoch: number, topicId: string, route: string | null): void => {
+    c.applyTransitionWindow(epoch, { topicId, route }, wid('25'))
+    c.firstPositioned(epoch, 'placed')
+    expect(c.revealed(epoch)).toBe(true)
+  }
+
+  it('cold default (top, saved null) carries bottom intent through stable', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    const { epoch } = c.request({ kind: 'top', topicId: 't1', targetRoute: 'b1', saved: null })
+    expect(c.currentViewport).toBe('bottom')
+    driveToAligned(c, epoch, 't1', 'b1')
+    const out = c.commitStable(
+      epoch,
+      { messageId: 'm1', intraRowOffset: -12, scrollTop: -8, isAtBottom: true },
+      wid('25')
+    )
+    expect(out.committed).toBe(true)
+    expect(out.commit?.snapshot).toEqual({
+      scrollTop: -8,
+      messageId: null,
+      intraRowOffset: null,
+      isAtBottom: true
+    })
+    expect(c.getAnchorFor(displayed('t1', 'b1'))).toBeNull()
+    expect(c.currentViewport).toBe('bottom')
+  })
+
+  it('saved-bottom carries bottom intent through stable', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    const { epoch } = c.request({
+      kind: 'top',
+      topicId: 't1',
+      targetRoute: 'b1',
+      saved: { scrollTop: -400, messageId: 'm1', intraRowOffset: -12, isAtBottom: true }
+    })
+    expect(c.currentViewport).toBe('bottom')
+    driveToAligned(c, epoch, 't1', 'b1')
+    const out = c.commitStable(
+      epoch,
+      { messageId: 'm1', intraRowOffset: -12, scrollTop: -50, isAtBottom: true },
+      wid('25')
+    )
+    expect(out.committed).toBe(true)
+    expect(out.commit?.snapshot).toEqual({
+      scrollTop: -50,
+      messageId: null,
+      intraRowOffset: null,
+      isAtBottom: true
+    })
+    expect(c.getAnchorFor(displayed('t1', 'b1'))).toBeNull()
+    expect(c.currentViewport).toBe('bottom')
+  })
+
+  it('user scroll up after a bottom stable turns the intent anchored on the measured row', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    const { epoch } = c.request({ kind: 'top', topicId: 't1', targetRoute: 'b1', saved: null })
+    driveToAligned(c, epoch, 't1', 'b1')
+    const stable = c.commitStable(
+      epoch,
+      { messageId: 'm1', intraRowOffset: -12, scrollTop: -8, isAtBottom: true },
+      wid('25')
+    )
+    expect(stable.committed).toBe(true)
+    expect(c.currentViewport).toBe('bottom')
+    c.declareUserIntent()
+    const up = c.userTakeover({
+      messageId: 'm9',
+      intraRowOffset: -200,
+      scrollTop: -400,
+      isAtBottom: false,
+      atPhysicalBottom: false
+    })
+    expect(up.taken).toBe(true)
+    expect(c.currentViewport).toBe('anchored')
+    expect(c.getAnchorFor(displayed('t1', 'b1'))).toEqual({ kind: 'message', messageId: 'm9', offset: -200 })
   })
 })

@@ -24,7 +24,7 @@ const driveToAligned = (c: RouteViewportController, epoch: number, topicId: stri
 }
 
 describe('bootstrap restore session wiring (decision-time source reuse + pending isolation)', () => {
-  it('restore bottom: decision restore → generic session carries saved-bottom → explicit context + bottom forces null/null/true', () => {
+  it('restore bottom: decision restore → generic session carries saved-bottom → bottom forces null/null/true', () => {
     const savedPosition = { scrollTop: -8, anchorId: null, messageId: 'm1', intraRowOffset: -12, isAtBottom: true }
     const decision = resolveBootstrapDecision({
       phase: 'idle',
@@ -38,7 +38,8 @@ describe('bootstrap restore session wiring (decision-time source reuse + pending
     if (decision.action !== 'restore') return
     expect(decision.intent).toEqual({ kind: 'bottom', source: 'restore' })
 
-    // Messages reuses the SAME decision-time object for the session and the commit.
+    // Messages reuses the SAME decision-time object for the session;
+    // the canonical viewport intent carries the bottom intent to the commit.
     const sessionSaved = {
       scrollTop: savedPosition.scrollTop,
       messageId: savedPosition.messageId,
@@ -51,8 +52,7 @@ describe('bootstrap restore session wiring (decision-time source reuse + pending
     const out = c.commitStable(
       epoch,
       { messageId: 'm1', intraRowOffset: -12, scrollTop: -8, isAtBottom: true },
-      wid('25'),
-      { savedBottomIntent: isSavedBottomIntent(sessionSaved) }
+      wid('25')
     )
     expect(isSavedBottomIntent(sessionSaved)).toBe(true)
     expect(out.committed).toBe(true)
@@ -91,8 +91,7 @@ describe('bootstrap restore session wiring (decision-time source reuse + pending
     const out = c.commitStable(
       epoch,
       { messageId: 'm1', intraRowOffset: -12, scrollTop: -400, isAtBottom: false },
-      wid('25'),
-      { savedBottomIntent: isSavedBottomIntent(sessionSaved) }
+      wid('25')
     )
     expect(isSavedBottomIntent(sessionSaved)).toBe(false)
     expect(out.committed).toBe(true)
@@ -116,12 +115,11 @@ describe('bootstrap restore session wiring (decision-time source reuse + pending
     const c = new RouteViewportController(displayed('t1', null))
     const { epoch } = c.request({ kind: 'generic', topicId: 't1', targetRoute: 'b1', saved: null })
     driveToAligned(c, epoch, 't1', 'b1')
-    // Even a mistaken explicit flag must not force: the session source is absent.
+    // A cold pending session carries no saved source, so it can never force bottom.
     const out = c.commitStable(
       epoch,
       { messageId: 'm9', intraRowOffset: null, scrollTop: -8, isAtBottom: true },
-      wid('25'),
-      { savedBottomIntent: true }
+      wid('25')
     )
     expect(out.committed).toBe(true)
     expect(out.commit?.snapshot).toMatchObject({ messageId: 'm9', isAtBottom: true })
