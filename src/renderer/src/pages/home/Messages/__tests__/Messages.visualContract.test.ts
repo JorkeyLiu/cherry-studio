@@ -328,7 +328,7 @@ describe('visual position contracts', () => {
     // Hold prefers the pending tab intent over the body anchor: a hidden
     // body row holds nothing (fail-closed, no sibling transfer); ordinary
     // body holds converge with no snapshot write of their own.
-    const holdIdx = context.indexOf('const hold = (reason: string)')
+    const holdIdx = context.indexOf('const hold = (reason')
     expect(holdIdx).toBeGreaterThan(-1)
     const holdEnd = context.indexOf('holdRef.current = hold', holdIdx)
     expect(holdEnd).toBeGreaterThan(holdIdx)

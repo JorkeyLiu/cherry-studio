@@ -214,4 +214,109 @@ describe('rootReducer topic-activity maintenance', () => {
     expect(next.assistants).toBe(seeded.assistants)
     expect(topicsOf(next)).toBe(prevTopics)
   })
+  it('assistants/updateAssistants reconciles bulk topicId add/remove and keeps retained clocks', () => {
+    const state = bootState()
+    const assistantId = assistantIdOf(state)
+    const seeded = rootReducer(state, {
+      type: 'assistants/addTopic',
+      payload: { assistantId, topic: { id: 'keep', updatedAt: '2025-01-01T00:00:00.000Z' } }
+    }) as any
+    const assistant = seeded.assistants.assistants.find((a: any) => a.id === assistantId)
+    const droppedId = assistant.topics.find((t: any) => t.id !== 'keep').id
+    const rewritten = {
+      ...assistant,
+      topics: [
+        { id: 'keep', assistantId, name: 'renamed-in-place' },
+        { id: 'bulk-new', assistantId, name: 'bulk', updatedAt: '2025-07-07T00:00:00.000Z' }
+      ]
+    }
+    const next = rootReducer(seeded, {
+      type: 'assistants/updateAssistants',
+      payload: seeded.assistants.assistants.map((a: any) => (a.id === assistantId ? rewritten : a))
+    }) as any
+    // Same id rewritten without a legacy updatedAt keeps its clock.
+    expect(next.topicActivity.updatedAtByTopic.keep).toBe('2025-01-01T00:00:00.000Z')
+    // Added id seeds verbatim; removed id is cleaned.
+    expect(next.topicActivity.updatedAtByTopic['bulk-new']).toBe('2025-07-07T00:00:00.000Z')
+    expect(next.topicActivity.updatedAtByTopic[droppedId]).toBeUndefined()
+    expect(
+      topicsOf(next)
+        .map((t: any) => t.id)
+        .sort()
+    ).toEqual(['bulk-new', 'keep'])
+  })
+
+  it('assistants/updateAssistant drops removed topicIds, seeds added ones and keeps retained clocks', () => {
+    const state = bootState()
+    const assistantId = assistantIdOf(state)
+    const seeded = [
+      {
+        type: 'assistants/addTopic',
+        payload: { assistantId, topic: { id: 'keep', updatedAt: '2025-01-01T00:00:00.000Z' } }
+      },
+      {
+        type: 'assistants/addTopic',
+        payload: { assistantId, topic: { id: 'gone', updatedAt: '2025-02-01T00:00:00.000Z' } }
+      }
+    ].reduce((acc: any, action) => rootReducer(acc, action), state)
+    const next = rootReducer(seeded, {
+      type: 'assistants/updateAssistant',
+      payload: {
+        id: assistantId,
+        topics: [
+          { id: 'keep', assistantId, name: 'renamed' },
+          { id: 'added', assistantId, name: 'added' }
+        ]
+      }
+    }) as any
+    expect(next.topicActivity.updatedAtByTopic.keep).toBe('2025-01-01T00:00:00.000Z')
+    expect(next.topicActivity.updatedAtByTopic.added).toBe(FIXED_NOW)
+    expect(next.topicActivity.updatedAtByTopic.gone).toBeUndefined()
+  })
+  it('assistants-untouched dispatches skip both topic scans and leave activity alone', () => {
+    const state = bootState()
+    const assistantId = assistantIdOf(state)
+    const seeded = [
+      {
+        type: 'assistants/addTopic',
+        payload: { assistantId, topic: { id: 'keep', updatedAt: '2025-01-01T00:00:00.000Z' } }
+      },
+      {
+        type: 'assistants/addTopic',
+        payload: { assistantId, topic: { id: 'keep2', updatedAt: '2025-02-01T00:00:00.000Z' } }
+      }
+    ].reduce((acc: any, action) => rootReducer(acc, action), state)
+    // Iteration-counting proxy: any full topic scan must iterate the assistants
+    // list, while the reference-equality fast path never touches it.
+    let iterations = 0
+    const counting = new Proxy(seeded.assistants.assistants, {
+      get(t, p, r) {
+        if (p === Symbol.iterator) {
+          return (...args: any[]) => {
+            iterations += 1
+            return t[Symbol.iterator](...args)
+          }
+        }
+        return Reflect.get(t, p, r)
+      }
+    })
+    const probed = { ...seeded, assistants: { ...seeded.assistants, assistants: counting } }
+    // Unknown action: no slice changes, so the whole root (including the
+    // assistants slice reference) is preserved through appReducer.
+    const next = rootReducer(probed, { type: '@@noop/unrelated-probe' }) as any
+    expect(next).toBe(probed)
+    expect(next.topicActivity).toBe(probed.topicActivity)
+    expect(next.topicActivity.updatedAtByTopic).toEqual({
+      keep: '2025-01-01T00:00:00.000Z',
+      keep2: '2025-02-01T00:00:00.000Z'
+    })
+    expect(iterations).toBe(0)
+    // The activity slice's own write also keeps the assistants reference, so
+    // maintenance must pass it through without scanning either.
+    const stamped = rootReducer(probed, updateTopicUpdatedAt({ topicId: 'keep' })) as any
+    expect(stamped.assistants).toBe(probed.assistants)
+    expect(stamped.topicActivity.updatedAtByTopic.keep).toBe(FIXED_NOW)
+    expect(stamped.topicActivity.updatedAtByTopic.keep2).toBe('2025-02-01T00:00:00.000Z')
+    expect(iterations).toBe(0)
+  })
 })

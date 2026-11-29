@@ -152,7 +152,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     )
 
     const { executeUndo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch as any, store.getState as any)
+    const undone = await executeUndo(store.dispatch as any, store.getState as any, null)
     expect(undone.status === 'success' ? undone.action.type : null).toBe('delete')
 
     // Exactly one insertion transaction, carrying the boundary restores.
@@ -186,7 +186,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     store.dispatch(pushUndoAction(action))
 
     const { executeUndo } = await import('../UndoService')
-    await executeUndo(store.dispatch as any, store.getState as any)
+    await executeUndo(store.dispatch as any, store.getState as any, null)
 
     // No recorded boundary facts = no boundary work: the restore keeps the
     // exact ordinary three-argument command (nothing to compare-and-set).
@@ -219,7 +219,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     store.dispatch(pushUndoAction(action))
 
     const { executeUndo } = await import('../UndoService')
-    await executeUndo(store.dispatch as any, store.getState as any)
+    await executeUndo(store.dispatch as any, store.getState as any, null)
 
     // Source restore first, with its boundary restores.
     expect(mocks.insertMessageGroups).toHaveBeenCalledWith('t1', expect.any(Array), null, [
@@ -252,7 +252,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     store.dispatch(pushUndoAction(action))
 
     const { executeUndo } = await import('../UndoService')
-    await executeUndo(store.dispatch as any, store.getState as any)
+    await executeUndo(store.dispatch as any, store.getState as any, null)
 
     // Original owner/position restored: the recorded route travels with both
     // the restore command and the ack publication.
@@ -291,7 +291,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     })
 
     const { executeRedo } = await import('../UndoService')
-    await executeRedo(store.dispatch as any, store.getState as any)
+    await executeRedo(store.dispatch as any, store.getState as any, null)
 
     expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledWith('t1', ['m1'], 'branch-1')
 
@@ -338,7 +338,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     })
 
     const { executeRedo } = await import('../UndoService')
-    const redone = await executeRedo(store.dispatch as any, store.getState as any)
+    const redone = await executeRedo(store.dispatch as any, store.getState as any, null)
 
     // Invalid catalog is never promoted to a transaction failure and never
     // clears the projection: Main already deleted the rows, so history stays
@@ -372,7 +372,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     store.dispatch(pushUndoAction(action))
 
     const { executeUndo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch as any, store.getState as any)
+    const undone = await executeUndo(store.dispatch as any, store.getState as any, null)
 
     expect(undone.status === 'success' ? undone.action.type : null).toBe('delete')
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
@@ -403,7 +403,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     store.dispatch(pushUndoAction(action))
 
     const { executeUndo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch as any, store.getState as any)
+    const undone = await executeUndo(store.dispatch as any, store.getState as any, null)
 
     expect(undone.status === 'success' ? undone.action.type : null).toBe('delete')
     // No restored boundary permission travels: the plain three-argument wire.
@@ -439,7 +439,7 @@ describe('undo transfers Main inheritance-boundary snapshots and re-reads the ca
     store.dispatch(pushUndoAction(action))
 
     const { executeUndo } = await import('../UndoService')
-    await executeUndo(store.dispatch as any, store.getState as any)
+    await executeUndo(store.dispatch as any, store.getState as any, null)
 
     expect(mocks.insertMessageGroups).toHaveBeenCalledWith('t1', expect.any(Array), null)
     // The restored source message re-derives the source head in Main, and the

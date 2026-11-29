@@ -209,7 +209,7 @@ describe('UndoService cleanup invariants (LOCK-P5.3-1)', () => {
       // Push action onto undo stack
       storeState.undoStack = { undoStack: [action], redoStack: [] }
 
-      await executeUndo(dispatch, () => storeState)
+      await executeUndo(dispatch, () => storeState, null)
 
       // consumeFileCleanupResult called exactly once with the DB result
       expect(mocks.consumeFileCleanupResult).toHaveBeenCalledExactlyOnceWith(emptyCleanup)
@@ -259,7 +259,7 @@ describe('UndoService cleanup invariants (LOCK-P5.3-1)', () => {
 
       storeState.undoStack = { undoStack: [], redoStack: [action] }
 
-      await executeRedo(dispatch, () => storeState)
+      await executeRedo(dispatch, () => storeState, null)
 
       expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledExactlyOnceWith('topic-1', ['u1'], null)
       expect(mocks.consumeFileCleanupResult).toHaveBeenCalledExactlyOnceWith(semanticRedoResponse)
@@ -291,7 +291,7 @@ describe('UndoService cleanup invariants (LOCK-P5.3-1)', () => {
 
       storeState.undoStack = { undoStack: [], redoStack: [action] }
 
-      await executeRedo(dispatch, () => storeState)
+      await executeRedo(dispatch, () => storeState, null)
 
       expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledExactlyOnceWith('topic-1', ['msg-1'], null)
       // Authority convergence: exact expanded removal + full segment replace, no loaded segment sync.
@@ -333,7 +333,7 @@ describe('UndoService cleanup invariants (LOCK-P5.3-1)', () => {
 
       storeState.undoStack = { undoStack: [], redoStack: [action] }
 
-      await executeRedo(dispatch, () => storeState)
+      await executeRedo(dispatch, () => storeState, null)
 
       expect(mocks.consumeFileCleanupResult).toHaveBeenCalledExactlyOnceWith(responseWithFiles)
       expect(mocks.updateFileCount).not.toHaveBeenCalled()
@@ -363,7 +363,7 @@ describe('UndoService cleanup invariants (LOCK-P5.3-1)', () => {
 
       storeState.undoStack = { undoStack: [], redoStack: [action] }
 
-      const result = await executeRedo(dispatch, () => storeState)
+      const result = await executeRedo(dispatch, () => storeState, null)
 
       expect(result.status).toBe('failed')
       expect(mocks.consumeFileCleanupResult).not.toHaveBeenCalled()
@@ -411,7 +411,7 @@ describe('UndoService cleanup invariants (LOCK-P5.3-1)', () => {
 
       storeState.undoStack = { undoStack: [], redoStack: [action] }
 
-      await executeRedo(dispatch, () => storeState)
+      await executeRedo(dispatch, () => storeState, null)
 
       // Semantic helper owns cleanup/convergence/anchor transfer.
       expect(mocks.executeDeleteMessagesWithDependents).toHaveBeenCalledExactlyOnceWith(
@@ -465,7 +465,7 @@ describe('UndoService cleanup invariants (LOCK-P5.3-1)', () => {
 
       storeState.undoStack = { undoStack: [], redoStack: [legacyAction] }
 
-      const result = await executeRedo(dispatch, () => storeState)
+      const result = await executeRedo(dispatch, () => storeState, null)
 
       expect(result.status).toBe('failed')
       expect(mocks.executeDeleteMessagesWithDependents).not.toHaveBeenCalled()
@@ -506,7 +506,7 @@ describe('UndoService cleanup invariants (LOCK-P5.3-1)', () => {
 
       storeState.undoStack = { undoStack: [action], redoStack: [] }
 
-      await executeUndo(dispatch, () => storeState)
+      await executeUndo(dispatch, () => storeState, null)
 
       // DB must complete before cleanup
       expect(callOrder).toEqual(['db', 'cleanup'])

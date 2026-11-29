@@ -202,7 +202,7 @@ describe('UndoService branch route (016)', () => {
     storeState.undoStack = { undoStack: [], redoStack: [deleteAction()] }
 
     const { executeRedo } = await import('../UndoService')
-    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status === 'success' ? result.action.type : null).toBe('delete')
     expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledExactlyOnceWith('topic-1', ['u1'], 'branch-7')
@@ -213,7 +213,7 @@ describe('UndoService branch route (016)', () => {
     storeState.undoStack = { undoStack: [], redoStack: [deleteAction()] }
 
     const { executeRedo } = await import('../UndoService')
-    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status === 'success' ? result.action.type : null).toBe('delete')
     expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledExactlyOnceWith('topic-1', ['u1'], null)
@@ -225,7 +225,7 @@ describe('UndoService branch route (016)', () => {
     storeState.undoStack = { undoStack: [pasteAction()], redoStack: [] }
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status === 'success' ? result.action.type : null).toBe('paste')
     expect(mocks.deleteMessagesFromDB).toHaveBeenCalledExactlyOnceWith('topic-1', ['p1'], 'branch-7')
@@ -237,7 +237,7 @@ describe('UndoService branch route (016)', () => {
     storeState.undoStack = { undoStack: [pasteAction()], redoStack: [] }
 
     const { executeUndo } = await import('../UndoService')
-    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    const result = await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(result.status === 'success' ? result.action.type : null).toBe('paste')
     expect(mocks.deleteMessagesFromDB).toHaveBeenCalledExactlyOnceWith('topic-1', ['p1'], null)

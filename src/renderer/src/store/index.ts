@@ -221,86 +221,79 @@ function areJointSegmentsIdentical(state: any, topicId: string, incoming: any[])
 /**
  * Topic-activity atomic maintenance.
  *
- * `topicActivity.updatedAtByTopic` is the sole `updatedAt` authority, so
- * `assistants/*` topic-array mutations keep it in sync in the same dispatch:
- * no second state, no second dispatch. Deletion paths only drop keys; the
- * original topic-deletion semantics are untouched.
+ * `topicActivity.updatedAtByTopic` is the sole `updatedAt` authority, so the
+ * topicId set before/after every dispatch is diffed in the same dispatch: no
+ * second state, no second dispatch. Any action that adds topicIds seeds them
+ * (the topic's own legacy `updatedAt` verbatim, else now), any action that
+ * removes topicIds drops their keys, and retained ids are never touched.
+ * Deletion paths only drop keys; the original topic-deletion semantics are
+ * untouched.
+ *
+ * Boot (no previous state) carries no transition to reconcile, so the
+ * installed map (slice initial state, migration, rehydrate) stands as is.
  */
-function collectAssistantTopicIds(rootState: any, assistantId: string): string[] {
-  if (typeof assistantId !== 'string' || assistantId.length === 0) return []
+/**
+ * The live topicId set with the seed each id would take if newly added (the
+ * topic's own legacy `updatedAt` verbatim, else undefined for a now-stamp at
+ * the maintenance seam). First occurrence wins, mirroring the assistants
+ * slice prepend/uniqBy order.
+ */
+function collectTopicSeeds(rootState: any): Map<string, string | undefined> {
+  const seeds = new Map<string, string | undefined>()
   const assistants = rootState?.assistants?.assistants
-  if (!Array.isArray(assistants)) return []
-  const assistant = assistants.find((candidate: any) => candidate?.id === assistantId)
-  if (!assistant || !Array.isArray(assistant.topics)) return []
-  const ids: string[] = []
-  for (const topic of assistant.topics) {
-    if (topic && typeof topic.id === 'string' && topic.id.length > 0) ids.push(topic.id)
+  if (!Array.isArray(assistants)) return seeds
+  for (const assistant of assistants) {
+    if (!assistant || !Array.isArray(assistant.topics)) continue
+    for (const topic of assistant.topics) {
+      if (!topic || typeof topic.id !== 'string' || topic.id.length === 0) continue
+      if (!seeds.has(topic.id)) {
+        seeds.set(topic.id, typeof topic.updatedAt === 'string' ? topic.updatedAt : undefined)
+      }
+    }
   }
-  return ids
-}
-
-function hasTopicById(rootState: any, topicId: string): boolean {
-  const assistants = rootState?.assistants?.assistants
-  if (!Array.isArray(assistants)) return false
-  return assistants.some(
-    (assistant: any) => Array.isArray(assistant?.topics) && assistant.topics.some((topic: any) => topic?.id === topicId)
-  )
+  return seeds
 }
 
 function maintainTopicActivity(prevState: any, appliedState: any, action: any): any {
+  if (!prevState || !Array.isArray(prevState?.assistants?.assistants)) return appliedState
+  // Hot-path fast exit: combineReducers preserves the assistants slice reference
+  // when no assistants reducer handled the action, so reference equality proves
+  // the topicId set is unchanged without scanning any topic (selection/input
+  // and other unrelated dispatches skip both collect passes here).
+  if (prevState.assistants === appliedState?.assistants) return appliedState
   const type = typeof action?.type === 'string' ? (action.type as string) : ''
-  const payload = action?.payload
-  let init: { id: string; updatedAt: string } | null = null
-  let bumpId: string | null = null
-  let dropIds: string[] | null = null
-  if (type === 'assistants/addTopic' || type === 'assistants/addTopicFromTrash') {
-    // addTopicFromTrash carries the same { assistantId, topic } payload shape
-    // as addTopic, so both seed the clock identically.
-    const topic = payload?.topic
-    if (topic && typeof topic.id === 'string' && topic.id.length > 0) {
-      init = {
-        id: topic.id,
-        updatedAt: typeof topic.updatedAt === 'string' ? topic.updatedAt : new Date().toISOString()
-      }
+  const prevSeeds = collectTopicSeeds(prevState)
+  const nextSeeds = collectTopicSeeds(appliedState)
+  const now = new Date().toISOString()
+  let init: Array<{ id: string; updatedAt: string }> | null = null
+  for (const [id, seed] of nextSeeds) {
+    if (!prevSeeds.has(id)) {
+      ;(init ??= []).push({ id, updatedAt: seed ?? now })
     }
-  } else if (type === 'assistants/updateTopic') {
-    const topic = payload?.topic
-    if (topic && typeof topic.id === 'string' && topic.id.length > 0) {
+  }
+  let dropIds: string[] | null = null
+  for (const id of prevSeeds.keys()) {
+    if (!nextSeeds.has(id)) {
+      ;(dropIds ??= []).push(id)
+    }
+  }
+  // The `assistants/updateTopic` metadata write keeps its explicit bump: the
+  // topicId set is unchanged by it, so the diff above is empty for it.
+  let bumpId: string | null = null
+  if (type === 'assistants/updateTopic') {
+    const topic = action?.payload?.topic
+    if (topic && typeof topic.id === 'string' && topic.id.length > 0 && nextSeeds.has(topic.id)) {
       bumpId = topic.id
     }
-  } else if (type === 'assistants/removeTopic') {
-    const topic = payload?.topic
-    if (topic && typeof topic.id === 'string' && topic.id.length > 0) {
-      dropIds = [topic.id]
-    }
-  } else if (type === 'assistants/removeAllTopics') {
-    if (payload && typeof payload.assistantId === 'string') {
-      dropIds = collectAssistantTopicIds(prevState, payload.assistantId)
-    }
-  } else if (type === 'assistants/updateTopics') {
-    // Covers the remaining deletion path (e.g. clear-all replaces the whole
-    // array via `updateTopics`): drop activity keys whose topics are gone.
-    if (payload && typeof payload.assistantId === 'string' && Array.isArray(payload.topics)) {
-      const keep = new Set<string>()
-      for (const topic of payload.topics) {
-        if (topic && typeof topic.id === 'string') keep.add(topic.id)
-      }
-      dropIds = collectAssistantTopicIds(prevState, payload.assistantId).filter((id) => !keep.has(id))
-    }
-  } else {
-    // Wholesale writers (updateAssistants/updateAssistant) intentionally fall
-    // through here: current production callers never change the topicId set.
-    // If a future caller adds/removes topics through them, it must maintain
-    // the activity map (init/drop) in this function — do not extend logic here.
-    return appliedState
   }
-  if (bumpId && !hasTopicById(appliedState, bumpId)) bumpId = null
-  if (!init && !bumpId && (!dropIds || dropIds.length === 0)) return appliedState
+  if ((!init || init.length === 0) && !bumpId && (!dropIds || dropIds.length === 0)) return appliedState
   try {
     const prevMap = appliedState?.topicActivity?.updatedAtByTopic
     const updated: Record<string, string> = { ...prevMap }
-    if (init) updated[init.id] = init.updatedAt
-    if (bumpId) updated[bumpId] = new Date().toISOString()
+    if (init) {
+      for (const entry of init) updated[entry.id] = entry.updatedAt
+    }
+    if (bumpId) updated[bumpId] = now
     if (dropIds) {
       for (const id of dropIds) delete updated[id]
     }

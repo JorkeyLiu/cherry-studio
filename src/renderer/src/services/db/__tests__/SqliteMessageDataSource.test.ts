@@ -747,6 +747,72 @@ describe('SqliteMessageDataSource', () => {
   })
 
   // =========================================================================
+  // Frozen executionState snapshot → wire boundary
+  // =========================================================================
+
+  describe('frozen snapshot wire boundary', () => {
+    const deepFreeze = <T>(value: T): T => {
+      if (value !== null && typeof value === 'object') {
+        for (const v of Object.values(value)) deepFreeze(v)
+        Object.freeze(value)
+      }
+      return value
+    }
+
+    it('detaches frozen snapshot inputs: source untouched, wire deep-equal with fresh references', async () => {
+      api.appendMessage.mockResolvedValue(ackResult('m-1'))
+      api.updateSingleBlock.mockResolvedValue(successResult(null))
+      api.bulkAddBlocks.mockResolvedValue(successResult(null))
+      // A frozen executionState-style snapshot: top level and nested frozen.
+      const message = deepFreeze({ id: 'm-1', role: 'assistant', content: { text: 'hi', items: [1, 2] } })
+      const blocks = deepFreeze([{ id: 'b-1', messageId: 'm-1', content: { text: 'hi' } }])
+      const updates = deepFreeze({ content: { text: 'edited' } })
+      const messageJson = JSON.parse(JSON.stringify(message))
+      const blocksJson = JSON.parse(JSON.stringify(blocks))
+      const updatesJson = JSON.parse(JSON.stringify(updates))
+      expect(Object.isFrozen(message)).toBe(true)
+
+      await ds.appendMessage('topic-1', message as any, blocks as any)
+      await ds.updateSingleBlock('b-1', updates as any)
+      await ds.bulkAddBlocks(blocks as any)
+
+      // Source snapshots are unchanged and still frozen.
+      expect(message).toEqual(messageJson)
+      expect(blocks).toEqual(blocksJson)
+      expect(updates).toEqual(updatesJson)
+      expect(Object.isFrozen(message)).toBe(true)
+      expect(Object.isFrozen(blocks)).toBe(true)
+
+      // Wire payloads are deep-equal but fully detached (top level + nested).
+      const appendReq = api.appendMessage.mock.calls[0][0] as any
+      expect(appendReq.message).toEqual(messageJson)
+      expect(appendReq.message).not.toBe(message)
+      expect(appendReq.message.content).not.toBe((message as any).content)
+      expect(appendReq.blocks).toEqual(blocksJson)
+      expect(appendReq.blocks).not.toBe(blocks)
+      expect(appendReq.blocks[0].content).not.toBe((blocks as any)[0].content)
+      const updateReq = api.updateSingleBlock.mock.calls[0][0] as any
+      expect(updateReq.blockId).toBe('b-1')
+      expect(updateReq.updates).toEqual(updatesJson)
+      expect(updateReq.updates).not.toBe(updates)
+      expect(updateReq.updates.content).not.toBe((updates as any).content)
+      const bulkReq = api.bulkAddBlocks.mock.calls[0][0] as any
+      expect(bulkReq.blocks).toEqual(blocksJson)
+      expect(bulkReq.blocks).not.toBe(blocks)
+
+      // Wire objects are unfrozen working copies: mutating them never reaches the source.
+      expect(Object.isFrozen(appendReq.message)).toBe(false)
+      appendReq.message.content.text = 'mutated'
+      appendReq.blocks[0].content.text = 'mutated'
+      updateReq.updates.content.text = 'mutated'
+      bulkReq.blocks[0].content.text = 'mutated'
+      expect((message as any).content.text).toBe('hi')
+      expect((blocks as any)[0].content.text).toBe('hi')
+      expect((updates as any).content.text).toBe('edited')
+    })
+  })
+
+  // =========================================================================
   // Unsupported JSON values reject locally
   // =========================================================================
 

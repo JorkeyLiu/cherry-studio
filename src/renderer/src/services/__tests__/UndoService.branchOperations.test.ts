@@ -240,7 +240,7 @@ describe('UndoService branch operations', () => {
     stackState().undoStack.push(action)
     const { executeUndo } = await import('../UndoService')
 
-    const outcome = await executeUndo(dispatch, () => storeState)
+    const outcome = await executeUndo(dispatch, () => storeState, null)
 
     expect(outcome.status).toBe('success')
     expect(mocks.replayBranchOperation).toHaveBeenCalledExactlyOnceWith('topic-1', 'undo', moveSnapshot)
@@ -300,7 +300,7 @@ describe('UndoService branch operations', () => {
     for (const action of [create, rename, remove]) {
       mocks.replayBranchOperation.mockClear()
       stackState().undoStack.push(action)
-      const outcome = await executeUndo(dispatch, () => storeState)
+      const outcome = await executeUndo(dispatch, () => storeState, null)
       expect(outcome.status).toBe('success')
       expect(mocks.replayBranchOperation).toHaveBeenCalledTimes(1)
       const payload = mocks.replayBranchOperation.mock.calls[0][2] as { kind: string }
@@ -319,7 +319,7 @@ describe('UndoService branch operations', () => {
     mocks.replayBranchOperation.mockRejectedValue(new Error('BRANCH_REPLAY_GUARD'))
     const { executeUndo } = await import('../UndoService')
 
-    const outcome = await executeUndo(dispatch, () => storeState)
+    const outcome = await executeUndo(dispatch, () => storeState, null)
 
     expect(outcome.status).toBe('failed')
     expect(mocks.replayBranchOperation).toHaveBeenCalledTimes(1)
@@ -335,7 +335,7 @@ describe('UndoService branch operations', () => {
       branchIds: [],
       messageIds: []
     })
-    const retry = await executeUndo(dispatch, () => storeState)
+    const retry = await executeUndo(dispatch, () => storeState, null)
     expect(retry.status).toBe('success')
     expect(stackState().undoStack).toEqual([])
   })
@@ -345,7 +345,7 @@ describe('UndoService branch operations', () => {
     stackState().redoStack.push(action)
     const { executeRedo } = await import('../UndoService')
 
-    const outcome = await executeRedo(dispatch, () => storeState)
+    const outcome = await executeRedo(dispatch, () => storeState, null)
     expect(outcome.status).toBe('success')
     expect(mocks.replayBranchOperation).toHaveBeenCalledExactlyOnceWith('topic-1', 'redo', moveSnapshot)
     expect(dispatched).toContainEqual({ type: 'undoStack/commitRedoAction', payload: action.id })
@@ -355,15 +355,15 @@ describe('UndoService branch operations', () => {
     stackState().undoStack.length = 0
     stackState().redoStack.push(action)
     mocks.replayBranchOperation.mockRejectedValue(new Error('guard'))
-    const failed = await executeRedo(dispatch, () => storeState)
+    const failed = await executeRedo(dispatch, () => storeState, null)
     expect(failed.status).toBe('failed')
     expect(stackState().redoStack.map((entry) => entry.id)).toEqual([action.id])
   })
 
   it('reports an empty cursor without touching authority', async () => {
     const { executeUndo, executeRedo } = await import('../UndoService')
-    expect((await executeUndo(dispatch, () => storeState)).status).toBe('empty')
-    expect((await executeRedo(dispatch, () => storeState)).status).toBe('empty')
+    expect((await executeUndo(dispatch, () => storeState, null)).status).toBe('empty')
+    expect((await executeRedo(dispatch, () => storeState, null)).status).toBe('empty')
     expect(mocks.replayBranchOperation).not.toHaveBeenCalled()
     expect(dispatched).toEqual([])
   })
@@ -388,7 +388,7 @@ describe('UndoService branch operations', () => {
     }) as unknown as AppDispatch
     const { executeUndo } = await import('../UndoService')
 
-    const outcome = await executeUndo(dispatch, () => storeState)
+    const outcome = await executeUndo(dispatch, () => storeState, null)
 
     expect(outcome.status).toBe('success')
     expect(dispatched).toContainEqual({
@@ -404,7 +404,7 @@ describe('UndoService branch operations', () => {
     stackState().undoStack.push(pasteAction({ targetBranchId: 'branch-recorded' }))
     const { executeUndo } = await import('../UndoService')
 
-    const outcome = await executeUndo(dispatch, () => storeState)
+    const outcome = await executeUndo(dispatch, () => storeState, null)
 
     expect(outcome.status).toBe('success')
     expect(mocks.deleteMessagesFromDB).toHaveBeenCalledExactlyOnceWith('topic-1', ['p1'], 'branch-recorded')
@@ -418,7 +418,7 @@ describe('UndoService branch operations', () => {
     )
     const { executeRedo } = await import('../UndoService')
 
-    const outcome = await executeRedo(dispatch, () => storeState)
+    const outcome = await executeRedo(dispatch, () => storeState, null)
 
     expect(outcome.status).toBe('success')
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
@@ -432,7 +432,7 @@ describe('UndoService branch operations', () => {
     stackState().undoStack.push(pasteAction())
     const { executeUndo } = await import('../UndoService')
 
-    await executeUndo(dispatch, () => storeState)
+    await executeUndo(dispatch, () => storeState, null)
 
     expect(mocks.deleteMessagesFromDB).toHaveBeenCalledExactlyOnceWith('topic-1', ['p1'], 'branch-live')
   })
@@ -451,8 +451,8 @@ describe('UndoService branch operations', () => {
     )
     const { executeUndo } = await import('../UndoService')
 
-    const a = executeUndo(dispatch, () => storeState)
-    const b = executeUndo(dispatch, () => storeState).catch(() => undefined)
+    const a = executeUndo(dispatch, () => storeState, null)
+    const b = executeUndo(dispatch, () => storeState, null).catch(() => undefined)
     // The second call must not have started before the first commits.
     await Promise.resolve()
     expect(mocks.replayBranchOperation).toHaveBeenCalledTimes(1)
@@ -486,7 +486,7 @@ describe('UndoService branch operations', () => {
     const { executeUndo } = await import('../UndoService')
     const { recordUndoAction } = await import('@renderer/store/undoStack')
 
-    const inFlight = executeUndo(dispatch, () => storeState)
+    const inFlight = executeUndo(dispatch, () => storeState, null)
     await vi.waitFor(() => expect(mocks.replayBranchOperation).toHaveBeenCalledTimes(1))
 
     // A newer branch operation commits while the replay round-trip is pending.

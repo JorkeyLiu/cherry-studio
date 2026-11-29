@@ -168,7 +168,7 @@ describe('UndoService stable restore (insert-message-groups)', () => {
     }
     storeState.undoStack = { undoStack: [action], redoStack: [] }
     const { executeUndo } = await import('../UndoService')
-    await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
     expect(mocks.insertMessageGroups).toHaveBeenCalledWith(
@@ -245,7 +245,7 @@ describe('UndoService stable restore (insert-message-groups)', () => {
     })
     storeState.undoStack = { undoStack: [action], redoStack: [] }
     const { executeUndo } = await import('../UndoService')
-    await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     // DB keeps full authority: all three entries in one atomic call.
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
@@ -309,7 +309,7 @@ describe('UndoService stable restore (insert-message-groups)', () => {
     })
     storeState.undoStack = { undoStack: [action], redoStack: [] }
     const { executeUndo } = await import('../UndoService')
-    await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState)
+    await executeUndo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     // DB still gets the full authority restore even though Redux gets nothing.
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
@@ -358,7 +358,7 @@ describe('UndoService stable restore (insert-message-groups)', () => {
     storeState.undoStack = { undoStack: [], redoStack: [action] }
     mocks.selectLoadedMessagesForTopic.mockImplementation((() => [{ id: 'orig-target' } as Message]) as any)
     const { executeRedo } = await import('../UndoService')
-    await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState)
+    await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
     const [, groups] = mocks.insertMessageGroups.mock.calls[0] as unknown as [string, Array<{ intent: unknown }>]
@@ -402,7 +402,7 @@ describe('UndoService stable restore (insert-message-groups)', () => {
     storeState.undoStack = { undoStack: [], redoStack: [action] }
     mocks.selectLoadedMessagesForTopic.mockImplementation((() => loaded) as any)
     const { executeRedo } = await import('../UndoService')
-    await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState)
+    await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
     const [, groups] = mocks.insertMessageGroups.mock.calls[0] as unknown as [string, Array<{ intent: unknown }>]
@@ -446,7 +446,7 @@ describe('UndoService stable restore (insert-message-groups)', () => {
     storeState.undoStack = { undoStack: [], redoStack: [action] }
     mocks.selectLoadedMessagesForTopic.mockImplementation((() => [] as Message[]) as any)
     const { executeRedo } = await import('../UndoService')
-    await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState)
+    await executeRedo(vi.fn() as unknown as AppDispatch, () => storeState, null)
 
     expect(mocks.insertMessageGroups).toHaveBeenCalledTimes(1)
     const [, groups] = mocks.insertMessageGroups.mock.calls[0] as unknown as [string, Array<{ intent: unknown }>]

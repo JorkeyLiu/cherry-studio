@@ -53,8 +53,13 @@ export async function convergeAfterClipboardTreeWrite(
   affectedTopicIds: ReadonlyArray<string | null>,
   reason: string,
   projections: readonly ClipboardTreeRouteProjection[] = [],
-  displayedTopicId?: string | null
+  displayedTopicId: string | null
 ): Promise<void> {
+  if (displayedTopicId === undefined) {
+    throw new TypeError(
+      `[${reason}] convergeAfterClipboardTreeWrite requires an explicit displayedTopicId string|null; undefined is not expressible`
+    )
+  }
   const deltasByTopic = groupDeltasByTopic(projections)
   const topicIds = [
     ...new Set([
@@ -442,8 +447,10 @@ function readResidentGeneration(state: RootState, topicId: string): number {
 /**
  * True when this topic is the chat route currently rendered. The displayed id
  * is passed in by the caller (the topic the user acted in) — never re-read
- * from a second state copy.
+ * from a second state copy. `null` means no topic is displayed, so every
+ * affected topic converges as evicted; `undefined` is not expressible and is
+ * rejected at the API boundary before reaching this check.
  */
-function isDisplayedTopic(displayedTopicId: string | null | undefined, topicId: string): boolean {
+function isDisplayedTopic(displayedTopicId: string | null, topicId: string): boolean {
   return typeof displayedTopicId === 'string' && displayedTopicId.length > 0 && displayedTopicId === topicId
 }

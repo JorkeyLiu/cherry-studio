@@ -99,7 +99,7 @@ function runConverge(
   store: Store,
   projections: ClipboardTreeRouteProjection[],
   topics: string[] = [TOPIC],
-  displayedTopicId: string | null | undefined = TOPIC
+  displayedTopicId: string | null = TOPIC
 ) {
   return convergeAfterClipboardTreeWrite(
     store.dispatch as never,
@@ -336,9 +336,35 @@ describe('convergeAfterClipboardTreeWrite (in-place route delta)', () => {
     expect('activeTopic' in store.getState().runtime.chat).toBe(false)
 
     // No displayed id (null): fail-safe eviction instead of a stale in-place
-    // publish — the next activation takes a real authority read. (null, not
-    // undefined: the helper defaults an omitted id to TOPIC.)
+    // publish — the next activation takes a real authority read.
     await runConverge(store, [delta({ removedMessageIds: ['o1'] })], [TOPIC], null)
     expect(store.getState().messages.messageIdsByTopic[TOPIC]).toBeUndefined()
+  })
+
+  it('evicts the affected topic when another topic is displayed, never a silent in-place publish', async () => {
+    const store = makeStore({ residentIds: ['o1', 'o2'] })
+
+    await runConverge(store, [delta({ removedMessageIds: ['o1'] })], [TOPIC], 'topic-elsewhere')
+
+    expect(store.getState().messages.messageIdsByTopic[TOPIC]).toBeUndefined()
+    expect(mocks.loadRouteMessagesThunk).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the displayed topic id is undefined instead of silently evicting', async () => {
+    const store = makeStore({ residentIds: ['o1', 'o2'] })
+
+    await expect(
+      convergeAfterClipboardTreeWrite(
+        store.dispatch as never,
+        () => store.getState(),
+        [TOPIC],
+        'test',
+        [delta({ removedMessageIds: ['o1'] })],
+        undefined as never
+      )
+    ).rejects.toThrow(TypeError)
+    // Fail-closed: the resident window is untouched.
+    expect(order(store)).toEqual(['o1', 'o2'])
+    expect(mocks.loadRouteMessagesThunk).not.toHaveBeenCalled()
   })
 })

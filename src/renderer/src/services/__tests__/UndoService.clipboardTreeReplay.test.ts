@@ -143,7 +143,7 @@ describe('UndoService clipboard_tree replay (real store, real history cursor)', 
     const store = makeStore(action)
     mocks.replayClipboardTree.mockResolvedValue(replayResponse('undo'))
 
-    const outcome = await executeUndo(store.dispatch, store.getState)
+    const outcome = await executeUndo(store.dispatch, store.getState, null)
 
     expect(outcome.status).toBe('success')
     expect(mocks.replayClipboardTree).toHaveBeenCalledTimes(1)
@@ -156,6 +156,9 @@ describe('UndoService clipboard_tree replay (real store, real history cursor)', 
     // The command's own committed deltas are forwarded verbatim: convergence
     // must never invent removed rows or route ownership of its own.
     expect(convergeArgs[4]).toEqual([replayDelta()])
+    // Explicit background (null): the replay path forwards it verbatim instead
+    // of an omitted id silently evicting.
+    expect(convergeArgs[5]).toBeNull()
 
     const history = store.getState().undoStack
     expect(history.undoStack).toHaveLength(0)
@@ -167,7 +170,7 @@ describe('UndoService clipboard_tree replay (real store, real history cursor)', 
     const store = makeStore(action, 'redo')
     mocks.replayClipboardTree.mockResolvedValue(replayResponse('redo', 'copy'))
 
-    const outcome = await executeRedo(store.dispatch, store.getState)
+    const outcome = await executeRedo(store.dispatch, store.getState, null)
 
     expect(outcome.status).toBe('success')
     expect(mocks.replayClipboardTree).toHaveBeenCalledTimes(1)
@@ -184,7 +187,7 @@ describe('UndoService clipboard_tree replay (real store, real history cursor)', 
     const store = makeStore(action)
     mocks.replayClipboardTree.mockRejectedValueOnce(new Error('snapshot conflict'))
 
-    const outcome = await executeUndo(store.dispatch, store.getState)
+    const outcome = await executeUndo(store.dispatch, store.getState, null)
 
     expect(outcome.status).toBe('failed')
     expect(mocks.consumeFileCleanupResult).not.toHaveBeenCalled()
@@ -195,7 +198,7 @@ describe('UndoService clipboard_tree replay (real store, real history cursor)', 
 
     // Same action is issued again on retry (nothing was consumed by the failure).
     mocks.replayClipboardTree.mockResolvedValueOnce(replayResponse('undo'))
-    const retry = await executeUndo(store.dispatch, store.getState)
+    const retry = await executeUndo(store.dispatch, store.getState, null)
     expect(retry.status).toBe('success')
     expect(mocks.replayClipboardTree).toHaveBeenCalledTimes(2)
     expect(mocks.replayClipboardTree.mock.calls[1][0]).toEqual({ direction: 'undo', snapshot: action.snapshot })
@@ -214,7 +217,7 @@ describe('UndoService clipboard_tree replay (real store, real history cursor)', 
       })
     )
 
-    const outcome = await executeUndo(store.dispatch, store.getState)
+    const outcome = await executeUndo(store.dispatch, store.getState, null)
     await flush()
 
     expect(outcome.status).toBe('success')
@@ -222,5 +225,16 @@ describe('UndoService clipboard_tree replay (real store, real history cursor)', 
     const history = store.getState().undoStack
     expect(history.undoStack).toHaveLength(0)
     expect(history.redoStack.map((entry) => entry.id)).toEqual([action.id])
+  })
+  it('fails closed on an undefined displayed topic instead of converging with an implicit evict', () => {
+    const action = treeAction('cut')
+    const store = makeStore(action)
+
+    expect(() => executeUndo(store.dispatch, store.getState, undefined as never)).toThrow(TypeError)
+    expect(() => executeRedo(store.dispatch, store.getState, undefined as never)).toThrow(TypeError)
+    // Fail-closed before any authority or projection work.
+    expect(mocks.replayClipboardTree).not.toHaveBeenCalled()
+    expect(mocks.convergeAfterClipboardTreeWrite).not.toHaveBeenCalled()
+    expect(store.getState().undoStack.undoStack.map((entry) => entry.id)).toEqual([action.id])
   })
 })

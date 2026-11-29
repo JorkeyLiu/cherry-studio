@@ -70,6 +70,32 @@ const mocks = vi.hoisted(() => {
     editSaveStable,
     resendWithEditStable,
     topicMessages: [] as Message[],
+    // Minimal Main window seam: the route pipeline's deferred read goes
+    // through dbService.fetchMessagesWindow. Answer the latest request from
+    // the currently loaded fixture projection (echoing the request's own
+    // limit/topic), with a neutral empty segment catalog, so the production
+    // joint publish + window commit run unmodified.
+    latestWindowForRequest: (request: any) => {
+      const messages = mocks.topicMessages as unknown as Array<{ id: string }>
+      const limit = typeof request?.limit === 'number' ? request.limit : 20
+      return {
+        window: {
+          kind: 'latest',
+          topicId: request?.topicId ?? 'topic-1',
+          completeness: 'window',
+          hasMoreBefore: false,
+          hasMoreAfter: false,
+          returnedCount: messages.length,
+          requested: { limit },
+          anchorMessageId: null,
+          firstMessageId: messages.length > 0 ? messages[0].id : null,
+          lastMessageId: messages.length > 0 ? messages[messages.length - 1].id : null
+        },
+        messages,
+        blocks: [],
+        structure: { catalog: [] }
+      }
+    },
     setTimeoutTimer: vi.fn((_name: string, fn: () => void) => fn()),
     clearTimeoutTimer: vi.fn(),
     eventHandlers: {} as Record<string, (...args: any[]) => any>,
@@ -198,7 +224,14 @@ vi.mock('@renderer/store/newMessage', async (importOriginal) => {
     selectLoadedMessagesForTopic: () => mocks.topicMessages
   }
 })
-vi.mock('@renderer/store/thunk/messageThunk', () => ({ updateMessageAndBlocksThunk: vi.fn() }))
+// Keep the real route-window entries (loadRouteMessagesThunk /
+// dispatchDeferredRouteWindowRead / joint-payload builders): the mount route
+// pipeline is production code under test. Only the persistence write thunk
+// stays stubbed.
+vi.mock('@renderer/store/thunk/messageThunk', async (importOriginal) => {
+  const actual = (await importOriginal()) as any
+  return { ...actual, updateMessageAndBlocksThunk: vi.fn() }
+})
 vi.mock('@renderer/services/anchorService', () => ({
   buildGroupList: vi.fn(() => []),
   ensureTopicAnchorEstablished: vi.fn(),
@@ -213,7 +246,7 @@ vi.mock('@renderer/services/AssistantService', () => ({
 vi.mock('@renderer/services/db/DbService', () => ({
   dbService: {
     resolveContextClosure: vi.fn(async () => ({ resolvedAnchorGroupKey: null }) as any),
-    fetchMessagesWindow: vi.fn(),
+    fetchMessagesWindow: vi.fn((request: any) => mocks.latestWindowForRequest(request)),
     setTurnFolds: vi.fn()
   },
   DbService: vi.fn()
@@ -221,7 +254,7 @@ vi.mock('@renderer/services/db/DbService', () => ({
 vi.mock('@renderer/services/db', () => ({
   dbService: {
     resolveContextClosure: vi.fn(async () => ({ resolvedAnchorGroupKey: null }) as any),
-    fetchMessagesWindow: vi.fn(),
+    fetchMessagesWindow: vi.fn((request: any) => mocks.latestWindowForRequest(request)),
     setTurnFolds: vi.fn()
   }
 }))
@@ -428,6 +461,17 @@ const flushRaf = async (rounds = 8): Promise<void> => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
 }
+/**
+ * Mount settle: the route pipeline's deferred latest read + joint publish are
+ * async (microtasks + rAF-gated settle). Flush both so the initial window
+ * commits before asserting on the mounted projection.
+ */
+const settleMount = async (rounds = 10): Promise<void> => {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await flushRaf(rounds)
+}
 
 const cleanupDom = (): void => {
   mocks.scrollContainerRef.current = null
@@ -515,7 +559,7 @@ describe('Message-fold navigation reveal (mounted Messages)', () => {
     mocks.topicMessages = makeTurns(2, ['u1', 'a1'])
     const store = makeStore()
     renderMessages(store)
-    await act(async () => {})
+    await settleMount()
 
     const host = graftContainer()
     const scrollTo = vi.fn()
@@ -550,7 +594,7 @@ describe('Message-fold navigation reveal (mounted Messages)', () => {
     mocks.topicMessages = makeTurns(2)
     const store = makeStore()
     renderMessages(store)
-    await act(async () => {})
+    await settleMount()
 
     const host = graftContainer()
     const scrollTo = vi.fn()

@@ -23,7 +23,7 @@ import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { AssistantMessageStatus, MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
 import type { HistoryReferenceMeta } from '@shared/chatDb'
 
-import { publishResidentComplete, retentionEvict } from './residentRegistry'
+import { publishResidentComplete, resetAllResidentRegistry, retentionEvict } from './residentRegistry'
 
 const logger = loggerService.withContext('newMessage')
 
@@ -1285,6 +1285,11 @@ export const messagesSlice = createSlice({
       const idsToRemoveSet = new Set(messageIds)
       if (currentTopicIds) {
         state.messageIdsByTopic[topicId] = currentTopicIds.filter((id) => !idsToRemoveSet.has(id))
+        // Whole-topic removal (topic-deletion funnel): drop the cached entry
+        // so stale entityRefs are never pinned after the list is gone.
+        if (state.messageIdsByTopic[topicId].length === 0) {
+          invalidateLoadedProjectionCache(topicId)
+        }
       }
       messagesAdapter.removeMany(state, messageIds)
       const mutable = state.mutableMessageIdsByTopic[topicId]
@@ -1391,6 +1396,8 @@ export const messagesSlice = createSlice({
           messagesAdapter.removeMany(state as any, exclusive as any)
         }
         delete state.messageIdsByTopic[topicId]
+        // Drop the per-topic projection entry so a later reseed cannot reuse it.
+        invalidateLoadedProjectionCache(topicId)
       }
       // Clear generation/fulfilled/read markers for evicted topic; active topic is pinned and never evicted
       if (state.loadingByTopic[topicId] !== undefined) delete state.loadingByTopic[topicId]
@@ -1403,6 +1410,11 @@ export const messagesSlice = createSlice({
       if (state.historyReferenceByTopic) {
         delete state.historyReferenceByTopic[topicId]
       }
+    })
+    builder.addCase(resetAllResidentRegistry, (_state) => {
+      // Residency reset clears every topic: drop all cached projections so a
+      // later reseed always rebuilds from the fresh window.
+      loadedProjectionCache.clear()
     })
   }
 })
@@ -1471,44 +1483,96 @@ function isResidentLoadedTopic(state: RootState, topicId: string): boolean {
 }
 
 interface LoadedProjectionCacheEntry {
+  ids: readonly string[]
   entityRefs: readonly (Message | undefined)[]
   messages: readonly Message[]
   projection: LoadedTopicMessageProjection
 }
 
-// Keyed by the stored ID array reference (stable across unrelated updates via
-// Immer structural sharing). Distinct stores hold distinct array objects, so
-// no cross-store leakage. Resident gating happens before lookup, so a cached
-// entry is only reused for a currently resident topic.
-const loadedProjectionCache = new WeakMap<readonly string[], LoadedProjectionCacheEntry>()
+// Per-topic single entry (no join/LRU). Keyed by topicId: ID arrays for the
+// same topic share one entry across reducer commits. Validity is re-verified
+// on every read (ID prefix + positional entity identity), so a stale entry
+// from another store or an older window can never be returned — any
+// difference falls through to a full rebuild. Resident gating happens before
+// lookup, so a cached entry is only reused for a currently resident topic;
+// non-resident selects never touch the cache. Retention/reset paths delete
+// the entry explicitly.
+const loadedProjectionCache = new Map<string, LoadedProjectionCacheEntry>()
 
-function getCachedLoadedProjection(
+function buildLoadedProjection(
   topicId: string,
   ids: readonly string[],
-  entities: Record<string, Message | undefined>
-): LoadedTopicMessageProjection {
-  const cached = loadedProjectionCache.get(ids)
-  if (cached && cached.entityRefs.length === ids.length) {
-    let stable = true
-    for (let i = 0; i < ids.length; i++) {
-      if (entities[ids[i]] !== cached.entityRefs[i]) {
-        stable = false
-        break
-      }
-    }
-    if (stable) return cached.projection
-  }
-  const entityRefs = ids.map((id) => entities[id])
-  const messages: readonly Message[] =
-    entityRefs.length === 0 ? EMPTY_LOADED_MESSAGES : entityRefs.filter((m): m is Message => !!m)
+  entityRefs: readonly (Message | undefined)[],
+  messages: readonly Message[]
+): LoadedProjectionCacheEntry {
   const projection: LoadedTopicMessageProjection = {
     topicId,
     messageIds: ids,
     messages,
     completeness: 'loaded-projection'
   }
-  loadedProjectionCache.set(ids, { entityRefs, messages, projection })
-  return projection
+  return { ids, entityRefs, messages, projection }
+}
+
+function fullRebuildLoadedProjection(
+  topicId: string,
+  ids: readonly string[],
+  entities: Record<string, Message | undefined>
+): LoadedProjectionCacheEntry {
+  const entityRefs = ids.map((id) => entities[id])
+  const messages: readonly Message[] =
+    entityRefs.length === 0 ? EMPTY_LOADED_MESSAGES : entityRefs.filter((m): m is Message => !!m)
+  const entry = buildLoadedProjection(topicId, ids, entityRefs, messages)
+  loadedProjectionCache.set(topicId, entry)
+  return entry
+}
+
+function getCachedLoadedProjection(
+  topicId: string,
+  ids: readonly string[],
+  entities: Record<string, Message | undefined>
+): LoadedTopicMessageProjection {
+  const cached = loadedProjectionCache.get(topicId)
+  if (cached) {
+    const oldIds = cached.ids
+    if (ids.length >= oldIds.length) {
+      let prefix = true
+      for (let i = 0; i < oldIds.length; i++) {
+        if (ids[i] !== oldIds[i]) {
+          prefix = false
+          break
+        }
+      }
+      if (prefix) {
+        let stable = true
+        for (let i = 0; i < oldIds.length; i++) {
+          if (entities[oldIds[i]] !== cached.entityRefs[i]) {
+            stable = false
+            break
+          }
+        }
+        if (stable) {
+          // Same stored ID ref: the cached projection is still exact.
+          if (ids === oldIds) return cached.projection
+          // Pure tail append: reuse the old messages prefix, look up only
+          // the new tail IDs and concat. Missing-entity patterns in the old
+          // prefix are identical (verified stable above).
+          const tailRefs = ids.slice(oldIds.length).map((id) => entities[id])
+          const tail = tailRefs.filter((m): m is Message => !!m)
+          const messages: readonly Message[] = tail.length === 0 ? cached.messages : [...cached.messages, ...tail]
+          const entry = buildLoadedProjection(topicId, ids, [...cached.entityRefs, ...tailRefs], messages)
+          loadedProjectionCache.set(topicId, entry)
+          return entry.projection
+        }
+      }
+    }
+  }
+  return fullRebuildLoadedProjection(topicId, ids, entities).projection
+}
+
+/** Drop the cached projection entry for one topic (retention/reset paths). */
+function invalidateLoadedProjectionCache(topicId: string): void {
+  loadedProjectionCache.delete(topicId)
 }
 
 export function selectLoadedMessageIdsForTopic(state: RootState, topicId: string): readonly string[] | undefined {

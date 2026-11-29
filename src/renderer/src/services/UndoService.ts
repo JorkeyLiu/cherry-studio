@@ -313,7 +313,7 @@ async function replayClipboardTreeAction(
   getState: () => RootState,
   action: ClipboardTreeUndoAction,
   direction: 'undo' | 'redo',
-  displayedTopicId?: string | null
+  displayedTopicId: string | null
 ): Promise<void> {
   let response: Awaited<ReturnType<typeof dbService.replayClipboardTree>>
   try {
@@ -351,7 +351,7 @@ async function applyUndoAction(
   dispatch: AppDispatch,
   getState: () => RootState,
   action: UndoAction,
-  displayedTopicId?: string | null
+  displayedTopicId: string | null
 ): Promise<void> {
   switch (action.type) {
     case 'delete':
@@ -390,7 +390,7 @@ async function applyRedoAction(
   dispatch: AppDispatch,
   getState: () => RootState,
   action: UndoAction,
-  displayedTopicId?: string | null
+  displayedTopicId: string | null
 ): Promise<void> {
   switch (action.type) {
     case 'delete':
@@ -436,7 +436,7 @@ async function applyRedoAction(
 async function runUndo(
   dispatch: AppDispatch,
   getState: () => RootState,
-  displayedTopicId?: string | null
+  displayedTopicId: string | null
 ): Promise<UndoOutcome> {
   // Holding the history gate for the whole round-trip keeps a concurrent
   // operation's push from interleaving with this replay's cursor commit.
@@ -474,7 +474,7 @@ async function runUndo(
 async function runRedo(
   dispatch: AppDispatch,
   getState: () => RootState,
-  displayedTopicId?: string | null
+  displayedTopicId: string | null
 ): Promise<UndoOutcome> {
   beginHistoryReplay()
   try {
@@ -508,8 +508,11 @@ async function runRedo(
 export function executeUndo(
   dispatch: AppDispatch,
   getState: () => RootState,
-  displayedTopicId?: string | null
+  displayedTopicId: string | null
 ): Promise<UndoOutcome> {
+  if (displayedTopicId === undefined) {
+    throw new TypeError('[executeUndo] displayedTopicId must be an explicit string|null; undefined is not expressible')
+  }
   return enqueueHistoryReplay(() => runUndo(dispatch, getState, displayedTopicId))
 }
 
@@ -517,8 +520,11 @@ export function executeUndo(
 export function executeRedo(
   dispatch: AppDispatch,
   getState: () => RootState,
-  displayedTopicId?: string | null
+  displayedTopicId: string | null
 ): Promise<UndoOutcome> {
+  if (displayedTopicId === undefined) {
+    throw new TypeError('[executeRedo] displayedTopicId must be an explicit string|null; undefined is not expressible')
+  }
   return enqueueHistoryReplay(() => runRedo(dispatch, getState, displayedTopicId))
 }
 

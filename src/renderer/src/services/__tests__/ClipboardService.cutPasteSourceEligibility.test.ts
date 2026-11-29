@@ -255,7 +255,7 @@ describe('cut-paste source eligibility (real reducers, real services)', () => {
     expect((store.getState() as any).messages.messageIdsByTopic[topicId]).toEqual([])
 
     const { executeUndo } = await import('../UndoService')
-    const undone = await executeUndo(store.dispatch, store.getState)
+    const undone = await executeUndo(store.dispatch, store.getState, null)
     expect(undone.status === 'success' ? undone.action.type : null).toBe('cut_paste')
     const afterUndo: string[] = (store.getState() as any).messages.messageIdsByTopic[topicId]
     // Immediate visibility: originals are in the ACTIVE main projection now.
@@ -274,7 +274,7 @@ describe('cut-paste source eligibility (real reducers, real services)', () => {
     // Redo re-deletes A via the preserved eligibility and re-inserts copies.
     const { executeRedo } = await import('../UndoService')
     mocks.deleteMessagesWithDependents.mockClear()
-    const redone = await executeRedo(store.dispatch, store.getState)
+    const redone = await executeRedo(store.dispatch, store.getState, null)
     expect(redone.status === 'success' ? redone.action.type : null).toBe('cut_paste')
     expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledTimes(1)
     // Staged re-delete still addresses the SOURCE route (null), never live B.
@@ -392,7 +392,7 @@ describe('cut-paste source eligibility (real reducers, real services)', () => {
     // bounded guard must keep B projection free of A rows.
     const beforeUndoB: string[] = [...(store.getState() as any).messages.messageIdsByTopic[topicId]]
     expect(beforeUndoB.slice(0, 2)).toEqual(['uB', 'aB'])
-    await executeUndo(store.dispatch, store.getState)
+    await executeUndo(store.dispatch, store.getState, null)
     const afterUndoB: string[] = (store.getState() as any).messages.messageIdsByTopic[topicId]
     expect(afterUndoB).toEqual(['uB', 'aB'])
     expect(afterUndoB).not.toContain('uA')
