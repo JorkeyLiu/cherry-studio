@@ -84,7 +84,7 @@ describe('reasoning fallback integration: normal completion must not leave STREA
       topicId: mockTopicId,
       executionState: new AssistantExecutionState(getState().messages.entities[mockAssistantMsgId] as never, []),
       throttledBlockUpdate: vi.fn(),
-      flushThrottledBlockUpdate: vi.fn(),
+      flushAllThrottledUpdates: vi.fn(),
       cancelThrottledBlockUpdate: vi.fn(),
       drainMirrors: vi.fn()
     })

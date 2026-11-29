@@ -867,7 +867,7 @@ const fetchAndProcessAssistantResponseImpl = async (
       barrier: writeBarrier,
       executionState,
       throttledBlockUpdate: (id: string, blockUpdate: any) => writeScheduler.schedule(id, blockUpdate),
-      flushThrottledBlockUpdate: (id: string) => writeScheduler.flush(id),
+      flushAllThrottledUpdates: () => writeScheduler.flushAll(),
       cancelThrottledBlockUpdate: (id: string) => writeScheduler.cancel(id),
       drainMirrors: () => writeScheduler.drainMirrors(),
       notifyExecutionDelta: () => execOverlay.notifyDelta()
@@ -5069,7 +5069,7 @@ export const setupChannelStream = (
     barrier: channelBarrier,
     executionState: channelExecutionState,
     throttledBlockUpdate: (id: string, blockUpdate: any) => channelScheduler.schedule(id, blockUpdate),
-    flushThrottledBlockUpdate: (id: string) => channelScheduler.flush(id),
+    flushAllThrottledUpdates: () => channelScheduler.flushAll(),
     cancelThrottledBlockUpdate: (id: string) => channelScheduler.cancel(id),
     drainMirrors: () => channelScheduler.drainMirrors()
   })
