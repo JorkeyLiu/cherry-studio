@@ -2,6 +2,7 @@ import ComposerIconButton from '@renderer/components/Buttons/ComposerIconButton'
 import EditableNumber from '@renderer/components/EditableNumber'
 import Selector from '@renderer/components/Selector'
 import { HelpTooltip } from '@renderer/components/TooltipIcons'
+import { useControlledTooltip } from '@renderer/hooks/useControlledTooltip'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { SettingDivider, SettingRow, SettingRowTitle } from '@renderer/pages/settings'
 import { useAppDispatch } from '@renderer/store'
@@ -13,15 +14,22 @@ import {
   setRenderInputMessageAsMarkdown
 } from '@renderer/store/settings'
 import { getSendMessageShortcutLabel } from '@renderer/utils/input'
-import { Popover, Switch, Tooltip } from 'antd'
+import { Switch, Tooltip } from 'antd'
 import { Settings2 } from 'lucide-react'
 import type { FC } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
+
+import ToolPopover from './ToolPopover'
 
 const InputbarSettings: FC = () => {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
+  const [open, setOpen] = useState(false)
+  // Fully-controlled hover tooltip: `open` stays boolean forever, so no
+  // stale hover survives the popover window to flash on close.
+  const { tooltipOpen, handleTooltipOpenChange, tooltipKey } = useControlledTooltip(open)
 
   const {
     pasteLongTextAsFile,
@@ -108,20 +116,20 @@ const InputbarSettings: FC = () => {
   )
 
   return (
-    <Popover
-      placement="top"
-      trigger="click"
-      arrow={false}
-      content={content}
-      styles={{
-        root: { width: 297 }
-      }}>
-      <Tooltip placement="top" title={t('chat.input.input_settings')} mouseLeaveDelay={0} arrow>
+    <ToolPopover open={open} onOpenChange={setOpen} width={297} placement="top" content={content}>
+      <Tooltip
+        key={tooltipKey}
+        placement="top"
+        title={t('chat.input.input_settings')}
+        mouseLeaveDelay={0}
+        arrow
+        open={open ? false : tooltipOpen}
+        onOpenChange={handleTooltipOpenChange}>
         <ComposerIconButton aria-label={t('chat.input.input_settings')} data-testid="inputbar-settings-button">
           <Settings2 size={16} />
         </ComposerIconButton>
       </Tooltip>
-    </Popover>
+    </ToolPopover>
   )
 }
 

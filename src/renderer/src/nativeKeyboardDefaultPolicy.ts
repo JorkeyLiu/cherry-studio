@@ -22,8 +22,8 @@
  * that leaves focus on a non-editable control (button, trigger, …) releases
  * it after click handling settles, so a stale trigger cannot swallow the next
  * Space/Enter. Keyboard (Tab) focus, editable/editor focus, programmatic
- * focus moves, and focus inside the input island or an open overlay are never
- * touched, and the click itself is never cancelled.
+ * focus moves, focus on the input-island root itself, and focus inside an open
+ * overlay are never touched, and the click itself is never cancelled.
  */
 
 const EDITABLE_SELECTOR =
@@ -101,7 +101,10 @@ function hasOpenOverlay(): boolean {
 export function shouldReleasePointerFocus(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (isEditableTarget(target)) return false
-  if (target.closest(INPUTBAR_ROOT_SELECTOR)) return false
+  // The collapsed island root itself is a keyboard-operable container
+  // (tabIndex/role=button): keep its focus. Ordinary controls inside the
+  // island (tool buttons, ...) release like any other pointer-landed button.
+  if (target.matches(INPUTBAR_ROOT_SELECTOR)) return false
   return true
 }
 
@@ -139,9 +142,14 @@ export function installNativeKeyboardDefaultPolicy(): Uninstall {
   // native default proceeds, nothing breaks).
   const onCaptureObserve = (event: Event): void => {
     const keyEvent = event as KeyboardEvent
-    // Any real key press is keyboard modality: pointer focus may no longer be
-    // released on its behalf.
-    pointerModality = false
+    // Ordinary keys (Tab, characters, navigation, ...) switch to keyboard
+    // modality: pointer focus may no longer be released on their behalf.
+    // Escape is a dismissal (it closes a pointer-opened popover/overlay),
+    // not keyboard input: it must not clear pointer ownership, so the
+    // overlay-close observer can still release the trigger afterwards.
+    if (keyEvent.key !== 'Escape' && keyEvent.key !== 'Esc') {
+      pointerModality = false
+    }
     if (keyEvent.defaultPrevented) return
     if (pendingBubble.has(keyEvent.type)) return
     pendingBubble.add(keyEvent.type)
@@ -149,7 +157,7 @@ export function installNativeKeyboardDefaultPolicy(): Uninstall {
   }
 
   // Pointer modality: only a mouse/pointer interaction may release focus.
-  // Set on pointerdown; cleared by any key event (see onCaptureObserve).
+  // Set on pointerdown; cleared by ordinary key events, never by Escape (see onCaptureObserve).
   let pointerModality = false
   const onPointerDown = (): void => {
     pointerModality = true

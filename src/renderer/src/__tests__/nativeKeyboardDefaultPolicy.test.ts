@@ -201,12 +201,13 @@ describe('pointer-focus release', () => {
     expect(document.activeElement).not.toBe(btn)
   })
 
-  it('keeps keyboard (Tab) focus, editable focus, and island focus', () => {
+  it('keeps keyboard (Tab) focus, editable focus, and island-root focus, but releases island tool buttons', () => {
     installNativeKeyboardDefaultPolicy()
     document.body.innerHTML =
-      '<button id="b">x</button><input id="i" /><div id="inputbar"><button id="tool">t</button></div>'
+      '<button id="b">x</button><input id="i" /><div id="inputbar" tabindex="-1"><button id="tool">t</button></div>'
     const btn = document.getElementById('b') as HTMLElement
     const input = document.getElementById('i') as HTMLElement
+    const island = document.getElementById('inputbar') as HTMLElement
     const tool = document.getElementById('tool') as HTMLElement
 
     // No pointerdown: Tab-landed focus is keyboard modality.
@@ -220,12 +221,53 @@ describe('pointer-focus release', () => {
     vi.runOnlyPendingTimers()
     expect(document.activeElement).toBe(input)
 
-    // Pointer tap inside the input island is preserved.
+    // Pointer tap on the island root itself (collapsed keyboard-operable
+    // container) is preserved.
+    pointerDownOn(island)
+    focusInOn(island)
+    vi.runOnlyPendingTimers()
+    expect(document.activeElement).toBe(island)
+
+    // Pointer tap on an ordinary tool button inside the island releases.
     pointerDownOn(tool)
     focusInOn(tool)
     vi.runOnlyPendingTimers()
-    expect(document.activeElement).toBe(tool)
+    expect(document.activeElement).not.toBe(tool)
   })
+
+  it('Escape preserves pointer modality: an overlay closed by Escape still releases the trigger', async () => {
+    installNativeKeyboardDefaultPolicy()
+    document.body.innerHTML = '<button id="b">trigger</button><div class="ant-popover">menu</div>'
+    const btn = document.getElementById('b') as HTMLElement
+
+    pointerDownOn(btn)
+    focusInOn(btn)
+    // Overlay still open at settle: kept.
+    vi.advanceTimersByTime(0)
+    expect(document.activeElement).toBe(btn)
+    // Escape dismissal (the popover hook closes on this): pointer ownership
+    // is preserved, unlike ordinary keys.
+    document.body.dispatchEvent(keydown({ key: 'Escape' }))
+    // The overlay closes after Escape: the observer releases the trigger.
+    document.querySelector('.ant-popover')!.remove()
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(document.activeElement).not.toBe(btn)
+  })
+
+  it.each([['Tab'], ['a'], ['ArrowDown']])(
+    'ordinary key %s switches to keyboard modality and preserves focus',
+    (key) => {
+      installNativeKeyboardDefaultPolicy()
+      document.body.innerHTML = '<button id="b">trigger</button>'
+      const btn = document.getElementById('b') as HTMLElement
+
+      pointerDownOn(btn)
+      focusInOn(btn)
+      document.body.dispatchEvent(keydown({ key }))
+      vi.runOnlyPendingTimers()
+      expect(document.activeElement).toBe(btn)
+    }
+  )
 
   it('skips release while an overlay is open and while focus moved programmatically', () => {
     installNativeKeyboardDefaultPolicy()
@@ -317,14 +359,17 @@ describe('pointer-focus release', () => {
 })
 
 describe('release predicates', () => {
-  it('classifies editable, island, and ordinary targets', () => {
+  it('classifies editable, island-root, island tool, and ordinary targets', () => {
     document.body.innerHTML =
       '<input id="i" /><div id="e" contenteditable="true"></div><div id="inputbar"><button id="t">x</button></div><button id="b">y</button>'
     expect(isEditableTarget(document.getElementById('i'))).toBe(true)
     expect(isEditableTarget(document.getElementById('e'))).toBe(true)
     expect(isEditableTarget(document.getElementById('b'))).toBe(false)
     expect(shouldReleasePointerFocus(document.getElementById('i'))).toBe(false)
-    expect(shouldReleasePointerFocus(document.getElementById('t'))).toBe(false)
+    // The island root itself keeps focus; ordinary tool buttons inside the
+    // island release like any other pointer-landed button.
+    expect(shouldReleasePointerFocus(document.getElementById('inputbar'))).toBe(false)
+    expect(shouldReleasePointerFocus(document.getElementById('t'))).toBe(true)
     expect(shouldReleasePointerFocus(document.getElementById('b'))).toBe(true)
     expect(shouldReleasePointerFocus(null)).toBe(false)
   })

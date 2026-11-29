@@ -1,3 +1,5 @@
+import { useControlledTooltip } from '@renderer/hooks/useControlledTooltip'
+import { usePopoverEscape } from '@renderer/hooks/usePopoverEscape'
 import { Popover, Tooltip } from 'antd'
 import { t } from 'i18next'
 import { Settings2 } from 'lucide-react'
@@ -15,6 +17,14 @@ import MessageSettings from './MessageSettings'
 const SettingsButton: FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false)
 
+  // Fully-controlled hover tooltip: `open` stays boolean forever, so no
+  // stale hover survives the popover window to flash on close.
+  const { tooltipOpen, handleTooltipOpenChange, tooltipKey } = useControlledTooltip(settingsOpen)
+
+  // Shared single-Escape ownership with the Inputbar tool popovers: window
+  // capture, IME lets through, one Escape closes one popover.
+  usePopoverEscape(settingsOpen, setSettingsOpen)
+
   return (
     <Popover
       placement="bottom"
@@ -26,8 +36,13 @@ const SettingsButton: FC = () => {
       styles={{
         root: { width: 272 }
       }}>
-      <Tooltip title={t('chat.navigation.settings')} mouseEnterDelay={0.8}>
-        <NavbarIcon onClick={() => setSettingsOpen(true)}>
+      <Tooltip
+        key={tooltipKey}
+        title={t('chat.navigation.settings')}
+        mouseEnterDelay={0.8}
+        open={settingsOpen ? false : tooltipOpen}
+        onOpenChange={handleTooltipOpenChange}>
+        <NavbarIcon onClick={() => setSettingsOpen(true)} data-testid="navbar-settings-button">
           <Settings2 size={18} />
         </NavbarIcon>
       </Tooltip>

@@ -5,9 +5,17 @@
  *  - rows render in the specified order;
  *  - the paste-long-text threshold row appears only when paste-long-text is
  *    enabled (and is hidden otherwise);
- *  - toggles dispatch the corresponding actions.
+ *  - toggles dispatch the corresponding actions;
+ *  - the popover is controlled: click opens, Escape closes through the shared
+ *    hook with the consumed marker and no preventDefault, a second Escape is
+ *    a no-op, IME composition lets through;
+ *  - the hover tooltip is fully controlled (open stays boolean forever): a
+ *    queued hover is forced off on open, hover opens arriving while open are
+ *    ignored, Escape close never auto-shows it, and the next genuine hover
+ *    re-opens.
  */
-import { fireEvent, render, screen } from '@testing-library/react'
+import { TOOL_POPOVER_ESCAPE_CONSUMED } from '@renderer/utils/toolPopoverEscape'
+import { createEvent, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => {
@@ -50,22 +58,41 @@ vi.mock('@renderer/pages/settings', () => ({
 
 vi.mock('antd', async (importOriginal) => {
   const actual = await importOriginal<any>()
+  const React = await import('react')
+  // Mount generation: proves the Tooltip remounts (fresh rc instance) on
+  // every popover toggle instead of surviving with stale timers/state.
+  let mockTooltipMounts = 0
   return {
     ...actual,
-    Popover: ({ children, content }: any) => (
-      <div data-testid="popover-trigger">
-        <div data-testid="popover-content">{content}</div>
-        {children}
+    // Controlled stand-in: preserves the `open` prop for assertions and
+    // emulates antd trigger="click" toggling via onOpenChange. Content stays
+    // mounted (like the real portal) so content tests need no open step.
+    Popover: ({ children, content, open, onOpenChange }: any) => (
+      <div data-testid="mock-popover" data-open={String(open)} onClick={() => onOpenChange?.(!open)}>
+        <div data-testid="mock-popover-content-wrap">{content}</div>
+        <div data-testid="mock-popover-trigger">{children}</div>
       </div>
     ),
     Switch: ({ checked, onChange }: any) => (
       <button type="button" data-testid="switch" data-checked={String(checked)} onClick={() => onChange?.(!checked)} />
     ),
-    Tooltip: ({ children, title }: any) => (
-      <div data-testid="settings-tooltip" data-title={typeof title === 'string' ? title : ''}>
-        {children}
-      </div>
-    )
+    Tooltip: ({ children, title, open, onOpenChange }: any) => {
+      const [mountId] = React.useState(() => {
+        mockTooltipMounts += 1
+        return mockTooltipMounts
+      })
+      return (
+        <div
+          data-testid="settings-tooltip"
+          data-title={typeof title === 'string' ? title : ''}
+          data-open={open === undefined ? 'undefined' : String(open)}
+          data-mount={mountId}
+          onMouseEnter={() => onOpenChange?.(true)}
+          onMouseLeave={() => onOpenChange?.(false)}>
+          {children}
+        </div>
+      )
+    }
   }
 })
 
@@ -177,5 +204,114 @@ describe('InputbarSettings', () => {
     const tooltip = helpIcon.closest('[data-testid="settings-tooltip"]')
     expect(tooltip).not.toBeNull()
     expect(tooltip).toHaveAttribute('data-title', 'settings.messages.input.include_history_media_context_tooltip')
+  })
+})
+
+describe('InputbarSettings Escape dismissal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.useSettings.mockReturnValue({ ...mocks.defaultSettings })
+  })
+
+  function openPopover() {
+    render(<InputbarSettings />)
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('false')
+    fireEvent.click(screen.getByTestId('inputbar-settings-button'))
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('true')
+  }
+
+  function inputTooltip(): HTMLElement {
+    const tooltip = screen
+      .getAllByTestId('settings-tooltip')
+      .find((el) => el.getAttribute('data-title') === 'chat.input.input_settings')
+    expect(tooltip).toBeDefined()
+    return tooltip as HTMLElement
+  }
+
+  it('hover opens the tooltip with a boolean open prop, never undefined', () => {
+    render(<InputbarSettings />)
+    fireEvent.mouseEnter(inputTooltip())
+    const value = inputTooltip().getAttribute('data-open')
+    expect(value).toBe('true')
+    expect(value).not.toBe('undefined')
+    fireEvent.mouseLeave(inputTooltip())
+    expect(inputTooltip().getAttribute('data-open')).toBe('false')
+  })
+
+  it('Escape closes the open popover with the consumed marker and no preventDefault; tooltip stays boolean false', () => {
+    // Genuine hover first: tooltip open from a real hover.
+    render(<InputbarSettings />)
+    fireEvent.mouseEnter(inputTooltip())
+    expect(inputTooltip().getAttribute('data-open')).toBe('true')
+
+    fireEvent.click(screen.getByTestId('inputbar-settings-button'))
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('true')
+    // Queued hover forced off on open, still boolean.
+    expect(inputTooltip().getAttribute('data-open')).toBe('false')
+
+    // Hover opens arriving while the popover is open are ignored.
+    fireEvent.mouseEnter(inputTooltip())
+    expect(inputTooltip().getAttribute('data-open')).toBe('false')
+
+    const target = screen.getByTestId('inputbar-settings-button')
+    const event = createEvent.keyDown(target, { key: 'Escape' })
+    fireEvent(target, event)
+
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('false')
+    expect((event as unknown as Record<string, unknown>)[TOOL_POPOVER_ESCAPE_CONSUMED]).toBe(true)
+    expect(event.defaultPrevented).toBe(false)
+    // Close never auto-shows the tooltip: still boolean false, no stale hover.
+    expect(inputTooltip().getAttribute('data-open')).toBe('false')
+  })
+
+  it('the next genuine hover after Escape close re-opens the tooltip', () => {
+    openPopover()
+    const target = screen.getByTestId('inputbar-settings-button')
+    fireEvent(target, createEvent.keyDown(target, { key: 'Escape' }))
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('false')
+    expect(inputTooltip().getAttribute('data-open')).toBe('false')
+
+    fireEvent.mouseEnter(inputTooltip())
+    expect(inputTooltip().getAttribute('data-open')).toBe('true')
+  })
+
+  it('remounts the Tooltip on every popover toggle (fresh rc instance per window)', () => {
+    openPopover()
+    const openMount = inputTooltip().getAttribute('data-mount')
+    expect(openMount).not.toBeNull()
+
+    // Close toggle: flips back, so the close window gets a fresh instance
+    // with no stale timers or inner hover state.
+    const target = screen.getByTestId('inputbar-settings-button')
+    fireEvent(target, createEvent.keyDown(target, { key: 'Escape' }))
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('false')
+    expect(inputTooltip().getAttribute('data-mount')).not.toBe(openMount)
+  })
+  it('a second Escape after close is a no-op (listener removed)', () => {
+    openPopover()
+    const target = screen.getByTestId('inputbar-settings-button')
+    const first = createEvent.keyDown(target, { key: 'Escape' })
+    fireEvent(target, first)
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('false')
+
+    const second = createEvent.keyDown(target, { key: 'Escape' })
+    fireEvent(target, second)
+    expect((second as unknown as Record<string, unknown>)[TOOL_POPOVER_ESCAPE_CONSUMED]).toBe(undefined)
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('false')
+  })
+
+  it('IME composition Escape (isComposing and keyCode 229) leaves the popover open', () => {
+    openPopover()
+    const target = screen.getByTestId('inputbar-settings-button')
+
+    const composing = createEvent.keyDown(target, { key: 'Escape' })
+    Object.defineProperty(composing, 'isComposing', { value: true, configurable: true })
+    fireEvent(target, composing)
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('true')
+
+    const legacyIme = createEvent.keyDown(target, { key: 'Escape' })
+    Object.defineProperty(legacyIme, 'keyCode', { value: 229, configurable: true })
+    fireEvent(target, legacyIme)
+    expect(screen.getByTestId('mock-popover').getAttribute('data-open')).toBe('true')
   })
 })

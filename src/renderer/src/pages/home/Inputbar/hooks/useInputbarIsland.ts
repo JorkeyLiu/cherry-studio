@@ -144,6 +144,10 @@ export function useInputbarIsland({
         return
       }
       if (hasOpenOverlay()) return
+      // Focus released to nowhere (dismissal-driven trigger blur lands on
+      // body) is not an intent to leave the composer — only a real focus move
+      // to an outside element (e.g. Tab away) collapses.
+      if (!active || active === document.body) return
       collapse()
     })
   }, [collapse, islandRef])

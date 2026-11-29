@@ -208,6 +208,24 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     expect(focusSpy).toHaveBeenCalledTimes(1)
     expect((document.querySelector('#inputbar textarea') as HTMLTextAreaElement).value).toBe('keep my draft')
   })
+  it('does not collapse on dismissal-driven blur to nowhere, but still collapses on focus moving outside', () => {
+    render(<StatefulIslandHarness initialExpanded={true} />)
+    const island = document.getElementById('inputbar')!
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    // Dismissal-driven trigger blur lands on body (focus released to
+    // nowhere): not an intent to leave the composer, island stays expanded.
+    const internal = screen.getByTestId('internal-tool-btn')
+    internal.focus()
+    internal.blur()
+    expect(document.activeElement === document.body).toBe(true)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    // A real focus move to an outside element (e.g. Tab away) still collapses.
+    internal.focus()
+    const external = screen.getByTestId('external-button')
+    external.focus()
+    fireEvent.blur(internal)
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+  })
 
   it('collapses on Escape when clear, but respects IME composition and open overlays', () => {
     render(<StatefulIslandHarness initialExpanded={true} />)
