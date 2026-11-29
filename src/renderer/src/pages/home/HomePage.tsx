@@ -22,7 +22,6 @@ import {
 import NavigationService from '@renderer/services/NavigationService'
 import { useAppSelector } from '@renderer/store'
 import { newMessagesActions } from '@renderer/store/newMessage'
-import { setActiveTopic as setRuntimeActiveTopic } from '@renderer/store/runtime'
 import { setWorkspaceSidebarWidth, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from '@renderer/store/settings'
 import { selectActiveBranchId } from '@renderer/store/topicBranch'
 import type { Assistant, Topic } from '@renderer/types'
@@ -113,14 +112,6 @@ const HomeViewportScope: FC<HomeViewportScopeProps> = ({
   const { t } = useTranslation()
   const { visible, width, toggleVisible } = useWorkspaceSidebar()
   const dispatch = useDispatch()
-
-  // Single-owner runtime mirror: the selected topic is owned here
-  // (useActiveTopic + the local setActiveTopic above). Message consumers only
-  // read multi-select state and never publish selection, so this is the only
-  // writer of the runtime copy the navbar id gate reads.
-  useEffect(() => {
-    dispatch(setRuntimeActiveTopic(activeTopic))
-  }, [dispatch, activeTopic])
   const { pairedMinPair, windowWidth } = usePairedReadingMin()
   const lastTopicByAssistantRef = useRef<Record<string, string>>({})
   // Departure-freeze command: synchronously snapshots the DISPLAYED (old)

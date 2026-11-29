@@ -2,10 +2,11 @@
  * useChatContext never publishes selection to the runtime store.
  *
  * Message consumers (Messages container / MessageGroup / Message / MessageHeader)
- * only read multi-select state. The runtime `activeTopic` copy has a single owner
- * (HomePage), so mounting or rerendering any number of useChatContext instances —
- * even with fresh topic object references — must not dispatch `setActiveTopic`,
- * while the multi-select contract stays intact.
+ * only read multi-select state. There is no runtime `activeTopic` mirror at
+ * all (HomePage owns selection via `useActiveTopic`), so mounting or
+ * rerendering any number of useChatContext instances — even with fresh topic
+ * object references — must not dispatch any selection sync action, while the
+ * multi-select contract stays intact.
  */
 import { configureStore } from '@reduxjs/toolkit'
 import runtimeReducer from '@renderer/store/runtime'
@@ -68,7 +69,7 @@ describe('useChatContext runtime isolation', () => {
     )
 
     expect(runtimeSyncCalls(dispatchSpy)).toEqual([])
-    expect(store.getState().runtime.chat.activeTopic).toBeNull()
+    expect('activeTopic' in store.getState().runtime.chat).toBe(false)
   })
 
   it('keeps the multi-select contract and activeTopic passthrough without syncing', () => {
@@ -101,8 +102,9 @@ describe('useChatContext runtime isolation', () => {
     })
     expect(store.getState().runtime.chat.selectedMessageIds).toEqual([])
 
-    // Multi-select actions flow; selection sync never does.
+    // Multi-select actions flow; selection sync never does, and there is no
+    // runtime selection mirror at all.
     expect(runtimeSyncCalls(dispatchSpy)).toEqual([])
-    expect(store.getState().runtime.chat.activeTopic).toBeNull()
+    expect('activeTopic' in store.getState().runtime.chat).toBe(false)
   })
 })

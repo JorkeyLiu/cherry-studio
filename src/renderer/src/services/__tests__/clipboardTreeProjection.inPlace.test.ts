@@ -17,7 +17,6 @@
 import { configureStore } from '@reduxjs/toolkit'
 import { rootReducer } from '@renderer/store'
 import { newMessagesActions } from '@renderer/store/newMessage'
-import { setActiveTopic } from '@renderer/store/runtime'
 import { activeBranchSet, branchesReceived } from '@renderer/store/topicBranch'
 import type { Message } from '@renderer/types/newMessage'
 import type { ClipboardTreeRouteProjection } from '@shared/chatDb'
@@ -56,26 +55,14 @@ interface StoreOptions {
   residentMutable?: string[]
   branches?: Array<{ id: string; parentBranchId: string | null; anchorMessageId: string }>
   activeRoute?: string | null
-  displayed?: boolean
 }
 
 function msg(id: string): Message {
   return { id, role: 'user', topicId: TOPIC } as unknown as Message
 }
-
 function makeStore(options: StoreOptions = {}) {
-  const {
-    residentIds = [],
-    residentRoute = null,
-    residentMutable = [],
-    branches = [],
-    activeRoute = null,
-    displayed = true
-  } = options
+  const { residentIds = [], residentRoute = null, residentMutable = [], branches = [], activeRoute = null } = options
   const store = configureStore({ reducer: rootReducer })
-  if (displayed) {
-    store.dispatch(setActiveTopic({ id: TOPIC, name: 'T' } as never))
-  }
   if (branches.length > 0) {
     store.dispatch(
       branchesReceived({
@@ -108,8 +95,20 @@ function mutableIds(store: Store): string[] {
   return [...(store.getState().messages.mutableMessageIdsByTopic[TOPIC] ?? [])].sort()
 }
 
-function runConverge(store: Store, projections: ClipboardTreeRouteProjection[], topics: string[] = [TOPIC]) {
-  return convergeAfterClipboardTreeWrite(store.dispatch as never, () => store.getState(), topics, 'test', projections)
+function runConverge(
+  store: Store,
+  projections: ClipboardTreeRouteProjection[],
+  topics: string[] = [TOPIC],
+  displayedTopicId: string | null | undefined = TOPIC
+) {
+  return convergeAfterClipboardTreeWrite(
+    store.dispatch as never,
+    () => store.getState(),
+    topics,
+    'test',
+    projections,
+    displayedTopicId
+  )
 }
 
 function delta(overrides: Partial<ClipboardTreeRouteProjection> = {}): ClipboardTreeRouteProjection {
@@ -311,5 +310,35 @@ describe('convergeAfterClipboardTreeWrite (in-place route delta)', () => {
     // are in place, so that re-read never sees a group whose members the window
     // and Main disagree about.
     expect(orderAtConvergence).toEqual(['o1', 'o2', 'n1'])
+  })
+
+  it('converges with no runtime activeTopic mirror: explicit id publishes in place, unknown id evicts', async () => {
+    // The runtime chat slice carries no selection mirror at all.
+    const store = makeStore({ residentIds: ['o1', 'o2'] })
+    expect('activeTopic' in store.getState().runtime.chat).toBe(false)
+
+    await runConverge(
+      store,
+      [
+        delta({
+          insertedRuns: [{ messageIds: ['n1'], beforeMessageId: 'o2', nextMessageId: null }],
+          mutableMessageIds: ['n1'],
+          messages: [{ id: 'n1' }]
+        })
+      ],
+      [TOPIC],
+      TOPIC
+    )
+
+    // Explicit displayed id: in-place publish, no whole-route reload.
+    expect(mocks.loadRouteMessagesThunk).not.toHaveBeenCalled()
+    expect(order(store)).toEqual(['o1', 'o2', 'n1'])
+    expect('activeTopic' in store.getState().runtime.chat).toBe(false)
+
+    // No displayed id (null): fail-safe eviction instead of a stale in-place
+    // publish — the next activation takes a real authority read. (null, not
+    // undefined: the helper defaults an omitted id to TOPIC.)
+    await runConverge(store, [delta({ removedMessageIds: ['o1'] })], [TOPIC], null)
+    expect(store.getState().messages.messageIdsByTopic[TOPIC]).toBeUndefined()
   })
 })

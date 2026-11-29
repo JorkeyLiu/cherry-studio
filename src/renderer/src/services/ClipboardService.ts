@@ -662,13 +662,15 @@ async function pasteTreeClipboard(
   // segment catalog are re-read from Main; the message windows are committed
   // in place from the command's own transaction-scoped route deltas, so the
   // displayed route keeps every older page it already loaded instead of being
-  // re-imaged by a whole-route reload.
+  // re-imaged by a whole-route reload. The paste target is the displayed
+  // topic (the source converges as evicted when it differs).
   await convergeAfterClipboardTreeWrite(
     dispatch,
     getState,
     [result.targetTopicId, result.sourceTopicId],
     `pasteTreeClipboard:${mode}`,
-    result.projections
+    result.projections,
+    targetTopicId
   )
 
   logger.info(
@@ -1230,7 +1232,8 @@ export async function deleteTreeSelectedMessages(
     getState,
     [result.topicId],
     'deleteTreeClipboard:delete',
-    result.projections
+    result.projections,
+    topicId
   )
 
   logger.info(

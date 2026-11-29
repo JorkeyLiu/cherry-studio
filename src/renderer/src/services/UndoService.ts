@@ -312,7 +312,8 @@ async function replayClipboardTreeAction(
   dispatch: AppDispatch,
   getState: () => RootState,
   action: ClipboardTreeUndoAction,
-  direction: 'undo' | 'redo'
+  direction: 'undo' | 'redo',
+  displayedTopicId?: string | null
 ): Promise<void> {
   let response: Awaited<ReturnType<typeof dbService.replayClipboardTree>>
   try {
@@ -337,7 +338,8 @@ async function replayClipboardTreeAction(
     getState,
     [response.targetTopicId, response.sourceTopicId],
     `${direction}:clipboard_tree`,
-    response.projections
+    response.projections,
+    displayedTopicId
   )
 
   logger.info(
@@ -345,7 +347,12 @@ async function replayClipboardTreeAction(
   )
 }
 
-async function applyUndoAction(dispatch: AppDispatch, getState: () => RootState, action: UndoAction): Promise<void> {
+async function applyUndoAction(
+  dispatch: AppDispatch,
+  getState: () => RootState,
+  action: UndoAction,
+  displayedTopicId?: string | null
+): Promise<void> {
   switch (action.type) {
     case 'delete':
       await undoDelete(dispatch, getState, action)
@@ -357,7 +364,7 @@ async function applyUndoAction(dispatch: AppDispatch, getState: () => RootState,
       await undoCutPaste(dispatch, getState, action)
       return
     case 'clipboard_tree':
-      await replayClipboardTreeAction(dispatch, getState, action, 'undo')
+      await replayClipboardTreeAction(dispatch, getState, action, 'undo', displayedTopicId)
       return
     case 'branch_create':
     case 'branch_rename':
@@ -379,7 +386,12 @@ async function applyUndoAction(dispatch: AppDispatch, getState: () => RootState,
   }
 }
 
-async function applyRedoAction(dispatch: AppDispatch, getState: () => RootState, action: UndoAction): Promise<void> {
+async function applyRedoAction(
+  dispatch: AppDispatch,
+  getState: () => RootState,
+  action: UndoAction,
+  displayedTopicId?: string | null
+): Promise<void> {
   switch (action.type) {
     case 'delete':
       await redoDelete(dispatch, getState, action)
@@ -391,7 +403,7 @@ async function applyRedoAction(dispatch: AppDispatch, getState: () => RootState,
       await redoCutPaste(dispatch, getState, action)
       return
     case 'clipboard_tree':
-      await replayClipboardTreeAction(dispatch, getState, action, 'redo')
+      await replayClipboardTreeAction(dispatch, getState, action, 'redo', displayedTopicId)
       return
     case 'branch_create':
     case 'branch_rename':
@@ -421,7 +433,11 @@ async function applyRedoAction(dispatch: AppDispatch, getState: () => RootState,
  * its action on the stack so the user can retry, and reports `failed` instead of
  * silently doing nothing.
  */
-async function runUndo(dispatch: AppDispatch, getState: () => RootState): Promise<UndoOutcome> {
+async function runUndo(
+  dispatch: AppDispatch,
+  getState: () => RootState,
+  displayedTopicId?: string | null
+): Promise<UndoOutcome> {
   // Holding the history gate for the whole round-trip keeps a concurrent
   // operation's push from interleaving with this replay's cursor commit.
   beginHistoryReplay()
@@ -432,7 +448,7 @@ async function runUndo(dispatch: AppDispatch, getState: () => RootState): Promis
       return { status: 'empty' }
     }
     try {
-      await applyUndoAction(dispatch, getState, action)
+      await applyUndoAction(dispatch, getState, action, displayedTopicId)
     } catch (error) {
       if (isCommittedConvergenceError(error)) {
         // Main authority stands; history must advance so the already-committed
@@ -455,7 +471,11 @@ async function runUndo(dispatch: AppDispatch, getState: () => RootState): Promis
 }
 
 /** Execute the newest redo action (same contract as `runUndo`). */
-async function runRedo(dispatch: AppDispatch, getState: () => RootState): Promise<UndoOutcome> {
+async function runRedo(
+  dispatch: AppDispatch,
+  getState: () => RootState,
+  displayedTopicId?: string | null
+): Promise<UndoOutcome> {
   beginHistoryReplay()
   try {
     const action = getState().undoStack.redoStack.at(-1)
@@ -464,7 +484,7 @@ async function runRedo(dispatch: AppDispatch, getState: () => RootState): Promis
       return { status: 'empty' }
     }
     try {
-      await applyRedoAction(dispatch, getState, action)
+      await applyRedoAction(dispatch, getState, action, displayedTopicId)
     } catch (error) {
       if (isCommittedConvergenceError(error)) {
         logger.error(
@@ -485,13 +505,21 @@ async function runRedo(dispatch: AppDispatch, getState: () => RootState): Promis
 }
 
 /** Undo the newest history action (serialized across all callers). */
-export function executeUndo(dispatch: AppDispatch, getState: () => RootState): Promise<UndoOutcome> {
-  return enqueueHistoryReplay(() => runUndo(dispatch, getState))
+export function executeUndo(
+  dispatch: AppDispatch,
+  getState: () => RootState,
+  displayedTopicId?: string | null
+): Promise<UndoOutcome> {
+  return enqueueHistoryReplay(() => runUndo(dispatch, getState, displayedTopicId))
 }
 
 /** Redo the newest undone action (serialized across all callers). */
-export function executeRedo(dispatch: AppDispatch, getState: () => RootState): Promise<UndoOutcome> {
-  return enqueueHistoryReplay(() => runRedo(dispatch, getState))
+export function executeRedo(
+  dispatch: AppDispatch,
+  getState: () => RootState,
+  displayedTopicId?: string | null
+): Promise<UndoOutcome> {
+  return enqueueHistoryReplay(() => runRedo(dispatch, getState, displayedTopicId))
 }
 
 // ==================== Undo Implementations ====================

@@ -633,12 +633,13 @@ export function useCreateEditMode(
     })()
   }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds, activeBranchId])
 
-  // 撤销
+  // 撤销 — the hook's own topic is the displayed one: its route converges in
+  // place while any other affected topic is evicted, never reloaded.
   const handleUndo = useCallback(async () => {
     if (isProcessing) return
     dispatch(startProcessing())
     try {
-      const outcome = await executeUndo(dispatch, store.getState)
+      const outcome = await executeUndo(dispatch, store.getState, topicId)
       if (outcome.status === 'success') {
         window.toast.success(i18n.t('chat.edit.undone'))
       } else if (outcome.status === 'failed') {
@@ -649,14 +650,14 @@ export function useCreateEditMode(
     } finally {
       dispatch(finishProcessing())
     }
-  }, [dispatch, isProcessing])
+  }, [dispatch, isProcessing, topicId])
 
   // 重做
   const handleRedo = useCallback(async () => {
     if (isProcessing) return
     dispatch(startProcessing())
     try {
-      const outcome = await executeRedo(dispatch, store.getState)
+      const outcome = await executeRedo(dispatch, store.getState, topicId)
       if (outcome.status === 'success') {
         window.toast.success(i18n.t('chat.edit.redone'))
       } else if (outcome.status === 'failed') {
@@ -665,7 +666,7 @@ export function useCreateEditMode(
     } finally {
       dispatch(finishProcessing())
     }
-  }, [dispatch, isProcessing])
+  }, [dispatch, isProcessing, topicId])
 
   // 移动焦点（单选光标）
   const handleMoveFocus = useCallback(

@@ -32,7 +32,7 @@ const HeaderNavbar: FC<Props> = ({ activeAssistant, activeTopic, setActiveTopic 
     <TitlebarRoot data-testid="chat-titlebar">
       <Fade aria-hidden="true" />
       <ChatBranchFloat assistant={activeAssistant} activeTopic={activeTopic} setActiveTopic={setActiveTopic} />
-      <ChatFloatingTools />
+      <ChatFloatingTools activeTopicId={activeTopic.id} />
       <WindowControls />
     </TitlebarRoot>
   )
