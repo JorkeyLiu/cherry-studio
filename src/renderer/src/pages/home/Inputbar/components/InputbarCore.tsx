@@ -187,11 +187,11 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   // clientWidth before the first local width pass; collapsed width is the
   // capsule width (the hover widening is purely visual and never enters
   // layout). Never reads textarea value or user content — only box geometry.
-  // The chat canvas consumes the visual channel through
-  // `useLayoutEpisodeFrame`: every frame updates the canvas CSS vars
-  // imperatively and settles under the SAME layout operation the semantic
-  // revision opened — through CSS vars plus one keeper settle, never through
-  // React re-render. The width ResizeObserver above stays local visual width
+  // The generic visual channel stays available through
+  // `useLayoutEpisodeFrame`, but the chat canvas no longer consumes expanded
+  // heights: its tail reservation is the fixed collapsed-capsule projection
+  // (30 + 32 = 62px), so expanded animation settles nothing and drives no
+  // keeper input. The width ResizeObserver above stays local visual width
   // and never reaches Chat. The Motion size shell (islandRef) is deliberately
   // never observed: it animates every frame during transitions.
   const expandedContentRef = useRef<HTMLDivElement>(null)

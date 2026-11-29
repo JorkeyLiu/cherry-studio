@@ -32,23 +32,16 @@ import { ChatBranchCatalogProvider } from './ChatBranchCatalog'
 import { ChatRouteStructureProvider, useChatRouteStructure } from './ChatRouteStructure'
 import ChatNavbar from './components/ChatNavBar'
 import Inputbar from './Inputbar/Inputbar'
-import {
-  LayoutCoordinatorProvider,
-  type LayoutEpisodeFrame,
-  useLayoutEpisodeFrame,
-  useLayoutSlot
-} from './layout/LayoutCoordinator'
+import { LayoutCoordinatorProvider } from './layout/LayoutCoordinator'
 import {
   COMPOSER_OVERLAY_HEIGHT_VAR,
-  COMPOSER_TAIL_INSET_VAR,
-  createComposerOverlayBinding,
-  resolveComposerTailInset
+  COMPOSER_RESERVATION_HEIGHT_PX,
+  COMPOSER_RESERVATION_TAIL_INSET_PX,
+  COMPOSER_TAIL_INSET_VAR
 } from './Messages/composerOverlayGeometry'
 import ConversationNavigation from './Messages/ConversationNavigation'
 import { NAV_GUTTER_WIDTH_PX } from './Messages/MessageOutline'
 import Messages, { type MessagesHandle, type ReadingAnchorReport } from './Messages/Messages'
-import { useOptionalRouteViewportCommands } from './Messages/routeViewportContext'
-import { routeViewportKey } from './Messages/routeViewportController'
 import TopicSegmentDrawer from './Messages/TopicSegmentDrawer'
 
 const logger = loggerService.withContext('Chat')
@@ -71,44 +64,20 @@ const ChatInner: FC<Props> = (props) => {
   const mainRef = React.useRef<HTMLDivElement>(null)
   const contentSearchRef = React.useRef<ContentSearchRef>(null)
   const messagesRef = React.useRef<MessagesHandle>(null)
-  // Floating composer overlay: semantic target height from the generic layout
-  // coordinator (the composer island publishes it; per-frame Motion values
-  // never reach React). This component depends only on the composer slot's
-  // own meta (useLayoutSlot): another slot's animation never re-renders Chat
-  // and never steps the composer settle. While the episode runs
-  // (`transitioning`), the tail inset tracks the live visual footprint
-  // instead of the semantic target — the message area holds its
-  // pre-animation reservation at the start (no jump to target) and hands off
-  // seamlessly to the semantic final at the close. Every changed footprint
-  // settles under the SAME operation the semantic revision opened (one
-  // logical layout operation per episode), through the route viewport keeper
-  // — the explicit settle stays the only causal entry for composer-padding
-  // changes, and the keeper alone owns scroll compensation. The terminal
-  // semantic snapshot is kept separately, so the close never settles twice.
-  const composerSlot = useLayoutSlot('composer')
-  const composerOverlay = React.useMemo(
-    () => ({
-      height: composerSlot.height,
-      revision: composerSlot.revision,
-      transitioning: composerSlot.transitioning,
-      transitionId: composerSlot.operationId
-    }),
-    [composerSlot]
-  )
-  const composerOverlayHeight = composerOverlay.height
-  // Live visual footprint of the running episode (imperative only, never a
-  // render input): while `transitioning`, the canvas vars below follow this
-  // instead of the semantic target. The previous episode's settled final is
-  // exactly the new animation's start box, so a fresh episode never jumps;
-  // before any visual frame was ever published it falls back to the semantic
-  // target.
+  // Floating composer overlay: always floating, never in-flow — even at the
+  // bottom. The tail reservation is the fixed collapsed-capsule projection
+  // (capsule 30 + floating-control band 32 = 62px) in every state: initial
+  // expanded, animating, settled, at the bottom or away. Collapsed keeps its
+  // original 30 + 32. The generic LayoutCoordinator visual channel stays
+  // available, but Chat no longer consumes expanded heights for CSS or keeper
+  // input, and the 118-vs-30 semantic close never opens an extra settle: the
+  // reservation geometry is constant revision-0, so `stepLayoutOperation`
+  // treats it as a mount-time no-op and no composer layout operation ever
+  // begins, settles, or ends. The canvas vars below are the single
+  // reservation fact.
   const canvasRef = React.useRef<HTMLDivElement | null>(null)
-  const composerVisualLatestRef = React.useRef<number | null>(null)
-  const displayedComposerHeight = composerSlot.transitioning
-    ? (composerVisualLatestRef.current ?? composerOverlayHeight)
-    : composerOverlayHeight
-  const displayedComposerTailInset = resolveComposerTailInset(displayedComposerHeight)
-  const viewportCommands = useOptionalRouteViewportCommands()
+  const displayedComposerHeight = COMPOSER_RESERVATION_HEIGHT_PX
+  const displayedComposerTailInset = COMPOSER_RESERVATION_TAIL_INSET_PX
   // Gutter-strip wheel: the nav gutter below is this row's own padding (only
   // while the navigator is mounted), so a wheel parked over the strip
   // (outside the rail's halo) lands on this host instead of the chat
@@ -195,66 +164,12 @@ const ChatInner: FC<Props> = (props) => {
   // (anchorKeyForRoute returns the plain topicId for the main route).
   const activeBranchId = useAppSelector((state) => selectActiveBranchId(state, props.activeTopic.id))
   const anchorRouteKey = anchorKeyForRoute(props.activeTopic.id, activeBranchId)
-  const composerBindingRef = React.useRef(createComposerOverlayBinding())
-  React.useLayoutEffect(() => {
-    const commands = viewportCommands
-    if (!commands) return
-    const { controller, settleLayout } = commands
-    if (!controller || typeof settleLayout !== 'function') return
-    try {
-      composerBindingRef.current.stepSemantic(
-        {
-          isCurrent: (op) => controller.isCurrentLayoutOperation(op),
-          begin: (source, routeKey) => controller.beginLayoutOperation(source, routeKey),
-          advance: (op, revision) => controller.advanceLayoutOperation(op, revision),
-          end: (op) => controller.endLayoutOperation(op),
-          settle: (reason, op) => settleLayout(reason, op)
-        },
-        routeViewportKey(props.activeTopic.id, activeBranchId),
-        composerOverlay
-      )
-    } catch {}
-  }, [viewportCommands, composerOverlay, props.activeTopic.id, activeBranchId])
-  // Episode-frame visual path: every per-frame footprint of the running
-  // composer animation updates the canvas vars imperatively (no React render)
-  // and settles under the SAME operation the semantic revision opened. With
-  // no live/current viewport session — or on a route mismatch — only the
-  // visual CSS geometry updates; no scroll action is ever taken here (the
-  // keeper owns all compensation, and `stepLayoutVisualFrame` fail-closes).
-  // The live footprint stays fractional end to end (the coordinator's visual
-  // channel is continuous px; CSS accepts fractional insets): rounding it
-  // would manufacture a 1px staircase against the keeper's <=1px bottom
-  // tolerance. Repeats dedupe downstream in `stepLayoutVisualFrame`, and the
-  // close settle absorbs the exact terminal residual under the same operation.
-  const handleComposerVisualFrame = React.useCallback(
-    (frame: LayoutEpisodeFrame) => {
-      const height = frame.size.height
-      if (typeof height !== 'number' || !Number.isFinite(height) || height < 0) return
-      composerVisualLatestRef.current = height
-      const canvas = canvasRef.current
-      if (!canvas) return
-      try {
-        canvas.style.setProperty(COMPOSER_OVERLAY_HEIGHT_VAR, `${height}px`)
-        canvas.style.setProperty(COMPOSER_TAIL_INSET_VAR, `${resolveComposerTailInset(height)}px`)
-      } catch {}
-      const commands = viewportCommands
-      if (!commands) return
-      const { controller, settleLayout } = commands
-      if (!controller || typeof settleLayout !== 'function') return
-      try {
-        composerBindingRef.current.stepVisual(
-          {
-            isCurrent: (op) => controller.isCurrentLayoutOperation(op),
-            settle: (reason, op) => settleLayout(reason, op)
-          },
-          routeViewportKey(props.activeTopic.id, activeBranchId),
-          { height, transitioning: frame.transitioning, transitionId: frame.operationId }
-        )
-      } catch {}
-    },
-    [viewportCommands, props.activeTopic.id, activeBranchId]
-  )
-  useLayoutEpisodeFrame('composer', handleComposerVisualFrame)
+  // No composer settle subscriptions: the fixed 62px reservation never opens
+  // a layout operation and no visual frame drives CSS or the keeper. The
+  // generic LayoutCoordinator visual channel stays intact for other slots;
+  // Chat simply stops consuming the composer episode (no `useLayoutSlot`,
+  // no `useLayoutEpisodeFrame`, no semantic/visual steps), so expanded
+  // animation and its 118-vs-30 close settle nothing.
   const anchorGroupKey = getAssistantSettings(assistant).contextWindowAnchor?.[anchorRouteKey]?.groupKey ?? null
   const topicMessages = usePresentationTopicMessages(props.activeTopic.id)
   // Only the shared context derivation crosses this boundary; its explicit
@@ -489,11 +404,10 @@ const ChatInner: FC<Props> = (props) => {
                     [COMPOSER_TAIL_INSET_VAR]: `${displayedComposerTailInset}px`
                   } as React.CSSProperties
                 }>
-                {/* Visual-footprint policy: while the composer episode runs, the
-                canvas vars above render the latest visual footprint seen at
-                render time, and the episode-frame callback keeps the same vars
-                current imperatively every frame (no re-render); at the close
-                both converge on the semantic final. */}
+                {/* Fixed-reservation policy: the canvas vars above are the
+                constant collapsed-capsule projection (30 + 32 = 62px), never
+                the live expanded footprint. No per-frame update, no keeper
+                settle: the expanded island floats above the tail. */}
                 <MessagePlane>
                   {/*
                       Message/composer plane boundary (single contract, no per-component

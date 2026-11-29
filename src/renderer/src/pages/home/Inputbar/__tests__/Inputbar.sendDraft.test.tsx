@@ -511,3 +511,124 @@ describe('Inputbar send-draft lifecycle', () => {
     })
   })
 })
+
+describe('Inputbar send collapse (accepted handover only)', () => {
+  const islandCollapsed = (container: HTMLElement): boolean =>
+    container.querySelector('#inputbar')?.classList.contains('is-collapsed') ?? false
+
+  it('collapses on accepted handover, clears the draft, and never refocuses the hidden textarea', async () => {
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'collapse me' } })
+    textarea.focus()
+    expect(document.activeElement).toBe(textarea)
+    expect(islandCollapsed(container)).toBe(false)
+
+    mocks.dispatch.mockClear()
+    mocks.dispatch.mockResolvedValueOnce({ accepted: true } as any)
+    await clickSend()
+    await act(async () => {})
+
+    expect(textarea).toHaveValue('')
+    expect(islandCollapsed(container)).toBe(true)
+    // No refocus: a focused send leaves no focus inside the hidden island.
+    expect(document.activeElement).not.toBe(textarea)
+    expect(container.querySelector('#inputbar')?.contains(document.activeElement)).toBe(false)
+  })
+
+  it('keeps the island expanded on an unaccepted handover and retains the draft', async () => {
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'kept draft' } })
+    textarea.focus()
+    expect(islandCollapsed(container)).toBe(false)
+
+    mocks.dispatch.mockClear()
+    mocks.dispatch.mockResolvedValueOnce({ accepted: false } as any)
+    await clickSend()
+    await act(async () => {})
+
+    expect(textarea).toHaveValue('kept draft')
+    expect(islandCollapsed(container)).toBe(false)
+  })
+  it('does not collapse or blur the new topic when an in-flight send accepts after a topic switch', async () => {
+    let resolveDispatch: ((result: unknown) => void) | undefined
+    const { container, rerender } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'topic-1 message' } })
+    textarea.focus()
+    expect(islandCollapsed(container)).toBe(false)
+    // Same focus-dispatch ordering as the handover tests: queue the pending
+    // handover only after that focus dispatch has already run.
+    mocks.dispatch.mockClear()
+    mocks.dispatch.mockImplementationOnce(
+      () =>
+        new Promise<any>((resolve) => {
+          resolveDispatch = resolve
+        })
+    )
+    fireEvent.click(screen.getByTestId('send-message-button'))
+    await act(async () => {})
+    // Same instance, new route (Chat renders Inputbar without a topic key)
+    // while admission is still pending.
+    rerender(
+      <Inputbar
+        assistant={assistantFixture}
+        setActiveTopic={vi.fn()}
+        topic={topicFixture('topic-2')}
+        sharedContextInfo={sharedContextInfoFixture}
+      />
+    )
+    // New composition on the new topic: revision-guarded, so the stale
+    // accepted handover must retain it.
+    fireEvent.change(getTextarea(container), { target: { value: 'topic-2 draft' } })
+    const newTextarea = getTextarea(container)
+    newTextarea.focus()
+    expect(document.activeElement).toBe(newTextarea)
+    resolveDispatch!({ accepted: true })
+    await act(async () => {})
+    await act(async () => {})
+    // Stale accepted handover collapses nothing: the new topic stays
+    // expanded, focus is untouched, and the new draft is retained.
+    expect(islandCollapsed(container)).toBe(false)
+    expect(document.activeElement).toBe(newTextarea)
+    expect(newTextarea).toHaveValue('topic-2 draft')
+  })
+
+  it('keeps the island expanded when the send fails', async () => {
+    mocks.uploadFiles.mockRejectedValueOnce(new Error('upload boom'))
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'unsent draft' } })
+    expect(islandCollapsed(container)).toBe(false)
+
+    await clickSend()
+
+    expect(mocks.getUserMessage).not.toHaveBeenCalled()
+    expect(textarea).toHaveValue('unsent draft')
+    expect(islandCollapsed(container)).toBe(false)
+  })
+
+  it('still collapses when post-accept draft work throws', async () => {
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'accept then boom' } })
+    textarea.focus()
+    expect(islandCollapsed(container)).toBe(false)
+
+    mocks.dispatch.mockClear()
+    mocks.dispatch.mockResolvedValueOnce({ accepted: true } as any)
+    const setSpy = vi.spyOn(CacheService, 'set').mockImplementationOnce(() => {
+      throw new Error('post-accept boom')
+    })
+    try {
+      await clickSend()
+      await act(async () => {})
+    } finally {
+      setSpy.mockRestore()
+    }
+
+    expect(islandCollapsed(container)).toBe(true)
+    expect(container.querySelector('#inputbar')?.contains(document.activeElement)).toBe(false)
+  })
+})

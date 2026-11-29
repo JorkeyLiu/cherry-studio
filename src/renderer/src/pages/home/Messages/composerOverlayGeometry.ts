@@ -25,7 +25,37 @@ import {
  * snapshots — padding changes flow through the existing shared keeper/follow
  * paths. Local state only, no Redux, no persistence.
  */
+/**
+ * Fixed composer reservation (single product fact): the expanded composer
+ * always floats, so the bottom reserves nothing extra. The tail reservation
+ * is the collapsed-capsule projection in every state — capsule 30px plus
+ * the existing floating-control band (32px) = 62px — whether initial
+ * expanded, animating, settled, at the bottom or away. Collapsed keeps its
+ * original 30 + 32. The generic LayoutCoordinator visual channel stays
+ * available, but Chat no longer consumes expanded heights for CSS/keeper
+ * input, and the 118-vs-30 semantic close never opens an extra settle.
+ * Literal (not imported) to avoid a Messages<->Inputbar module cycle:
+ * `composerIslandGeometry` owns the capsule fact and the reservation test
+ * pins equality with `COMPOSER_CAPSULE_HEIGHT_PX`.
+ */
+export const COMPOSER_RESERVATION_HEIGHT_PX = 30
+export const COMPOSER_RESERVATION_TAIL_INSET_PX = COMPOSER_RESERVATION_HEIGHT_PX + COMPOSER_FLOATING_CONTROL_BAND_PX
 
+/** Fixed tail inset for the reservation above (ignores any live height). */
+export const resolveComposerReservationTailInset = (): number => COMPOSER_RESERVATION_TAIL_INSET_PX
+
+/**
+ * Project any composer semantic geometry onto the fixed reservation:
+ * constant height, no revision, never transitioning. A constant revision-0
+ * geometry never opens a layout operation (`stepLayoutOperation` treats it
+ * as a mount-time no-op), so expanded<->collapsed flips settle nothing.
+ */
+export const toComposerReservationGeometry = (_semantic?: ComposerOverlayGeometry): ComposerOverlayGeometry => ({
+  height: COMPOSER_RESERVATION_HEIGHT_PX,
+  revision: 0,
+  transitioning: false,
+  transitionId: 0
+})
 /** CSS var on the chat canvas: the composer border-box height. */
 export const COMPOSER_OVERLAY_HEIGHT_VAR = '--composer-overlay-height'
 

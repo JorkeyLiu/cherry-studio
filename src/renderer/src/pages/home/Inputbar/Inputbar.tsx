@@ -151,6 +151,11 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   const loadedTopicMessages = useLoadedTopicMessages(topic.id)
   const [isExpanded, setIsExpanded] = useState(false)
   const settledTopicIdRef = useRef<string | null>(null)
+  // Latest topic id for the stale-send collapse guard: render-time sync
+  // (same pattern as useInputbarIsland isExpandedRef), so the accepted
+  // branch below reads the topic current at settle time, not send time.
+  const latestTopicIdRef = useRef(topic.id)
+  latestTopicIdRef.current = topic.id
 
   // --- Token estimation (Inputbar-owned) ---
 
@@ -283,21 +288,42 @@ const InputbarInner: FC<InputbarInnerProps> = ({
         // the next composition and is retained.
         const handover = await dispatch(_sendMessage(message, blocks, sendAssistant, sendTopicId, sendRoutePin))
         if (handover?.accepted) {
-          let clearedAny = false
-          if (getTextRevision() === expectedTextRevision) {
-            setText('')
-            clearedAny = true
+          try {
+            let clearedAny = false
+            if (getTextRevision() === expectedTextRevision) {
+              setText('')
+              clearedAny = true
+            }
+            if (getFilesRevision() === expectedFilesRevision) {
+              setFiles([])
+              clearedAny = true
+            }
+            // Layout-only resize runs only when this send actually cleared.
+            if (clearedAny) {
+              setTimeoutTimer('sendMessage_2', () => resizeTextArea(), 0)
+            }
+          } finally {
+            // Stale-send guard: a topic switch during the awaits above must
+            // not collapse the new topic's composer. Draft cleanup above is
+            // revision-guarded and stays unconditional; only the island
+            // collapse/blur is send-topic scoped.
+            if (latestTopicIdRef.current === sendTopicId) {
+              // Accepted handover collapses the island: the sent draft is done
+              // and the composer returns to its capsule. Never refocus here —
+              // the expanded plate is gone — and never listen to SEND_MESSAGE
+              // or generating/loading state for this. A hidden textarea must
+              // not keep focus, so blur only when focus is still inside the
+              // island. `finally` keeps the collapse even when post-accept
+              // work above throws.
+              setIsExpanded(false)
+              try {
+                const active = document.activeElement
+                if (active instanceof HTMLElement && active.closest?.('#inputbar')) {
+                  active.blur()
+                }
+              } catch {}
+            }
           }
-          if (getFilesRevision() === expectedFilesRevision) {
-            setFiles([])
-            clearedAny = true
-          }
-          // Layout-only resize runs only when this send actually cleared.
-          if (clearedAny) {
-            setTimeoutTimer('sendMessage_2', () => resizeTextArea(), 0)
-          }
-          // Restore focus to textarea after sending to maintain IME state (fcitx5 issue)
-          focusTextarea()
         }
       } catch (error) {
         logger.warn('Failed to send message:', error as Error)
@@ -316,8 +342,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
     setFiles,
     getFilesRevision,
     setTimeoutTimer,
-    resizeTextArea,
-    focusTextarea
+    resizeTextArea
   ])
 
   const tokenCountProps = useMemo(() => {

@@ -2,16 +2,23 @@ import { act, render } from '@testing-library/react'
 import React, { useEffect } from 'react'
 import { describe, expect, it } from 'vitest'
 
+import { COMPOSER_CAPSULE_HEIGHT_PX } from '../../Inputbar/components/composerIslandGeometry'
 import { LayoutCoordinatorProvider, useLayoutParticipant, useLayoutSlot } from '../../layout/LayoutCoordinator'
 import { COMPOSER_FLOATING_CONTROL_BAND_PX } from '../composerFloatingBand'
 import {
   COMPOSER_OVERLAY_HEIGHT_VAR,
+  COMPOSER_RESERVATION_HEIGHT_PX,
+  COMPOSER_RESERVATION_TAIL_INSET_PX,
   COMPOSER_TAIL_INSET_VAR,
   readComposerTailInsetPx,
-  resolveComposerTailInset
+  resolveComposerReservationTailInset,
+  resolveComposerTailInset,
+  toComposerReservationGeometry
 } from '../composerOverlayGeometry'
 import { distanceFromBottom, maxScrollTop, readScrollMetrics } from '../flowScrollGeometry'
+import { stepLayoutOperation } from '../layoutOperation'
 import { resolveUnobscuredReadingBand, SEARCH_MATCH_READING_PADDING_PX } from '../messageNavigation'
+import type { LayoutOperationRef } from '../routeViewportController'
 
 describe('composerOverlayGeometry tail inset (pure)', () => {
   it('adds the measured composer height to the existing control band', () => {
@@ -197,5 +204,73 @@ describe('unobscured reading band with the composer overlay inset', () => {
     expect(
       resolveUnobscuredReadingBand({ containerTop: 0, containerHeight: 800, obscurer: null, bottomInsetPx: 900 })
     ).toBeNull()
+  })
+})
+
+describe('composer fixed reservation (expanded always floats)', () => {
+  it('equals the collapsed capsule projection: 30 + 32 = 62px', () => {
+    expect(COMPOSER_RESERVATION_HEIGHT_PX).toBe(COMPOSER_CAPSULE_HEIGHT_PX)
+    expect(COMPOSER_RESERVATION_HEIGHT_PX).toBe(30)
+    expect(COMPOSER_FLOATING_CONTROL_BAND_PX).toBe(32)
+    expect(COMPOSER_RESERVATION_TAIL_INSET_PX).toBe(62)
+    expect(resolveComposerReservationTailInset()).toBe(62)
+  })
+
+  it('projects any semantic height (118 expanded, 30 collapsed) onto the fixed geometry', () => {
+    for (const semantic of [
+      { height: 118, revision: 5, transitioning: false, transitionId: 7 },
+      { height: 112.78, revision: 6, transitioning: true, transitionId: 8 },
+      { height: 30, revision: 1, transitioning: false, transitionId: 0 },
+      { height: 30, revision: 2, transitioning: true, transitionId: 9 }
+    ]) {
+      expect(toComposerReservationGeometry(semantic)).toEqual({
+        height: 30,
+        revision: 0,
+        transitioning: false,
+        transitionId: 0
+      })
+    }
+  })
+
+  it('the projected reservation never opens a layout operation: expanded<->collapsed flips settle nothing', () => {
+    let begins = 0
+    let settles = 0
+    const ports = {
+      isCurrent: () => true,
+      begin: (_source: string, routeKey: string): LayoutOperationRef => {
+        begins += 1
+        return { id: begins, source: 'composer-overlay', revision: 0, routeKey }
+      },
+      advance: () => true,
+      end: () => true,
+      settle: () => {
+        settles += 1
+      }
+    }
+    const local = { op: null, opTransitionId: 0, lastSettledRevision: 0 }
+    // Initial expanded, mid-animation frame, settled expanded, collapsed
+    // close (the old 118-vs-30 flip), bottom or away: the reservation input
+    // is constant revision-0, so every step is a mount-time no-op.
+    for (const semantic of [
+      { height: 118, revision: 5, transitioning: false, transitionId: 0 },
+      { height: 112.78, revision: 6, transitioning: true, transitionId: 8 },
+      { height: 118, revision: 5, transitioning: false, transitionId: 8 },
+      { height: 30, revision: 9, transitioning: false, transitionId: 0 }
+    ]) {
+      stepLayoutOperation(ports, 'topic-t1::main', 'composer-overlay', toComposerReservationGeometry(semantic), local)
+    }
+    expect(begins).toBe(0)
+    expect(settles).toBe(0)
+    expect(local.op).toBeNull()
+  })
+
+  it('the fixed 62px tail keeps the last row clear at the physical bottom', () => {
+    const tail = resolveComposerReservationTailInset()
+    const contentHeight = 848
+    const metrics = readScrollMetrics({ scrollTop: 0, scrollHeight: contentHeight + tail, clientHeight: 400 })
+    const bottom = maxScrollTop(metrics)
+    const atBottom = readScrollMetrics({ scrollTop: bottom, scrollHeight: contentHeight + tail, clientHeight: 400 })
+    expect(distanceFromBottom(atBottom)).toBe(0)
+    expect(atBottom.scrollTop + atBottom.clientHeight - contentHeight).toBe(62)
   })
 })

@@ -128,15 +128,21 @@ describe('chat top-chrome layout contracts', () => {
     expect(codeOnly(topicSegmentLineSrc())).toMatch(/z-index:\s*1000/)
     expect(codeOnly(messageOutlineSrc())).toMatch(/z-index:\s*1001/)
     // Two planes in the canvas: the message column fills it, the composer
-    // floats over its bottom from a single measured height.
+    // always floats over its bottom from the fixed collapsed-capsule
+    // reservation (capsule 30 + band 32 = 62px), never the live expanded
+    // height — even at the bottom. The generic LayoutCoordinator visual
+    // channel stays available, but Chat consumes no composer episode.
     const chat = codeOnly(chatSrc())
     expect(chat).toMatch(/MessagePlane/)
     expect(chat).toMatch(/ComposerPlane/)
-    expect(chat).toMatch(/useLayoutSlot\('composer'\)/)
     expect(chat).toMatch(/LayoutCoordinatorProvider/)
-    expect(chat).toMatch(/createComposerOverlayBinding/)
+    expect(chat).toMatch(/COMPOSER_RESERVATION_HEIGHT_PX/)
+    expect(chat).toMatch(/COMPOSER_RESERVATION_TAIL_INSET_PX/)
     expect(chat).toMatch(/COMPOSER_TAIL_INSET_VAR/)
     expect(chat).toMatch(/COMPOSER_OVERLAY_HEIGHT_VAR/)
+    expect(chat).not.toMatch(/useLayoutSlot\('composer'\)/)
+    expect(chat).not.toMatch(/useLayoutEpisodeFrame\('composer'\)/)
+    expect(chat).not.toMatch(/createComposerOverlayBinding/)
     // Tail padding and scroll-padding-bottom derive from the same tail inset;
     // the band alone is the fallback everywhere. BackToBottomButton sits in
     // the fixed bottom-right corner clear of the centered narrowed composer.
