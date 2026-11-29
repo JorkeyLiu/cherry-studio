@@ -24,7 +24,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import { createMessageViewportState, messageViewportReducer } from '../messageViewportReducer'
 import { createLatestMessageWindow } from '../messageWindow'
-import { createViewportCommitWaiter } from '../viewportCommitWaiter'
+import { createViewportCommitWaiter, VIEWPORT_COMMIT_TIMEOUT_MS } from '../viewportCommitWaiter'
 
 function makeMessage(id: string, topicId: string): Message {
   return {
@@ -120,11 +120,15 @@ describe('Messages mounted deletion viewport synchronous invalidation', () => {
     const waiter = createViewportCommitWaiter<typeof state>()
     // Enqueue a navigation commit waiter that should be cancelled on deletion
     let waiterResolved: boolean | null = null
-    const waitPromise = waiter.wait(state, (committed) => {
-      if (committed.navigation.token === navToken) return true
-      if (committed.navigation.generation > navGenAtStart) return false
-      return null
-    })
+    const waitPromise = waiter.wait(
+      state,
+      (committed) => {
+        if (committed.navigation.token === navToken) return true
+        if (committed.navigation.generation > navGenAtStart) return false
+        return null
+      },
+      VIEWPORT_COMMIT_TIMEOUT_MS
+    )
     waitPromise.then((v) => {
       waiterResolved = v
     })
