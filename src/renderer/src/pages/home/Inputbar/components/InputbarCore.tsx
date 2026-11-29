@@ -21,6 +21,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
+import { type LayoutPhase, useLayoutEpisode } from '../../layout/LayoutCoordinator'
 import { INPUTBAR_OUTER_SIDE_PAD_PX } from '../../Messages/navRailGeometry'
 import AttachmentPreview from '../AttachmentPreview'
 import {
@@ -35,6 +36,11 @@ import { getInputbarConfig } from '../registry'
 import SendMessageButton from '../SendMessageButton'
 import StopGenerationButton from '../StopGenerationButton'
 import type { InputbarScope } from '../types'
+import {
+  COMPOSER_CAPSULE_HEIGHT_PX,
+  COMPOSER_CAPSULE_WIDTH_PX,
+  resolveComposerIslandPrediction
+} from './composerIslandGeometry'
 import InputbarSettings from './InputbarSettings'
 
 const logger = loggerService.withContext('InputbarCore')
@@ -79,10 +85,10 @@ export interface InputbarCoreProps {
   onExpandedChange?: (expanded: boolean) => void
 }
 
-const CAPSULE_WIDTH_PX = 124
 const CAPSULE_HOVER_WIDTH_PX = 136
-const CAPSULE_HEIGHT_PX = 30
-const ISLAND_TRANSITION = { duration: 0.18, ease: 'linear' } as const
+// Overdamped zero-bounce spring (zeta ~= 1.11 > 1): snappy takeoff with
+// smooth deceleration and mathematically zero overshoot or rebound.
+const ISLAND_TRANSITION = { type: 'spring', stiffness: 520, damping: 48, mass: 0.9 } as const
 
 const TextareaStyle: CSSProperties = {
   paddingLeft: 0,
@@ -169,6 +175,96 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     // bottom-left for TopicSegmentDrawer even on compact windows.
     return Math.round(Math.max(Math.min(280, innerWidth), Math.min(innerWidth * 0.8, innerWidth - 72)))
   }, [containerWidthPx])
+
+  // Composer island layout episode (generic coordinator protocol): one
+  // canonical target plus one live current, sharing Motion's own clock.
+  // Expanded idle target is the settled border-box fact (live offsetHeight,
+  // exact — the same fact the visual channel converges to at completion);
+  // the in-flight prediction derives from the stable content box plus the
+  // expanded top inset and the live border residue, converging to the same
+  // fact when the episode closes. Collapsed is the capsule box. Expanded
+  // width is the centered narrowed width, falling back to the live island
+  // clientWidth before the first local width pass; collapsed width is the
+  // capsule width (the hover widening is purely visual and never enters
+  // layout). Never reads textarea value or user content — only box geometry.
+  // The chat canvas consumes the visual channel through
+  // `useLayoutEpisodeFrame`: every frame updates the canvas CSS vars
+  // imperatively and settles under the SAME layout operation the semantic
+  // revision opened — through CSS vars plus one keeper settle, never through
+  // React re-render. The width ResizeObserver above stays local visual width
+  // and never reaches Chat. The Motion size shell (islandRef) is deliberately
+  // never observed: it animates every frame during transitions.
+  const expandedContentRef = useRef<HTMLDivElement>(null)
+  const measureComposerTarget = useCallback(
+    (phase: LayoutPhase) => {
+      const el = islandRef.current
+      if (!el) return null
+      if (!isExpandedRef.current) return { width: COMPOSER_CAPSULE_WIDTH_PX, height: COMPOSER_CAPSULE_HEIGHT_PX }
+      const width = expandedWidthPx ?? el.clientWidth
+      if (phase === 'idle') {
+        return { width, height: Math.max(COMPOSER_CAPSULE_HEIGHT_PX, el.offsetHeight || 0) }
+      }
+      const content = expandedContentRef.current
+      const contentH = content?.scrollHeight ?? el.scrollHeight ?? 0
+      const borderH = Math.max(0, (el.offsetHeight || 0) - (el.clientHeight || 0))
+      return { width, height: resolveComposerIslandPrediction(contentH, borderH) }
+    },
+    [expandedWidthPx, isExpandedRef]
+  )
+  const readComposerCurrent = useCallback(() => {
+    const el = islandRef.current
+    if (!el) return null
+    try {
+      const rect = el.getBoundingClientRect()
+      return { width: rect.width, height: rect.height }
+    } catch {
+      return null
+    }
+  }, [])
+  const composerEpisode = useLayoutEpisode({
+    id: 'composer-island',
+    slot: 'composer',
+    placement: 'vertical',
+    boundaryKey: isExpanded,
+    measureTarget: measureComposerTarget,
+    readCurrent: readComposerCurrent,
+    // Semantic keys only: expand/collapse, centered width, custom height.
+    // The key is a flat string so an unchanged triple never re-registers.
+    invalidationKey: `${expanded ? 1 : 0}|${expandedWidthPx ?? 'x'}|${height ?? 'x'}`
+  })
+  // Motion terminal unity: explicit px endpoint from the same animating
+  // intent the coordinator gates on (never CSS auto). Pre-fix auto froze
+  // expand at 112px then released to 118; collapse showed 24px transients.
+  const [composerAnimHeightPx, setComposerAnimHeightPx] = useState<number>(COMPOSER_CAPSULE_HEIGHT_PX)
+  const refreshComposerMotionTarget = useCallback(() => {
+    let next: { width: number; height: number } | null = null
+    try {
+      next = measureComposerTarget('animating')
+    } catch {
+      return
+    }
+    if (!next || !Number.isFinite(next.height)) return
+    const px = Math.max(COMPOSER_CAPSULE_HEIGHT_PX, Math.round(next.height))
+    setComposerAnimHeightPx((prev) => (prev === px ? prev : px))
+  }, [measureComposerTarget])
+  useLayoutEffect(() => {
+    refreshComposerMotionTarget()
+  }, [refreshComposerMotionTarget, isExpanded, expandedWidthPx, height])
+  // Content-box freshness: the inner content box (opacity-only Motion node)
+  // resizes only on semantic changes — textarea autoSize, attachments, rows.
+  // It refreshes both the coordinator semantic target and the Motion px
+  // endpoint so mid-flight growth tracks the latest intent. Shell height
+  // never feeds content scrollHeight, so no feedback loop. Unmount disconnects.
+  useLayoutEffect(() => {
+    const el = expandedContentRef.current
+    if (!el || typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(() => {
+      composerEpisode.invalidate()
+      refreshComposerMotionTarget()
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [composerEpisode, refreshComposerMotionTarget])
 
   const textRef = useRef(text)
   useEffect(() => {
@@ -435,14 +531,17 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
           onBlurCapture={handleIslandBlurCapture}
           initial={false}
           animate={{
-            width: isExpanded ? (expandedWidthPx ?? '80%') : CAPSULE_WIDTH_PX,
-            height: isExpanded ? 'auto' : CAPSULE_HEIGHT_PX
+            width: isExpanded ? (expandedWidthPx ?? '80%') : COMPOSER_CAPSULE_WIDTH_PX,
+            height: isExpanded ? composerAnimHeightPx : COMPOSER_CAPSULE_HEIGHT_PX
           }}
           whileHover={!isExpanded ? { width: CAPSULE_HOVER_WIDTH_PX } : undefined}
           whileTap={!isExpanded ? { scale: 0.96 } : undefined}
           transition={ISLAND_TRANSITION}
+          onUpdate={composerEpisode.publishFrame}
+          onAnimationComplete={composerEpisode.complete}
           className={classNames('inputbar-container', isDragging && 'file-dragging', !isExpanded && 'is-collapsed')}>
           <ExpandedContent
+            ref={expandedContentRef}
             $collapsed={!isExpanded}
             $widthPx={expandedWidthPx}
             aria-hidden={!isExpanded}
@@ -452,9 +551,9 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
               opacity: isExpanded ? 1 : 0
             }}
             transition={{
-              duration: isExpanded ? 0.16 : 0.1,
+              duration: isExpanded ? 0.18 : 0.1,
               delay: isExpanded ? 0.03 : 0,
-              ease: 'linear'
+              ease: [0.22, 1, 0.36, 1]
             }}>
             <DragHandle onMouseDown={handleDragStart}>
               <HolderOutlined style={{ fontSize: 12 }} />
@@ -510,9 +609,9 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
               opacity: isExpanded ? 0 : 1
             }}
             transition={{
-              duration: isExpanded ? 0.08 : 0.14,
+              duration: isExpanded ? 0.08 : 0.16,
               delay: isExpanded ? 0 : 0.04,
-              ease: 'linear'
+              ease: [0.22, 1, 0.36, 1]
             }}>
             <CapsuleBar />
           </CapsuleTrigger>
@@ -589,11 +688,11 @@ const InputBarContainer = styled(motion.div)<{ $collapsed?: boolean }>`
   align-items: center;
   border: 0.5px solid transparent;
   transition:
-    background 0.18s linear,
-    border-color 0.18s linear,
-    border-radius 0.18s linear,
-    padding-top 0.18s linear,
-    backdrop-filter 0.18s linear;
+    background 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    backdrop-filter 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   position: relative;
   // One plate, one radius: same token as the assistant-switcher panel, so
   // all four plate corners share one uniform arc; ModelRow/textarea/

@@ -132,7 +132,9 @@ describe('chat top-chrome layout contracts', () => {
     const chat = codeOnly(chatSrc())
     expect(chat).toMatch(/MessagePlane/)
     expect(chat).toMatch(/ComposerPlane/)
-    expect(chat).toMatch(/useComposerOverlayHeight/)
+    expect(chat).toMatch(/useLayoutSlot\('composer'\)/)
+    expect(chat).toMatch(/LayoutCoordinatorProvider/)
+    expect(chat).toMatch(/stepLayoutOperation/)
     expect(chat).toMatch(/COMPOSER_TAIL_INSET_VAR/)
     expect(chat).toMatch(/COMPOSER_OVERLAY_HEIGHT_VAR/)
     // Tail padding and scroll-padding-bottom derive from the same tail inset;

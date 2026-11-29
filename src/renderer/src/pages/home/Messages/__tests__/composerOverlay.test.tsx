@@ -1,69 +1,17 @@
-import { act, render, screen } from '@testing-library/react'
-import React from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render } from '@testing-library/react'
+import React, { useEffect } from 'react'
+import { describe, expect, it } from 'vitest'
 
+import { LayoutCoordinatorProvider, useLayoutParticipant, useLayoutSlot } from '../../layout/LayoutCoordinator'
 import { COMPOSER_FLOATING_CONTROL_BAND_PX } from '../composerFloatingBand'
 import {
   COMPOSER_OVERLAY_HEIGHT_VAR,
   COMPOSER_TAIL_INSET_VAR,
-  type ComposerOverlayGeometry,
   readComposerTailInsetPx,
-  resolveComposerTailInset,
-  useComposerOverlayHeight
+  resolveComposerTailInset
 } from '../composerOverlayGeometry'
 import { distanceFromBottom, maxScrollTop, readScrollMetrics } from '../flowScrollGeometry'
 import { resolveUnobscuredReadingBand, SEARCH_MATCH_READING_PADDING_PX } from '../messageNavigation'
-
-const rectFor = (height: number): DOMRect =>
-  ({
-    x: 0,
-    y: 0,
-    top: 0,
-    left: 0,
-    bottom: height,
-    right: 300,
-    width: 300,
-    height,
-    toJSON: () => ({})
-  }) as DOMRect
-
-class FakeResizeObserver {
-  static instances: FakeResizeObserver[] = []
-  static callbacks: ResizeObserverCallback[] = []
-  observed = new Set<Element>()
-  constructor(callback?: ResizeObserverCallback) {
-    if (callback) FakeResizeObserver.callbacks.push(callback)
-    FakeResizeObserver.instances.push(this)
-  }
-  observe = (el: Element): void => {
-    this.observed.add(el)
-  }
-  unobserve = (el: Element): void => {
-    this.observed.delete(el)
-  }
-  disconnect = (): void => {
-    this.observed.clear()
-  }
-}
-
-const Probe = ({ onGeometry }: { onGeometry: (geometry: ComposerOverlayGeometry) => void }) => {
-  const ref = React.useRef<HTMLDivElement | null>(null)
-  const geometry = useComposerOverlayHeight(ref)
-  React.useEffect(() => {
-    onGeometry(geometry)
-  }, [geometry, onGeometry])
-  return <div ref={ref} data-testid="composer-box" />
-}
-
-const heightsOf = (seen: ComposerOverlayGeometry[]): number[] => seen.map((g) => g.height)
-
-const fireResizeObserved = (): void => {
-  const callback = FakeResizeObserver.callbacks[0]
-  const instance = FakeResizeObserver.instances[0]
-  act(() => {
-    callback([], instance as unknown as ResizeObserver)
-  })
-}
 
 describe('composerOverlayGeometry tail inset (pure)', () => {
   it('adds the measured composer height to the existing control band', () => {
@@ -104,179 +52,75 @@ describe('composerOverlayGeometry tail inset (pure)', () => {
   })
 })
 
-describe('useComposerOverlayHeight (single ResizeObserver, no scroll/focus/snapshot writes)', () => {
-  let getBoundingClientRect: ReturnType<typeof vi.spyOn>
-
-  beforeEach(() => {
-    document.body.innerHTML = ''
-    FakeResizeObserver.instances = []
-    FakeResizeObserver.callbacks = []
-    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
-    getBoundingClientRect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-  })
-
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    vi.restoreAllMocks()
-    document.body.innerHTML = ''
-  })
-
-  it('measures the first frame synchronously in the layout phase', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    expect(heightsOf(seen)[heightsOf(seen).length - 1]).toBe(120)
-    expect(FakeResizeObserver.instances).toHaveLength(1)
-    expect(FakeResizeObserver.instances[0].observed.size).toBe(1)
-  })
-
-  it('follows composer growth (textarea wrap, tool-row show/hide) through the observer', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    expect(heightsOf(seen)[heightsOf(seen).length - 1]).toBe(120)
-    getBoundingClientRect.mockReturnValue(rectFor(200))
-    fireResizeObserved()
-    const heights = heightsOf(seen)
-    expect(heights[heights.length - 1]).toBe(200)
-  })
-
-  it('ignores same-height reports (no state churn)', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    const calls = seen.length
-    fireResizeObserved()
-    fireResizeObserved()
-    expect(seen.length).toBe(calls)
-    const heights = heightsOf(seen)
-    expect(heights[heights.length - 1]).toBe(120)
-  })
-
-  it('same-height reports never advance the revision; real changes advance it monotonically', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    const first = seen[seen.length - 1]
-    expect(first.revision).toBe(1)
-    fireResizeObserved()
-    expect(seen[seen.length - 1].revision).toBe(1)
-    getBoundingClientRect.mockReturnValue(rectFor(200))
-    fireResizeObserved()
-    expect(seen[seen.length - 1].revision).toBe(2)
-    getBoundingClientRect.mockReturnValue(rectFor(180))
-    fireResizeObserved()
-    expect(seen[seen.length - 1].revision).toBe(3)
-    const revisions = seen.map((g) => g.revision)
-    const sorted = [...revisions].sort((a, b) => a - b)
-    expect(revisions).toEqual(sorted)
-  })
-
-  it('a box height transitionrun opens one logical animation; end/cancel closes it', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    const box = screen.getByTestId('composer-box')
-    expect(seen[seen.length - 1].transitioning).toBe(false)
-    expect(seen[seen.length - 1].transitionId).toBe(0)
-    act(() => {
-      const run = new Event('transitionrun', { bubbles: true }) as Event & { propertyName?: string }
-      run.propertyName = 'height'
-      box.dispatchEvent(run)
+describe('composer slot via LayoutCoordinator (provider + participant integration)', () => {
+  const flushLayout = async (): Promise<void> => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
     })
-    expect(seen[seen.length - 1].transitioning).toBe(true)
-    expect(seen[seen.length - 1].transitionId).toBe(1)
-    act(() => {
-      const end = new Event('transitionend', { bubbles: true }) as Event & { propertyName?: string }
-      end.propertyName = 'height'
-      box.dispatchEvent(end)
+  }
+
+  const Island = ({ targetHeight }: { targetHeight: number }) => {
+    const ref = React.useRef<HTMLDivElement | null>(null)
+    // The island publishes its semantic target height; Motion's per-frame
+    // inline styles never reach React, so only these targets publish.
+    // Like production InputbarCore, a semantic key (the target height)
+    // re-registers the participant — no ResizeObserver state hook, no
+    // per-render invalidate.
+    useLayoutParticipant({
+      id: 'composer-island',
+      slot: 'composer',
+      placement: 'vertical',
+      phase: 'idle',
+      measure: () => (ref.current ? { width: 200, height: targetHeight } : null),
+      invalidationKey: targetHeight
     })
-    expect(seen[seen.length - 1].transitioning).toBe(false)
-    expect(seen[seen.length - 1].transitionId).toBe(1)
+    return <div ref={ref} data-testid="composer-island" />
+  }
+
+  const renderIsland = (targetHeight: number) => {
+    const seenHeights: number[] = []
+    const SlotSpy = () => {
+      const slot = useLayoutSlot('composer')
+      useEffect(() => {
+        seenHeights.push(slot.height)
+      }, [slot])
+      return null
+    }
+    const ui = (height: number) => (
+      <LayoutCoordinatorProvider>
+        <Island targetHeight={height} />
+        <SlotSpy />
+      </LayoutCoordinatorProvider>
+    )
+    const { rerender } = render(ui(targetHeight))
+    const lastHeight = (): number => seenHeights[seenHeights.length - 1]
+    return { seenHeights, rerender, ui, lastHeight }
+  }
+
+  it('publishes the participant target height as the composer slot', async () => {
+    const { lastHeight } = renderIsland(120)
+    await flushLayout()
+    // The pre-measure empty slot plus the first published target.
+    expect(lastHeight()).toBe(120)
   })
 
-  it('transitioncancel closes the logical animation without a new transition id', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    const box = screen.getByTestId('composer-box')
-    act(() => {
-      const run = new Event('transitionrun', { bubbles: true }) as Event & { propertyName?: string }
-      run.propertyName = 'height'
-      box.dispatchEvent(run)
-    })
-    expect(seen[seen.length - 1].transitioning).toBe(true)
-    act(() => {
-      const cancel = new Event('transitioncancel', { bubbles: true }) as Event & { propertyName?: string }
-      cancel.propertyName = 'height'
-      box.dispatchEvent(cancel)
-    })
-    const last = seen[seen.length - 1]
-    expect(last.transitioning).toBe(false)
-    expect(last.transitionId).toBe(1)
+  it('follows island target growth without a ResizeObserver state hook', async () => {
+    const { lastHeight, rerender, ui } = renderIsland(120)
+    await flushLayout()
+    expect(lastHeight()).toBe(120)
+    rerender(ui(200))
+    await flushLayout()
+    expect(lastHeight()).toBe(200)
   })
 
-  it('ignores transitions that do not drive the composer border-box height', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    const box = screen.getByTestId('composer-box')
-    const calls = seen.length
-    // A non-height property on the box is not a height episode.
-    act(() => {
-      const run = new Event('transitionrun', { bubbles: true }) as Event & { propertyName?: string }
-      run.propertyName = 'opacity'
-      box.dispatchEvent(run)
-    })
-    // A height transition on a CHILD (bubbled) never belongs to the box.
-    act(() => {
-      const child = document.createElement('div')
-      box.append(child)
-      const run = new Event('transitionrun', { bubbles: true }) as Event & { propertyName?: string }
-      run.propertyName = 'height'
-      child.dispatchEvent(run)
-    })
-    expect(seen.length).toBe(calls)
-    expect(seen[seen.length - 1].transitioning).toBe(false)
-    expect(seen[seen.length - 1].transitionId).toBe(0)
-  })
-
-  it('disconnects the observer exactly once on unmount', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const { unmount } = render(<Probe onGeometry={() => {}} />)
-    expect(FakeResizeObserver.instances[0].observed.size).toBe(1)
-    unmount()
-    expect(FakeResizeObserver.instances[0].observed.size).toBe(0)
-  })
-
-  it('degrades to sync measure plus window resize when ResizeObserver is missing', () => {
-    vi.stubGlobal('ResizeObserver', undefined as unknown as typeof ResizeObserver)
-    getBoundingClientRect.mockReturnValue(rectFor(96))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    expect(heightsOf(seen)[heightsOf(seen).length - 1]).toBe(96)
-    getBoundingClientRect.mockReturnValue(rectFor(140))
-    act(() => {
-      window.dispatchEvent(new Event('resize'))
-    })
-    expect(heightsOf(seen)[heightsOf(seen).length - 1]).toBe(140)
-  })
-
-  it('never takes over scrolling: no scrollTo call, scrollTop untouched', () => {
-    getBoundingClientRect.mockReturnValue(rectFor(120))
-    const seen: ComposerOverlayGeometry[] = []
-    render(<Probe onGeometry={(geometry) => seen.push(geometry)} />)
-    const box = screen.getByTestId('composer-box')
-    // jsdom ships no scrollTo; install an own-property sentinel so any
-    // takeover attempt would be observable without touching the prototype.
-    const scrollTo = vi.fn()
-    Object.defineProperty(box, 'scrollTo', { configurable: true, writable: true, value: scrollTo })
-    box.scrollTop = 77
-    getBoundingClientRect.mockReturnValue(rectFor(200))
-    fireResizeObserved()
-    expect(heightsOf(seen)[heightsOf(seen).length - 1]).toBe(200)
-    expect(scrollTo).not.toHaveBeenCalled()
-    expect(box.scrollTop).toBe(77)
+  it('ignores same-height reports (no state churn)', async () => {
+    const { seenHeights, rerender, ui } = renderIsland(120)
+    await flushLayout()
+    const calls = seenHeights.length
+    rerender(ui(120))
+    await flushLayout()
+    expect(seenHeights.length).toBe(calls)
+    expect(seenHeights[seenHeights.length - 1]).toBe(120)
   })
 })
 

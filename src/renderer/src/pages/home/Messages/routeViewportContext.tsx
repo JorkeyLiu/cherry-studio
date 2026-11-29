@@ -27,6 +27,7 @@ import {
   FLOW_COORDINATE_SPACE,
   isAtBottom,
   LAYOUT_HOLD_THRESHOLD_PX,
+  LAYOUT_MEASURE_EPS_PX,
   type LayoutHoldSample,
   maxScrollTop,
   readScrollMetrics,
@@ -3262,7 +3263,31 @@ export function useStableVisualAnchor(containerRef: React.RefObject<HTMLElement 
           return
         }
         if (atBottomNow) {
+          const prevPinnedBottom = bottomPinRef.current
           bottomPinRef.current = { routeKey: bottomRouteKey, scrollTop: metrics.scrollTop }
+          // Explicit layout-episode settles converge EXACTLY on true physical
+          // bottom: absorb any sub-quantum residual (<=1px) now instead of
+          // leaving it until the next growth snaps it — that hang-then-snap
+          // is the visible tail stutter on slow episode closes. Observer and
+          // legacy triggers keep the tolerant behavior above. A live gesture
+          // that genuinely moved still vetoes (same own-bottom witness as the
+          // snap branch below).
+          if (op !== undefined && op !== null) {
+            try {
+              const residual = bottomTarget - metrics.scrollTop
+              if (residual > LAYOUT_MEASURE_EPS_PX) {
+                const prevOwn =
+                  prevPinnedBottom !== null &&
+                  prevPinnedBottom.routeKey === bottomRouteKey &&
+                  Math.abs(prevPinnedBottom.scrollTop - metrics.scrollTop) <= 1
+                if (!vp.controller.hasActiveUserInteraction() || prevOwn) {
+                  container.scrollTop = bottomTarget
+                  recordCompensationWrite(vp.controller, container, activeOp)
+                  bottomPinRef.current = { routeKey: bottomRouteKey, scrollTop: container.scrollTop }
+                }
+              }
+            } catch {}
+          }
           return
         }
         // A live gesture owns the viewport, so the pin never pulls a scrolling

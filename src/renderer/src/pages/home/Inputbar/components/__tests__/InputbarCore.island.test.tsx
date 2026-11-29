@@ -109,6 +109,7 @@ vi.mock('@ant-design/icons', () => ({
   HolderOutlined: () => <span data-testid="drag-handle-icon" />
 }))
 
+import { LayoutCoordinatorProvider } from '@renderer/pages/home/layout/LayoutCoordinator'
 import { TopicType } from '@renderer/types'
 import React, { useState } from 'react'
 
@@ -126,36 +127,37 @@ function StatefulIslandHarness({
   const [expanded, setExpanded] = useState(initialExpanded)
   const [text, setText] = useState(initialText)
   const textareaRef = React.useRef<any>(null)
-
   return (
-    <div>
-      <div data-testid="outside-canvas">messages area</div>
-      <button type="button" data-testid="external-button">
-        External Button
-      </button>
-      <input data-testid="external-input" defaultValue="" />
-      <InputbarCore
-        scope={TopicType.Chat}
-        text={text}
-        onTextChange={setText}
-        textareaRef={textareaRef}
-        resizeTextArea={vi.fn()}
-        focusTextarea={focusSpy}
-        height={undefined}
-        onHeightChange={vi.fn()}
-        supportedExts={[]}
-        isLoading={false}
-        onPause={vi.fn()}
-        handleSendMessage={vi.fn()}
-        leftToolbar={
-          <button type="button" data-testid="internal-tool-btn">
-            Tool
-          </button>
-        }
-        expanded={expanded}
-        onExpandedChange={setExpanded}
-      />
-    </div>
+    <LayoutCoordinatorProvider>
+      <div>
+        <div data-testid="outside-canvas">messages area</div>
+        <button type="button" data-testid="external-button">
+          External Button
+        </button>
+        <input data-testid="external-input" defaultValue="" />
+        <InputbarCore
+          scope={TopicType.Chat}
+          text={text}
+          onTextChange={setText}
+          textareaRef={textareaRef}
+          resizeTextArea={vi.fn()}
+          focusTextarea={focusSpy}
+          height={undefined}
+          onHeightChange={vi.fn()}
+          supportedExts={[]}
+          isLoading={false}
+          onPause={vi.fn()}
+          handleSendMessage={vi.fn()}
+          leftToolbar={
+            <button type="button" data-testid="internal-tool-btn">
+              Tool
+            </button>
+          }
+          expanded={expanded}
+          onExpandedChange={setExpanded}
+        />
+      </div>
+    </LayoutCoordinatorProvider>
   )
 }
 
