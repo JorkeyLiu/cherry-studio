@@ -61,7 +61,6 @@ export function getDefaultTopic(assistantId: string): Topic {
     id: uuid(),
     assistantId,
     createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
     name: i18n.t('chat.default.topic.name'),
     messages: [],
     isNameManuallyEdited: false

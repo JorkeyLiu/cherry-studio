@@ -4932,6 +4932,46 @@ const migrateConfig = {
       logger.error('migrate 231 error', error as Error)
       return state
     }
+  },
+  '232': (state: any) => {
+    try {
+      // Topic-activity decoupling: seed the new `topicActivity.updatedAtByTopic`
+      // map from legacy `assistants[].topics[].{id,updatedAt}`. Only missing
+      // keys are written (never overwrite), malformed entries are skipped,
+      // and the legacy fields are kept untouched in this version.
+      // Idempotent and tolerant of missing containers.
+      if (!state || typeof state !== 'object') {
+        logger.info('migrate 232 success')
+        return state
+      }
+      if (!state.topicActivity || typeof state.topicActivity !== 'object') {
+        state.topicActivity = { updatedAtByTopic: {} }
+      }
+      if (!state.topicActivity.updatedAtByTopic || typeof state.topicActivity.updatedAtByTopic !== 'object') {
+        state.topicActivity.updatedAtByTopic = {}
+      }
+      const byTopic = state.topicActivity.updatedAtByTopic as Record<string, unknown>
+      const assistants = state?.assistants?.assistants
+      if (Array.isArray(assistants)) {
+        for (const assistant of assistants) {
+          const topics = assistant?.topics
+          if (!Array.isArray(topics)) continue
+          for (const topic of topics) {
+            if (!topic || typeof topic !== 'object') continue
+            const id = (topic as { id?: unknown }).id
+            const updatedAt = (topic as { updatedAt?: unknown }).updatedAt
+            if (typeof id !== 'string' || id.length === 0) continue
+            if (typeof updatedAt !== 'string') continue
+            if (!(id in byTopic)) byTopic[id] = updatedAt
+          }
+        }
+      }
+      logger.info('migrate 232 success')
+      return state
+    } catch (error) {
+      logger.error('migrate 232 error', error as Error)
+      return state
+    }
   }
 }
 

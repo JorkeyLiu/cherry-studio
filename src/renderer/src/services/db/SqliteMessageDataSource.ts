@@ -19,7 +19,7 @@
 import { invalidateTopicsDeletion } from '@renderer/services/topicDeletionInvalidation'
 import { noteTopicMessageWrite, prepareTopicMessageWrite } from '@renderer/services/topicMessageTimes'
 import store from '@renderer/store'
-import { updateTopicUpdatedAt } from '@renderer/store/assistants'
+import { updateTopicUpdatedAt } from '@renderer/store/topicActivity'
 import type { Usage } from '@renderer/types'
 import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { cloneForWire } from '@renderer/utils/jsonWire'

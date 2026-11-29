@@ -575,9 +575,14 @@ describe('useRouteScopedSegments committed-structure acceptance', () => {
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(3), WAIT)
     await waitFor(() => expect(result.current.segments.map((s) => s.id)).toEqual(['s-new']), WAIT)
 
-    // The topic's own updatedAt is likewise a real same-route signal, even
+    // The topic's own activity clock is likewise a real same-route signal, even
     // though the acceptance already rebaselined catalog and reference.
-    act(() => store.dispatch({ type: 'assistants/updateTopicUpdatedAt', payload: { topicId: TOPIC } }))
+    act(() =>
+      store.dispatch({
+        type: 'topicActivity/updateTopicUpdatedAt',
+        payload: { topicId: TOPIC, updatedAt: '2026-02-02T00:00:00.000Z' }
+      })
+    )
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(4), WAIT)
     await waitFor(() => expect(result.current.segments.map((s) => s.id)).toEqual(['s-new']), WAIT)
   })

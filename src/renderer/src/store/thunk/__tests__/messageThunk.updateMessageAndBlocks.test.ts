@@ -64,7 +64,7 @@ vi.mock('@renderer/store/newMessage', () => ({
   selectLoadedMessagesForTopic: vi.fn()
 }))
 
-vi.mock('@renderer/store/assistants', () => ({
+vi.mock('@renderer/store/topicActivity', () => ({
   updateTopicUpdatedAt: mocks.updateTopicUpdatedAtAction,
   default: {}
 }))
