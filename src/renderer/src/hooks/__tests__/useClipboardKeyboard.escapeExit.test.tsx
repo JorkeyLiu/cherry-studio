@@ -76,4 +76,36 @@ describe('useClipboardKeyboard Escape coherence', () => {
     expect(spies.toggleEditMode).toHaveBeenCalledWith(false)
     expect(spies.handleClearSelection).not.toHaveBeenCalled()
   })
+
+  it('Escape with keyCode 229 yields to the IME: clears nothing, exits nothing; next Escape keeps priority', () => {
+    // Legacy IME path: isComposing is false but keyCode is 229 (matches the
+    // Inputbar Island / Popover guard `event.isComposing || event.keyCode === 229`).
+    const dispatchImeEscape = () => {
+      const imeEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      Object.defineProperty(imeEscape, 'isComposing', { value: false })
+      Object.defineProperty(imeEscape, 'keyCode', { value: 229 })
+      document.body.dispatchEvent(imeEscape)
+    }
+
+    // Non-empty selection: neither clears the selection nor exits edit mode.
+    spies.selectedGroupIds.current = ['g1']
+    const { rerender } = render(<Harness />)
+    dispatchImeEscape()
+    expect(spies.handleClearSelection).not.toHaveBeenCalled()
+    expect(spies.toggleEditMode).not.toHaveBeenCalled()
+
+    // Empty selection: still yields — no mode exit.
+    spies.selectedGroupIds.current = []
+    rerender(<Harness />)
+    dispatchImeEscape()
+    expect(spies.handleClearSelection).not.toHaveBeenCalled()
+    expect(spies.toggleEditMode).not.toHaveBeenCalled()
+
+    // The next ordinary Escape still follows the existing priority: empty
+    // selection exits edit mode via toggleEditMode(false).
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(spies.toggleEditMode).toHaveBeenCalledTimes(1)
+    expect(spies.toggleEditMode).toHaveBeenCalledWith(false)
+    expect(spies.handleClearSelection).not.toHaveBeenCalled()
+  })
 })

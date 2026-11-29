@@ -1,5 +1,9 @@
 import { useEditMode } from '@renderer/context/EditModeContext'
-import { type MarkedKeyboardEvent, TOOL_POPOVER_ESCAPE_CONSUMED } from '@renderer/utils/toolPopoverEscape'
+import {
+  INPUTBAR_ISLAND_ESCAPE_RESERVED,
+  type MarkedKeyboardEvent,
+  TOOL_POPOVER_ESCAPE_CONSUMED
+} from '@renderer/utils/toolPopoverEscape'
 import { useEffect, useRef } from 'react'
 
 /**
@@ -99,12 +103,15 @@ export function useClipboardKeyboard() {
       // Escape stays an edit-mode command even while an editable element
       // (chat composer, contenteditable/ProseMirror/Tiptap) is focused, with
       // two higher-priority owners: an IME composition owns Escape first
-      // (yield to the IME: no preventDefault, no edit-mode call), and an open
-      // Inputbar ToolPopover dismissal owns it next (capture-phase consumed
-      // marker set by ToolPopover; one Escape closes the popover only).
+      // (isComposing/keyCode 229: yield to the IME — no preventDefault, no edit-mode call), an open
+      // Inputbar ToolPopover dismissal owns it next, and an expanded
+      // Inputbar Island collapse owns it after that (both owners reserve
+      // via capture-phase event markers, visible here regardless of
+      // listener registration order; one Escape performs one action only).
       if (e.key === 'Escape') {
-        if (e.isComposing) return
+        if (e.isComposing || e.keyCode === 229) return
         if ((e as MarkedKeyboardEvent)[TOOL_POPOVER_ESCAPE_CONSUMED]) return
+        if ((e as MarkedKeyboardEvent)[INPUTBAR_ISLAND_ESCAPE_RESERVED]) return
         e.preventDefault()
         if ((cbs.selectedGroupIds?.length ?? 0) > 0) {
           cbs.handleClearSelection()

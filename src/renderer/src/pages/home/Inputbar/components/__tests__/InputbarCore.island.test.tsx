@@ -3,7 +3,8 @@
  * - Expanded -> collapsed capsule on outside click / blur / Escape (respecting
  *   internal controls, open overlays, IME composition, and ContentSearch).
  * - Collapsed capsule -> expanded composer on Space / Enter / capsule click
- *   without hijacking other inputs, buttons, or editable elements.
+ *   without hijacking other inputs or editable elements. Ordinary
+ *   non-editable button focus never blocks expansion.
  * - Draft text survives collapse/expand, and window focus never steals focus
  *   while collapsed.
  */
@@ -237,7 +238,7 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     expect(island.classList.contains('is-collapsed')).toBe(true)
   })
 
-  it('expands on Space or Enter when collapsed, without hijacking external inputs or buttons', () => {
+  it('expands on Space or Enter when collapsed, without hijacking external inputs or overlays', () => {
     const focusSpy = vi.fn()
     render(<StatefulIslandHarness initialExpanded={false} focusSpy={focusSpy} />)
     const island = document.getElementById('inputbar')!
@@ -251,13 +252,49 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     })
     expect(island.classList.contains('is-collapsed')).toBe(true)
 
-    // External button holds focus -> Enter does NOT expand.
+    // Ordinary non-editable button focus never blocks the island: Space
+    // expands even while the button holds focus (the pointer-focus release
+    // normally clears such focus first; the island must not depend on that).
     const extBtn = screen.getByTestId('external-button')
     extBtn.focus()
+    const buttonSpaceEvent = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })
     act(() => {
-      extBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      extBtn.dispatchEvent(buttonSpaceEvent)
+    })
+    expect(buttonSpaceEvent.defaultPrevented).toBe(true)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+
+    // Collapse again; Enter on the same focused button also expands.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     expect(island.classList.contains('is-collapsed')).toBe(true)
+
+    extBtn.focus()
+    const buttonEnterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    act(() => {
+      extBtn.dispatchEvent(buttonEnterEvent)
+    })
+    expect(buttonEnterEvent.defaultPrevented).toBe(true)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    expect(focusSpy).toHaveBeenCalledTimes(2)
+
+    // Collapse again; an open overlay blocks expansion.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+
+    const overlayHost = document.createElement('div')
+    overlayHost.className = 'ant-popover'
+    document.body.appendChild(overlayHost)
+    const overlaySpaceEvent = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })
+    act(() => {
+      window.dispatchEvent(overlaySpaceEvent)
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+    overlayHost.remove()
 
     // Focus returns to body -> Space expands and prevents default scroll.
     extBtn.blur()
@@ -267,7 +304,7 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     })
     expect(spaceEvent.defaultPrevented).toBe(true)
     expect(island.classList.contains('is-collapsed')).toBe(false)
-    expect(focusSpy).toHaveBeenCalledTimes(1)
+    expect(focusSpy).toHaveBeenCalledTimes(3)
 
     // Collapse again, then Enter expands.
     act(() => {

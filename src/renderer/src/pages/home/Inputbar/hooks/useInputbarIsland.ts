@@ -1,4 +1,8 @@
-import { type MarkedKeyboardEvent, TOOL_POPOVER_ESCAPE_CONSUMED } from '@renderer/utils/toolPopoverEscape'
+import {
+  INPUTBAR_ISLAND_ESCAPE_RESERVED,
+  type MarkedKeyboardEvent,
+  TOOL_POPOVER_ESCAPE_CONSUMED
+} from '@renderer/utils/toolPopoverEscape'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 const INTERACTIVE_OVERLAY_SELECTOR =
@@ -7,9 +11,6 @@ const INTERACTIVE_OVERLAY_SELECTOR =
 const OVERLAY_HOST_SELECTOR =
   '.ant-popover, .ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-modal-root, .ant-drawer-open, .topview-fullscreen-container'
 
-const INTERACTIVE_OR_EDITABLE_SELECTOR =
-  'input, textarea, select, button, a[href], summary, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="textbox"], [role="combobox"], .cm-editor'
-
 const EDITABLE_SELECTOR =
   'input, textarea, select, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], .cm-editor'
 
@@ -17,13 +18,6 @@ function isEditableElement(el: Element | null): boolean {
   if (!el) return false
   if (el instanceof HTMLElement && el.isContentEditable) return true
   return Boolean(el.closest(EDITABLE_SELECTOR))
-}
-
-function isInteractiveOrEditableTarget(el: Element | null, capsuleEl: HTMLElement | null): boolean {
-  if (!el) return false
-  if (capsuleEl && capsuleEl.contains(el)) return false
-  if (el instanceof HTMLElement && el.isContentEditable) return true
-  return Boolean(el.closest(INTERACTIVE_OR_EDITABLE_SELECTOR))
 }
 
 function hasOpenOverlay(): boolean {
@@ -156,46 +150,70 @@ export function useInputbarIsland({
 
   // Keyboard shortcuts:
   // - Expanded: Escape (after IME / ToolPopover / ContentSearch / modal guards) collapses.
-  // - Collapsed: Space / Enter (when no other input, button, or overlay holds focus) expands.
+  // - Collapsed: plain Space / Enter expands. Ordinary non-editable focus
+  //   (buttons, triggers) never blocks it — only a real editing target,
+  //   an open overlay, IME/composition, repeat, or modifiers do.
   useEffect(() => {
+    // Shared Escape-collapse predicate for the capture reservation and the
+    // bubble action below. Both phases apply identical guards so the island
+    // reserves exactly the events it will collapse on — never suppressing
+    // the edit-mode layer otherwise. The popover marker is deliberately NOT
+    // read here: popover-vs-island capture order is unreliable, so the
+    // island always reserves and yields to a popover owner at bubble time.
+    const shouldCollapseOnEscape = (event: KeyboardEvent): boolean => {
+      if (event.key !== 'Escape' && event.key !== 'Esc') return false
+      if (event.isComposing || event.keyCode === 229) return false
+      if (!isExpandedRef.current) return false
+      if (hasOpenOverlay() || document.querySelector('[data-testid="content-search-host"]')) return false
+      const active = document.activeElement instanceof Element ? document.activeElement : null
+      if (active && !islandRef.current?.contains(active) && isEditableElement(active)) return false
+      return true
+    }
+    // Capture-phase reservation: runs before every window bubble listener
+    // regardless of registration order, so the edit-mode layer always sees
+    // it. Never preventDefault / stopPropagation here: target handlers run
+    // after capture and must stay unaffected.
+    const handleKeyDownCapture = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (!shouldCollapseOnEscape(event)) return
+      ;(event as MarkedKeyboardEvent)[INPUTBAR_ISLAND_ESCAPE_RESERVED] = true
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
-
       if (isExpandedRef.current) {
         if (event.key !== 'Escape' && event.key !== 'Esc') return
+        // A popover-owned Escape (capture marker) closes the popover only:
+        // this reservation yields even though capture already reserved it.
         if ((event as MarkedKeyboardEvent)[TOOL_POPOVER_ESCAPE_CONSUMED]) return
-        if (hasOpenOverlay() || document.querySelector('[data-testid="content-search-host"]')) return
-
-        const active = document.activeElement instanceof Element ? document.activeElement : null
-        if (active && !islandRef.current?.contains(active) && isEditableElement(active)) return
-
+        if (!shouldCollapseOnEscape(event)) return
         event.preventDefault()
         collapse({ blurActive: true })
         return
       }
-
       const isSpace = event.key === ' ' || event.code === 'Space'
       const isEnter = event.key === 'Enter'
       if (!isSpace && !isEnter) return
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       if (hasOpenOverlay() || document.querySelector('[data-testid="content-search-host"]')) return
-
       const active = document.activeElement instanceof Element ? document.activeElement : null
       const target = event.target instanceof Element ? event.target : null
-      if (
-        isInteractiveOrEditableTarget(active, capsuleRef.current) ||
-        isInteractiveOrEditableTarget(target, capsuleRef.current)
-      ) {
+      // Ordinary non-editable focus (buttons, triggers) never blocks the
+      // island: only a real editing target does. The pointer-focus release in
+      // the native default policy normally clears such focus first; this keeps
+      // Space/Enter working even when it has not run yet.
+      if (isEditableElement(active) || isEditableElement(target)) {
         return
       }
-
       event.preventDefault()
       event.stopPropagation()
       expandAndFocus()
     }
-
+    window.addEventListener('keydown', handleKeyDownCapture, true)
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDownCapture, true)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
   }, [capsuleRef, collapse, expandAndFocus, islandRef])
 
   return {

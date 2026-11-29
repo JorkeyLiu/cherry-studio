@@ -14,6 +14,7 @@ import { CodeStyleProvider } from './context/CodeStyleProvider'
 import { NotificationProvider } from './context/NotificationProvider'
 import StyleSheetManager from './context/StyleSheetManager'
 import { ThemeProvider } from './context/ThemeProvider'
+import { installNativeKeyboardDefaultPolicy } from './nativeKeyboardDefaultPolicy'
 import Router from './Router'
 import {
   normalizeSidebarWidth,
@@ -60,6 +61,9 @@ function SidebarWidthInitializer() {
 
 function App(): React.ReactElement {
   logger.info('App initialized')
+  // Single central keyboard/focus policy: app handlers run untouched, and a
+  // same-dispatch bubble finalizer suppresses only unconsumed native defaults.
+  useEffect(() => installNativeKeyboardDefaultPolicy(), [])
 
   return (
     <Provider store={store}>
