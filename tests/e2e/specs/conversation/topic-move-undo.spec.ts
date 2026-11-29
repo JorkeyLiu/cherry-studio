@@ -25,7 +25,7 @@ async function getState(page: Page) {
   return page.evaluate(() => {
     const state = (window as any).store.getState()
     const assistants = state.assistants.assistants
-    const activeTopic = state.runtime.chat.activeTopic
+    const activeTopicId = state.messages?.currentTopicId || ''
     return {
       assistants: assistants.map((assistant: any) => ({
         id: assistant.id,
@@ -33,7 +33,7 @@ async function getState(page: Page) {
         topicIds: (assistant.topics || []).map((topic: any) => topic.id),
         topics: (assistant.topics || []).map((topic: any) => ({ id: topic.id, name: topic.name }))
       })),
-      activeTopicId: activeTopic?.id || ''
+      activeTopicId
     }
   })
 }
@@ -88,7 +88,7 @@ async function createTopicFromUI(page: Page, assistantId: string, expectedCount:
     ({ assistantId, expectedCount }) => {
       const state = (window as any).store?.getState()
       const assistant = state?.assistants?.assistants?.find((item: any) => item.id === assistantId)
-      return (state?.runtime?.chat?.activeTopic?.id || '') !== '' && (assistant?.topics?.length || 0) >= expectedCount
+      return (state?.messages?.currentTopicId || '') !== '' && (assistant?.topics?.length || 0) >= expectedCount
     },
     { assistantId, expectedCount }
   )

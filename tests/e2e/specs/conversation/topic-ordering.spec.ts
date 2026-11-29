@@ -449,7 +449,7 @@ async function activateTopic(page: Page, topicId: string): Promise<void> {
   await page.waitForFunction(
     (id: string) => {
       const s = (window as any).store.getState()
-      return s.runtime?.chat?.activeTopic?.id === id
+      return s.messages?.currentTopicId === id
     },
     topicId,
     { timeout: 20000 }
@@ -1043,7 +1043,7 @@ test.describe('topic list ordering', () => {
       await activateTopic(page, ids.t1)
       await page.waitForTimeout(500)
       expect(await reduxTopicIds(page, assistantId)).toEqual(before)
-      const active = await page.evaluate(() => (window as any).store.getState().runtime?.chat?.activeTopic?.id ?? null)
+      const active = await page.evaluate(() => (window as any).store.getState().messages?.currentTopicId ?? null)
       expect(active).toBe(ids.t1)
     })
 

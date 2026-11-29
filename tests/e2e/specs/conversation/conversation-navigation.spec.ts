@@ -1830,7 +1830,7 @@ test.describe('conversation navigation redesign', () => {
           return {
             count: ids.length,
             loading: s?.messages?.loadingByTopic?.[id] ?? null,
-            activeMatch: (s?.runtime?.chat?.activeTopic?.id ?? null) === id,
+            activeMatch: (s?.messages?.currentTopicId ?? null) === id,
             msgStatus,
             blockStatus
           }
