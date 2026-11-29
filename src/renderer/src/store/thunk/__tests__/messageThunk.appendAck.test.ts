@@ -252,21 +252,24 @@ describe('sendMessage append acknowledgment publication', () => {
     const { sendMessage } = await import('../messageThunk')
     const dispatch = vi.fn()
     const getState = () => storeState as never
+    const userBlocks = [{ id: 'block-1', messageId: 'user-1', type: 'main_text', content: 'hi' }]
 
-    await sendMessage(createUserMessage(), [], makeAssistant() as never, 't-1')(dispatch, getState)
+    await sendMessage(createUserMessage(), userBlocks as never, makeAssistant() as never, 't-1')(dispatch, getState)
 
     // Both appends address the captured main route explicitly.
     expect(mocks.appendMessage).toHaveBeenCalledTimes(2)
     expect(appendRoutes()).toEqual([null, null])
 
-    // One atomic row + capability commit per acknowledgment.
+    // One atomic row + capability commit per acknowledgment; the user blocks
+    // ride the same commit (no separate block dispatch follows).
     expect(mocks.applyAppendAck).toHaveBeenCalledTimes(2)
     expect(mocks.applyAppendAck.mock.calls[0][0]).toEqual({
       topicId: 't-1',
       route: null,
       message: expect.objectContaining({ id: 'user-1' }),
       createdMessageIds: ['user-1'],
-      mutableMessageIds: ['user-1']
+      mutableMessageIds: ['user-1'],
+      blocks: userBlocks
     })
     expect(mocks.applyAppendAck.mock.calls[1][0]).toEqual({
       topicId: 't-1',
@@ -275,6 +278,7 @@ describe('sendMessage append acknowledgment publication', () => {
       createdMessageIds: ['asst-t-1-1'],
       mutableMessageIds: ['asst-t-1-1']
     })
+    expect(mocks.upsertManyBlocks).not.toHaveBeenCalled()
 
     // No reload or unguarded add heals this path.
     expect(mocks.fetchMessagesWindow).not.toHaveBeenCalled()

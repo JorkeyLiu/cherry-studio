@@ -46,7 +46,7 @@ import editMode from './editMode'
 import inputToolsReducer from './inputTools'
 import knowledge from './knowledge'
 import llm from './llm'
-import messageBlocksReducer from './messageBlock'
+import messageBlocksReducer, { upsertManyBlocks } from './messageBlock'
 import migrate from './migrate'
 import newMessagesReducer from './newMessage'
 import { setNotesPath } from './note'
@@ -536,6 +536,50 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
         segmentAffected = ids
         shouldInvalidateSegments = ids.length > 0
       }
+    }
+  }
+
+  // Atomic single-append row + block projection: one dispatch installs the
+  // loaded row/capability (messages slice) and its associated blocks
+  // (messageBlocks slice) with no intermediate frame. Empty/absent `blocks`
+  // short-circuits above (row-only commit, zero extra work); otherwise the
+  // row commits first via `appReducer`, then the blocks commit through the
+  // inner `appReducer` (never a recursive `rootReducer`) with the same
+  // `upsertManyBlocks` action, inheriting its stale-status filter.
+  // Fail-closed: a missing/invalid topic/message, a stored resident route
+  // mismatch (same guard as the row reducer), or any block whose `messageId`
+  // is not the committed row writes no blocks.
+  if (action?.type === 'newMessages/applyAppendAcknowledgment') {
+    const blocks = action?.payload?.blocks
+    if (Array.isArray(blocks) && blocks.length > 0) {
+      const nextStatePre = appReducer(state, action)
+      try {
+        const payload = action.payload as {
+          topicId?: unknown
+          route?: unknown
+          message?: { id?: unknown }
+        }
+        const topicId = typeof payload.topicId === 'string' && payload.topicId.length > 0 ? payload.topicId : null
+        const messageId =
+          payload.message && typeof payload.message.id === 'string' && payload.message.id.length > 0
+            ? payload.message.id
+            : null
+        const route = (payload.route ?? null) as string | null
+        const owned =
+          topicId !== null &&
+          messageId !== null &&
+          (blocks as Array<{ messageId?: unknown }>).every((b) => !!b && b.messageId === messageId)
+        const routes = ((state as any)?.messages?.mutableRouteByTopic ?? {}) as Record<string, string | null>
+        const routeOk =
+          topicId !== null &&
+          (!Object.prototype.hasOwnProperty.call(routes, topicId) || (routes[topicId] ?? null) === route)
+        if (owned && routeOk) {
+          return maintainTopicActivity(state, appReducer(nextStatePre, upsertManyBlocks(blocks)) as any, action)
+        }
+      } catch {
+        // Fail-closed: a malformed atomic patch never breaks the row commit.
+      }
+      return maintainTopicActivity(state, nextStatePre as any, action)
     }
   }
 
