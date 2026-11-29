@@ -72,11 +72,6 @@ export interface RouteScopedSegmentsResult {
   ) => void
 }
 
-interface TopicWithUpdatedAt {
-  id: string
-  updatedAt?: string
-}
-
 /**
  * Chrome-relevant identity of a topic's ACCEPTED segment catalog.
  *
@@ -185,16 +180,12 @@ export function useRouteScopedSegments(topicId: string): RouteScopedSegmentsResu
   const activeBranchId = useAppSelector((state) => selectActiveBranchId(state, topicId))
   const topicUpdatedAt = useAppSelector((state) => {
     if (!topicId) return undefined
-    const assistants = (
+    const byTopic = (
       state as {
-        assistants?: { assistants?: Array<{ topics?: TopicWithUpdatedAt[] }> }
+        topicActivity?: { updatedAtByTopic?: Record<string, string> }
       }
-    )?.assistants?.assistants
-    for (const assistant of assistants ?? []) {
-      const topic = assistant.topics?.find((candidate) => candidate.id === topicId)
-      if (topic) return topic.updatedAt
-    }
-    return undefined
+    )?.topicActivity?.updatedAtByTopic
+    return byTopic?.[topicId]
   })
   const appStore = useAppStore()
   const historyReference = useAppSelector((state) => selectHistoryReferenceForTopic(state, topicId))

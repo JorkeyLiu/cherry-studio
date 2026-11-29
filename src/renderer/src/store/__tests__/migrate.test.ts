@@ -2601,4 +2601,72 @@ describe('store migrations', () => {
       expect(migrated.settings.workspaceSidebarWidth).toBe(600)
     })
   })
+  describe('migration 232: topic-activity decoupling seed', () => {
+    const legacyState = (assistants: unknown, topicActivity?: unknown) => ({
+      assistants: { assistants },
+      ...(topicActivity !== undefined ? { topicActivity } : {}),
+      _persist: { version: 231, rehydrated: false }
+    })
+
+    it('copies legacy topic updatedAt values into the new slice and keeps the old fields', async () => {
+      const migrated: any = await migrate(
+        legacyState([
+          {
+            id: 'a1',
+            topics: [
+              { id: 't1', updatedAt: '2026-01-01T00:00:00.000Z' },
+              { id: 't2', updatedAt: '2026-02-01T00:00:00.000Z' }
+            ]
+          }
+        ]) as any,
+        232
+      )
+      expect(migrated.topicActivity.updatedAtByTopic).toEqual({
+        t1: '2026-01-01T00:00:00.000Z',
+        t2: '2026-02-01T00:00:00.000Z'
+      })
+      expect(migrated.assistants.assistants[0].topics[0].updatedAt).toBe('2026-01-01T00:00:00.000Z')
+    })
+
+    it('never overwrites an already-seeded activity value', async () => {
+      const migrated: any = await migrate(
+        legacyState([{ id: 'a1', topics: [{ id: 't1', updatedAt: '2026-01-01T00:00:00.000Z' }] }], {
+          updatedAtByTopic: { t1: '2026-03-01T00:00:00.000Z' }
+        }) as any,
+        232
+      )
+      expect(migrated.topicActivity.updatedAtByTopic.t1).toBe('2026-03-01T00:00:00.000Z')
+    })
+
+    it('tolerates missing and malformed containers', async () => {
+      const migrated: any = await migrate(
+        legacyState([
+          {
+            id: 'a1',
+            topics: [
+              null,
+              { id: '', updatedAt: 'x' },
+              { id: 'ok' },
+              { id: 't1', updatedAt: '2026-01-01T00:00:00.000Z' }
+            ]
+          },
+          null,
+          { id: 'a2' }
+        ]) as any,
+        232
+      )
+      expect(migrated.topicActivity.updatedAtByTopic).toEqual({ t1: '2026-01-01T00:00:00.000Z' })
+      const empty: any = await migrate(legacyState([]) as any, 232)
+      expect(empty.topicActivity.updatedAtByTopic).toEqual({})
+      const missing: any = await migrate({ _persist: { version: 231, rehydrated: false } } as any, 232)
+      expect(missing.topicActivity.updatedAtByTopic).toEqual({})
+    })
+
+    it('is idempotent', async () => {
+      const state = legacyState([{ id: 'a1', topics: [{ id: 't1', updatedAt: '2026-01-01T00:00:00.000Z' }] }])
+      const first: any = await migrate(state as any, 232)
+      const second: any = await migrate(first, 232)
+      expect(second.topicActivity.updatedAtByTopic).toEqual({ t1: '2026-01-01T00:00:00.000Z' })
+    })
+  })
 })

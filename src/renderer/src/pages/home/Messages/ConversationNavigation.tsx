@@ -292,9 +292,7 @@ const ConversationNavigation: FC<ConversationNavigationProps> = ({
   }, [topicId, activeBranchId, fetchSnapshot])
 
   const topicUpdatedAt = useSelector((state: RootState) =>
-    topicId
-      ? state.assistants.assistants.flatMap((a) => a.topics ?? []).find((topic) => topic.id === topicId)?.updatedAt
-      : undefined
+    topicId ? state.topicActivity.updatedAtByTopic[topicId] : undefined
   )
 
   // 2) authority mutation metadata: refetch when the current topic's

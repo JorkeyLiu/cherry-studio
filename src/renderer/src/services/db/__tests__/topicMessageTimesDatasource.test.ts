@@ -16,8 +16,8 @@ const { mockDispatch, mockNoteTopicMessageWrite, mockPrepareTopicMessageWrite } 
   mockPrepareTopicMessageWrite: vi.fn(async () => {})
 }))
 vi.mock('@renderer/store', () => ({ default: { dispatch: mockDispatch } }))
-vi.mock('@renderer/store/assistants', () => ({
-  updateTopicUpdatedAt: vi.fn((p: any) => ({ type: 'assistants/updateTopicUpdatedAt', payload: p }))
+vi.mock('@renderer/store/topicActivity', () => ({
+  updateTopicUpdatedAt: vi.fn((p: any) => ({ type: 'topicActivity/updateTopicUpdatedAt', payload: p }))
 }))
 vi.mock('@renderer/services/topicMessageTimes', () => ({
   noteTopicMessageWrite: mockNoteTopicMessageWrite,
@@ -141,10 +141,13 @@ describe('SqliteMessageDataSource — message write seam', () => {
     await ds.appendMessage('t1', { id: 'm1' } as any, [])
 
     // The existing Redux timestamp bookkeeping is untouched...
+    // The existing Redux timestamp bookkeeping is untouched: one dispatch of
+    // the topicActivity action; payload carries prepare's updatedAt, so match
+    // the topicId only.
     expect(mockDispatch).toHaveBeenCalledTimes(1)
     expect(mockDispatch).toHaveBeenCalledWith({
-      type: 'assistants/updateTopicUpdatedAt',
-      payload: { topicId: 't1' }
+      type: 'topicActivity/updateTopicUpdatedAt',
+      payload: expect.objectContaining({ topicId: 't1' })
     })
     // ...and the ordering service is told about the write, once, after the
     // pre-write preparation for the same topic.

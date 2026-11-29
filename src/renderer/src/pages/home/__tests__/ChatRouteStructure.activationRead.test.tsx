@@ -123,6 +123,7 @@ import {
   selectResidentEntry
 } from '@renderer/store/residentRegistry'
 import { dispatchDeferredRouteWindowRead } from '@renderer/store/thunk/messageThunk'
+import { updateTopicUpdatedAt } from '@renderer/store/topicActivity'
 
 import { ChatRouteStructureProvider, useChatRouteStructure } from '../ChatRouteStructure'
 
@@ -454,7 +455,7 @@ describe('topic activation read ownership (republication and route currency)', (
     // Same-ID metadata update: the existing same-route authority refresh owns
     // its debounced re-read; the activation read is never re-dispatched.
     act(() => {
-      store.dispatch({ type: 'assistants/updateTopicUpdatedAt', payload: { topicId: TOPIC } })
+      store.dispatch(updateTopicUpdatedAt({ topicId: TOPIC }))
     })
     await waitFor(() => expect(readCount()).toBe(2), WAIT)
     expect(requests()[1]).toMatchObject({ kind: 'latest', limit: ROUTE_STRUCTURE_WINDOW_LIMIT })

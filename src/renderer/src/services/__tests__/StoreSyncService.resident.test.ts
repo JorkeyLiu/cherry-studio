@@ -16,12 +16,13 @@ describe('StoreSyncService resident lifecycle', () => {
   it('syncList topicSegments/ is broadcast but resident/ is not, preserving projection without syncing per-window registry', async () => {
     const { default: storeSyncService } = await import('../StoreSyncService')
     storeSyncService.setOptions({
-      syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/']
+      syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/', 'topicActivity/']
     })
     const shouldSync = (storeSyncService as any).shouldSyncAction.bind(storeSyncService)
     expect(shouldSync('topicSegments/replaceSegmentsForTopic')).toBe(true)
     expect(shouldSync('topicSegments/loadSegments')).toBe(true)
     expect(shouldSync('topicSegments/removeSegment')).toBe(true)
+    expect(shouldSync('topicActivity/updateTopicUpdatedAt')).toBe(true)
     expect(shouldSync('resident/jointPublishComplete')).toBe(false)
     expect(shouldSync('residentRegistry/bumpGeneration')).toBe(false)
     expect(shouldSync('residentRegistry/invalidateForDeletion')).toBe(false)
@@ -61,7 +62,9 @@ describe('StoreSyncService resident lifecycle', () => {
     expect(dispatched).toContain('resident/jointPublishComplete')
     expect(dispatched).toContain('topicSegments/replaceSegmentsForTopic')
     const { default: svc } = await import('../StoreSyncService')
-    svc.setOptions({ syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/'] })
+    svc.setOptions({
+      syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/', 'topicActivity/']
+    })
     const shouldSync = (svc as any).shouldSyncAction.bind(svc)
     expect(dispatched.filter((t) => shouldSync(t))).toEqual(['topicSegments/replaceSegmentsForTopic'])
     expect(dispatched.filter((t) => !shouldSync(t))).toContain('resident/jointPublishComplete')
@@ -72,7 +75,7 @@ describe('StoreSyncService resident lifecycle', () => {
     const { publishResidentComplete } = await import('@renderer/store/residentRegistry')
     const { replaceSegmentsForTopic } = await import('@renderer/store/topicSegment')
     storeSyncService.setOptions({
-      syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/']
+      syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/', 'topicActivity/']
     })
     const onUpdateSpy = vi.fn()
     ;(window as any).api = {
@@ -120,6 +123,15 @@ describe('StoreSyncService resident lifecycle', () => {
     expect(next).toHaveBeenCalledTimes(1)
     expect(onUpdateSpy).not.toHaveBeenCalled()
 
+    // topicActivity syncable action MUST sync via middleware (prepare timestamp rides the broadcast)
+    next.mockClear()
+    onUpdateSpy.mockClear()
+    const { updateTopicUpdatedAt } = await import('@renderer/store/topicActivity')
+    invoke(updateTopicUpdatedAt({ topicId }) as any)
+    expect(next).toHaveBeenCalledTimes(1)
+    expect(onUpdateSpy).toHaveBeenCalledTimes(1)
+    expect(onUpdateSpy.mock.calls[0][0].type).toBe('topicActivity/updateTopicUpdatedAt')
+
     // cleanup
     ;(window as any).api = undefined
   })
@@ -131,7 +143,7 @@ describe('StoreSyncService resident lifecycle', () => {
     const { bumpGeneration, publishResidentComplete } = await import('@renderer/store/residentRegistry')
     const { default: storeSyncService } = await import('../StoreSyncService')
     storeSyncService.setOptions({
-      syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/']
+      syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/', 'topicActivity/']
     })
     // residentRegistry must stay off the sync list
     const shouldSync = (storeSyncService as any).shouldSyncAction.bind(storeSyncService)

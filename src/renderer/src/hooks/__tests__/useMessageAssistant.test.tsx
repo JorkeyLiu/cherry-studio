@@ -1,31 +1,26 @@
 /**
  * useMessageAssistant narrow-subscription isolation (real store + real hooks).
  *
- * Root fact (real reducer): `updateTopicUpdatedAt` is an Immer nested draft
- * assign that produces a new topic -> topics array -> assistant reference
- * even for a pure timestamp bump, so the whole-assistant subscription in
- * `useAssistant` invalidates EVERY mounted consumer on every ordinary send.
- * The narrow `useMessageAssistant` projection (configuration only, no
- * topics) must stay reference-stable across exactly those writes while the
- * old hook fires, and must invalidate on every real configuration change
- * (settings/name/model/default-model fallback). The original `useAssistant`
- * keeps full topic behavior for sidebar/topic management.
+ * Root fact (real reducers): `updateTopicUpdatedAt` lives in the
+ * `topicActivity` slice and never touches the assistants slice, so an
+ * ordinary send bumps the per-topic activity clock without producing a new
+ * topic -> topics array -> assistant reference at all. The narrow
+ * `useMessageAssistant` projection (configuration only, no topics) stays
+ * reference-stable across exactly those writes while the old hook fires on
+ * real topic-array writes, and must invalidate on every real configuration
+ * change (settings/name/model/default-model fallback). The original
+ * `useAssistant` keeps full topic behavior for sidebar/topic management.
  *
- * No store mocking: a real configureStore with the real assistants + llm
- * reducers and real react-redux subscription; only side-effect services
- * (SQLite topic lifecycle, TopicManager) are stubbed and never invoked.
+ * No store mocking: a real configureStore with the real assistants + llm +
+ * topicActivity reducers and real react-redux subscription; only side-effect
+ * services (SQLite topic lifecycle, TopicManager) are stubbed and never invoked.
  */
 import { configureStore } from '@reduxjs/toolkit'
 import { DEFAULT_CONTEXTCOUNT, DEFAULT_TEMPERATURE } from '@renderer/config/constant'
 import type { AssistantDefaults } from '@renderer/services/assistantDefaults'
-import assistantsReducer, {
-  addTopic,
-  setModel,
-  updateAssistant,
-  updateTopic,
-  updateTopicUpdatedAt
-} from '@renderer/store/assistants'
+import assistantsReducer, { addTopic, setModel, updateAssistant, updateTopic } from '@renderer/store/assistants'
 import llmReducer, { setDefaultModel } from '@renderer/store/llm'
+import topicActivityReducer, { updateTopicUpdatedAt } from '@renderer/store/topicActivity'
 import type { Assistant, Model, Topic } from '@renderer/types'
 import { act, render } from '@testing-library/react'
 import { Provider } from 'react-redux'
@@ -97,7 +92,7 @@ function makeAssistant(extra?: Partial<Assistant>): Assistant {
 function buildStore(assistant: Assistant, defaultModel: Model | undefined) {
   const baseLlm = llmReducer(undefined, { type: '@@INIT' } as never)
   return configureStore({
-    reducer: { assistants: assistantsReducer, llm: llmReducer },
+    reducer: { assistants: assistantsReducer, llm: llmReducer, topicActivity: topicActivityReducer },
     preloadedState: {
       assistants: {
         // Complete AssistantDefaults baseline mirroring the current
@@ -177,29 +172,37 @@ const stripTopics = (assistant: Assistant) => {
 }
 
 describe('useMessageAssistant narrow subscription (real store)', () => {
-  it('updateTopicUpdatedAt replaces the whole assistant ref but leaves config identity intact', () => {
+  it('updateTopicUpdatedAt leaves assistants untouched and bumps only the activity clock', () => {
     const store = buildStore(makeAssistant(), GLOBAL_DEFAULT)
     const beforeAssistant = store.getState().assistants.assistants[0]
+    const beforeTopics = beforeAssistant.topics
 
     act(() => {
       store.dispatch(updateTopicUpdatedAt({ topicId: 't-1' }))
     })
 
     const afterAssistant = store.getState().assistants.assistants[0]
-    // Old whole-object subscription fires: new assistant + new topics array.
-    expect(afterAssistant).not.toBe(beforeAssistant)
-    expect(afterAssistant.topics).not.toBe(beforeAssistant.topics)
-    expect(afterAssistant.topics[0]).not.toBe(beforeAssistant.topics[0])
-    // The narrow projection is blind to it: every configuration field keeps
-    // its reference, so the presentation equality holds.
+    // Decoupled authority: the assistants slice is never touched by an
+    // activity bump — same assistant, topics array, and topic refs.
+    expect(afterAssistant).toBe(beforeAssistant)
+    expect(afterAssistant.topics).toBe(beforeTopics)
+    expect(afterAssistant.topics[0]).toBe(beforeTopics[0])
+    // The narrow projection is trivially blind to it: configuration identity
+    // holds because nothing in assistants changed.
     expect(isMessageAssistantConfigEqual(stripTopics(beforeAssistant), stripTopics(afterAssistant))).toBe(true)
     expect(afterAssistant.settings).toBe(beforeAssistant.settings)
     expect(afterAssistant.model).toBe(beforeAssistant.model)
     expect(afterAssistant.defaultModel).toBe(beforeAssistant.defaultModel)
     expect(afterAssistant.name).toBe(beforeAssistant.name)
+    // The activity clock is the only write: set, and distinct from the
+    // frozen legacy topic.updatedAt baseline.
+    const clock = store.getState().topicActivity.updatedAtByTopic['t-1']
+    expect(clock).toBeDefined()
+    expect(clock).not.toBe('2026-01-01T00:00:00.000Z')
+    expect(afterAssistant.topics[0].updatedAt).toBe('2026-01-01T00:00:00.000Z')
   })
 
-  it('ordinary send-shaped topic writes re-render the old hook but not the narrow consumer', () => {
+  it('activity bumps re-render nobody; real topic writes re-render only the old hook', () => {
     const store = buildStore(makeAssistant(), GLOBAL_DEFAULT)
     const { narrowSeen, wideSeen } = renderProbes(store)
     expect(narrowSeen).toHaveLength(1)
@@ -207,26 +210,28 @@ describe('useMessageAssistant narrow subscription (real store)', () => {
     const stableUpdater = narrowSeen[0].updateAssistantSettings
     const stableSetModel = narrowSeen[0].setModel
 
-    // Pure updatedAt bump: the per-send updateTopicUpdatedAt shape.
+    // Pure activity bump: neither consumer subscribes to the activity clock,
+    // so nobody re-renders — the send path no longer churns topic refs.
     act(() => {
       store.dispatch(updateTopicUpdatedAt({ topicId: 't-1' }))
     })
-    expect(wideSeen).toHaveLength(2)
+    expect(wideSeen).toHaveLength(1)
     expect(narrowSeen).toHaveLength(1)
+    expect(store.getState().topicActivity.updatedAtByTopic['t-1']).toBeDefined()
 
     // Topic rename: new topics array, configuration untouched.
     const renamed = { ...makeTopic('t-2'), name: 'Renamed topic' }
     act(() => {
       store.dispatch(updateTopic({ assistantId: 'asst-1', topic: renamed }))
     })
-    expect(wideSeen).toHaveLength(3)
+    expect(wideSeen).toHaveLength(2)
     expect(narrowSeen).toHaveLength(1)
 
     // Topic append: another send-shaped reference replacement.
     act(() => {
       store.dispatch(addTopic({ assistantId: 'asst-1', topic: makeTopic('t-3') }))
     })
-    expect(wideSeen).toHaveLength(4)
+    expect(wideSeen).toHaveLength(3)
     expect(narrowSeen).toHaveLength(1)
 
     // Dispatcher callbacks stay reference-stable across topic-only writes.
@@ -332,7 +337,10 @@ describe('useMessageAssistant narrow subscription (real store)', () => {
       store.dispatch(updateTopicUpdatedAt({ topicId: 't-1' }))
     })
     const topics = store.getState().assistants.assistants[0].topics
-    expect(topics.find((topic) => topic.id === 't-1')?.updatedAt).not.toBe('2026-01-01T00:00:00.000Z')
+    // Legacy topic.updatedAt is frozen; the activity clock carries the bump.
+    expect(topics.find((topic) => topic.id === 't-1')?.updatedAt).toBe('2026-01-01T00:00:00.000Z')
+    expect(store.getState().topicActivity.updatedAtByTopic['t-1']).toBeDefined()
+    expect(store.getState().topicActivity.updatedAtByTopic['t-1']).not.toBe('2026-01-01T00:00:00.000Z')
     expect(topics).toHaveLength(3)
   })
 })

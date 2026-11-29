@@ -7,7 +7,7 @@ vi.mock('@logger', () => ({
 const { mocks } = vi.hoisted(() => ({
   mocks: {
     insertMessageGroups: vi.fn(),
-    updateTopicUpdatedAt: vi.fn((p: unknown) => ({ type: 'assistants/updateTopicUpdatedAt', payload: p }))
+    updateTopicUpdatedAt: vi.fn((p: unknown) => ({ type: 'topicActivity/updateTopicUpdatedAt', payload: p }))
   }
 }))
 
@@ -15,7 +15,7 @@ vi.mock('@renderer/store', () => ({
   default: { dispatch: vi.fn(), getState: vi.fn() }
 }))
 
-vi.mock('@renderer/store/assistants', () => ({
+vi.mock('@renderer/store/topicActivity', () => ({
   updateTopicUpdatedAt: mocks.updateTopicUpdatedAt
 }))
 

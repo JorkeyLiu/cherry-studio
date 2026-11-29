@@ -62,6 +62,7 @@ import runtime from './runtime'
 import settings from './settings'
 import shortcuts from './shortcuts'
 import tabs from './tabs'
+import topicActivity from './topicActivity'
 import topicBranch, { topicBranchPersistTransform } from './topicBranch'
 import topicSegment from './topicSegment'
 import translate from './translate'
@@ -86,6 +87,7 @@ const appReducer = combineReducers({
   clipboard,
   editMode,
   undoStack,
+  topicActivity,
   topicBranch,
   topicSegments: topicSegment,
   residentRegistry: residentRegistryReducer
@@ -214,6 +216,103 @@ function areJointSegmentsIdentical(state: any, topicId: string, incoming: any[])
     return true
   } catch {
     return false
+  }
+}
+/**
+ * Topic-activity atomic maintenance.
+ *
+ * `topicActivity.updatedAtByTopic` is the sole `updatedAt` authority, so
+ * `assistants/*` topic-array mutations keep it in sync in the same dispatch:
+ * no second state, no second dispatch. Deletion paths only drop keys; the
+ * original topic-deletion semantics are untouched.
+ */
+function collectAssistantTopicIds(rootState: any, assistantId: string): string[] {
+  if (typeof assistantId !== 'string' || assistantId.length === 0) return []
+  const assistants = rootState?.assistants?.assistants
+  if (!Array.isArray(assistants)) return []
+  const assistant = assistants.find((candidate: any) => candidate?.id === assistantId)
+  if (!assistant || !Array.isArray(assistant.topics)) return []
+  const ids: string[] = []
+  for (const topic of assistant.topics) {
+    if (topic && typeof topic.id === 'string' && topic.id.length > 0) ids.push(topic.id)
+  }
+  return ids
+}
+
+function hasTopicById(rootState: any, topicId: string): boolean {
+  const assistants = rootState?.assistants?.assistants
+  if (!Array.isArray(assistants)) return false
+  return assistants.some(
+    (assistant: any) => Array.isArray(assistant?.topics) && assistant.topics.some((topic: any) => topic?.id === topicId)
+  )
+}
+
+function maintainTopicActivity(prevState: any, appliedState: any, action: any): any {
+  const type = typeof action?.type === 'string' ? (action.type as string) : ''
+  const payload = action?.payload
+  let init: { id: string; updatedAt: string } | null = null
+  let bumpId: string | null = null
+  let dropIds: string[] | null = null
+  if (type === 'assistants/addTopic' || type === 'assistants/addTopicFromTrash') {
+    // addTopicFromTrash carries the same { assistantId, topic } payload shape
+    // as addTopic, so both seed the clock identically.
+    const topic = payload?.topic
+    if (topic && typeof topic.id === 'string' && topic.id.length > 0) {
+      init = {
+        id: topic.id,
+        updatedAt: typeof topic.updatedAt === 'string' ? topic.updatedAt : new Date().toISOString()
+      }
+    }
+  } else if (type === 'assistants/updateTopic') {
+    const topic = payload?.topic
+    if (topic && typeof topic.id === 'string' && topic.id.length > 0) {
+      bumpId = topic.id
+    }
+  } else if (type === 'assistants/removeTopic') {
+    const topic = payload?.topic
+    if (topic && typeof topic.id === 'string' && topic.id.length > 0) {
+      dropIds = [topic.id]
+    }
+  } else if (type === 'assistants/removeAllTopics') {
+    if (payload && typeof payload.assistantId === 'string') {
+      dropIds = collectAssistantTopicIds(prevState, payload.assistantId)
+    }
+  } else if (type === 'assistants/updateTopics') {
+    // Covers the remaining deletion path (e.g. clear-all replaces the whole
+    // array via `updateTopics`): drop activity keys whose topics are gone.
+    if (payload && typeof payload.assistantId === 'string' && Array.isArray(payload.topics)) {
+      const keep = new Set<string>()
+      for (const topic of payload.topics) {
+        if (topic && typeof topic.id === 'string') keep.add(topic.id)
+      }
+      dropIds = collectAssistantTopicIds(prevState, payload.assistantId).filter((id) => !keep.has(id))
+    }
+  } else {
+    // Wholesale writers (updateAssistants/updateAssistant) intentionally fall
+    // through here: current production callers never change the topicId set.
+    // If a future caller adds/removes topics through them, it must maintain
+    // the activity map (init/drop) in this function — do not extend logic here.
+    return appliedState
+  }
+  if (bumpId && !hasTopicById(appliedState, bumpId)) bumpId = null
+  if (!init && !bumpId && (!dropIds || dropIds.length === 0)) return appliedState
+  try {
+    const prevMap = appliedState?.topicActivity?.updatedAtByTopic
+    const updated: Record<string, string> = { ...prevMap }
+    if (init) updated[init.id] = init.updatedAt
+    if (bumpId) updated[bumpId] = new Date().toISOString()
+    if (dropIds) {
+      for (const id of dropIds) delete updated[id]
+    }
+    return {
+      ...appliedState,
+      topicActivity: {
+        ...appliedState?.topicActivity,
+        updatedAtByTopic: updated
+      }
+    }
+  } catch {
+    return appliedState
   }
 }
 
@@ -440,11 +539,11 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
     }
   }
 
-  const nextState = appReducer(state, action)
+  const nextState = maintainTopicActivity(state, appReducer(state, action), action)
 
   if (shouldInvalidateSegments && segmentAffected && segmentAffected.length > 0) {
     try {
-      const prevEntries = (nextState as any).residentRegistry?.entries ?? {}
+      const prevEntries = nextState.residentRegistry?.entries ?? {}
       const newEntries: Record<string, any> = { ...prevEntries }
       for (const tid of segmentAffected) {
         const prev = prevEntries[tid]
@@ -462,10 +561,10 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
       return {
         ...nextState,
         residentRegistry: {
-          ...(nextState as any).residentRegistry,
+          ...nextState.residentRegistry,
           entries: newEntries
         }
-      } as any
+      }
     } catch {
       // invalidation is best-effort; never break dispatch
     }
@@ -478,7 +577,7 @@ const persistedReducer = persistReducer<RootState>(
   {
     key: 'cherry-studio',
     storage,
-    version: 231,
+    version: 232,
     transforms: [topicBranchPersistTransform],
     blacklist: [
       'runtime',
@@ -509,7 +608,7 @@ const persistedReducer = persistReducer<RootState>(
  * Call storeSyncService.subscribe() in the window's entryPoint.tsx
  */
 storeSyncService.setOptions({
-  syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/']
+  syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/', 'topicActivity/']
 })
 
 /**

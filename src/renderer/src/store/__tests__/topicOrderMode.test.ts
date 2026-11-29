@@ -5,13 +5,8 @@
  * "by update time" position is driven exclusively by the latest message
  * instant observed at the message write seam (see topicMessageTimes tests).
  */
-import assistantsReducer, {
-  addTopic,
-  updateAssistant,
-  updateTopic,
-  updateTopics,
-  updateTopicUpdatedAt
-} from '@renderer/store/assistants'
+import assistantsReducer, { addTopic, updateAssistant, updateTopic, updateTopics } from '@renderer/store/assistants'
+import { updateTopicUpdatedAt } from '@renderer/store/topicActivity'
 import type { Topic, TopicOrderMode } from '@renderer/types'
 import { describe, expect, it } from 'vitest'
 
@@ -64,22 +59,22 @@ describe('assistant ordering preference and legacy compatibility', () => {
 
     const next = reduce(state, updateTopicUpdatedAt({ topicId: 'c' }))
     expect(topicIds(next)).toEqual(['p1', 'a', 'b', 'c'])
-    // The timestamp write itself still happens, and the persisted preference
-    // stays untouched (the one-time default initialization owns it, not a
-    // metadata reducer).
+    // The activity clock lives outside the assistants slice now: the legacy
+    // timestamp stays frozen and the persisted preference stays untouched
+    // (the one-time default initialization owns it, not a metadata reducer).
     const updated = topicsOf(next).find((item) => item.id === 'c')!
-    expect(updated.updatedAt).not.toBe(c.updatedAt)
+    expect(updated.updatedAt).toBe(c.updatedAt)
     expect(next.assistants[0].topicOrderMode).toBeUndefined()
   })
 })
 
 describe('topic metadata writes never reorder topics', () => {
-  it('updateTopicUpdatedAt bumps only the write clock, under both modes', () => {
+  it('an activity update never touches topic order or legacy timestamps, under both modes', () => {
     for (const mode of [undefined, 'manual', 'updated'] as const) {
       const state = mode ? stateWith(mode) : stateWith()
       const next = reduce(state, updateTopicUpdatedAt({ topicId: 'c' }))
       expect(topicIds(next)).toEqual(['p1', 'a', 'b', 'c'])
-      expect(topicsOf(next).find((item) => item.id === 'c')!.updatedAt).not.toBe(c.updatedAt)
+      expect(topicsOf(next).find((item) => item.id === 'c')!.updatedAt).toBe(c.updatedAt)
       // Other topics keep their own timestamps and position.
       expect(topicsOf(next).find((item) => item.id === 'a')!.updatedAt).toBe(a.updatedAt)
     }
