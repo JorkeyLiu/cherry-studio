@@ -366,6 +366,17 @@ const ChatInner: FC<Props> = (props) => {
     firstUpdateOrNoFirstUpdateHandler()
   }, [firstUpdateOrNoFirstUpdateHandler, setTimeoutTimer])
 
+  /**
+   * Outline navigation target: stable identity across Chat renders so the
+   * memoized MessageOutline is not invalidated by a per-render closure.
+   * Reads the live Messages handle through the stable ref - no reactive
+   * dependency - so `[]` is the complete dep list and navigation behavior
+   * (id forwarded to `scrollToMessageById`) is unchanged.
+   */
+  const handleOutlineNavigate = React.useCallback((id: string) => {
+    messagesRef.current?.scrollToMessageById(id)
+  }, [])
+
   const isFullscreen = useFullscreen()
   // Single source for the overlay band height: the mac traffic-light strip
   // (titlebar-area) outside fullscreen, navbar-height everywhere else.
@@ -438,7 +449,7 @@ const ChatInner: FC<Props> = (props) => {
                         <RouteScopedConversationNavigation
                           topicId={props.activeTopic.id}
                           readingAnchor={readingAnchor}
-                          onNavigate={(id) => messagesRef.current?.scrollToMessageById(id)}
+                          onNavigate={handleOutlineNavigate}
                           contextBoundaryMessageId={sharedContextInfo.boundaryMessageId ?? null}
                         />
                       )}
