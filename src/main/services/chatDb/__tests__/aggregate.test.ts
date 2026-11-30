@@ -525,10 +525,14 @@ describe('ChatDbAggregateService', () => {
     it('no-op for missing message (Dexie-compatible)', () => {
       const result = agg.updateMessageAndBlocks('nonexistent', { id: 'nonexistent-msg' } as any, [])
       expect(result.ok).toBe(true)
+      if (!isSuccess(result)) throw new Error('expected success')
       expect(okValue(result)).toEqual({
         affectedFileIds: [],
-        remainingReferenceCounts: {},
-        contextInvalidation: { scope: 'topics', topicIds: ['nonexistent'] }
+        remainingReferenceCounts: {}
+      })
+      expect(result.effects).toEqual({
+        closure: { scope: 'topics', topicIds: ['nonexistent'] },
+        navigation: { scope: 'topics', topicIds: ['nonexistent'] }
       })
       expect(() => validateChatDbResult('chatdb:update-message-and-blocks', result)).not.toThrow()
     })
@@ -613,11 +617,13 @@ describe('ChatDbAggregateService', () => {
       )
 
       expect(result.ok).toBe(true)
+      if (!isSuccess(result)) throw new Error('expected success')
       expect(okValue(result)).toEqual({
         affectedFileIds: ['file-same-message'],
-        remainingReferenceCounts: { 'file-same-message': 0 },
-        contextInvalidation: { scope: 'topics', topicIds: [topicId] }
+        remainingReferenceCounts: { 'file-same-message': 0 }
       })
+      expect(result.effects?.closure).toEqual({ scope: 'topics', topicIds: [topicId] })
+      expect(result.effects?.navigation).toEqual({ scope: 'topics', topicIds: [topicId] })
       expect(() => validateChatDbResult('chatdb:update-message-and-blocks', result)).not.toThrow()
       const fetched = okValue(agg.fetchMessages(topicId))
       expect(fetched.messages[0].content).toBe('Updated')
@@ -851,9 +857,7 @@ describe('ChatDbAggregateService', () => {
       expect(response.segmentSnapshots).toHaveLength(1)
       expect(response.segmentSnapshots[0].id).toBe(segId)
       expect(response.segmentSnapshots[0].messageIds).toEqual([u1.id, a1.id, u2.id])
-      expect(() =>
-        validateChatDbResult('chatdb:delete-messages-with-dependents', { ok: true, value: response })
-      ).not.toThrow()
+      expect(() => validateChatDbResult('chatdb:delete-messages-with-dependents', result)).not.toThrow()
 
       const fetched = okValue(agg.fetchMessages(topicId))
       expect(fetched.messages.map((m) => m.id)).toEqual([u2.id])
@@ -895,9 +899,7 @@ describe('ChatDbAggregateService', () => {
       const response = okValue(result)
       expect(response.deletedMessageIds).toEqual([u1.id, a1.id])
       expect(response.remainingUserMessageIds).toEqual([u2.id])
-      expect(() =>
-        validateChatDbResult('chatdb:delete-messages-with-dependents', { ok: true, value: response })
-      ).not.toThrow()
+      expect(() => validateChatDbResult('chatdb:delete-messages-with-dependents', result)).not.toThrow()
     })
 
     it('noncontiguous roots produce ordered restore groups with surviving anchors', () => {
@@ -922,9 +924,7 @@ describe('ChatDbAggregateService', () => {
       expect(response.restoreGroups[1].positionIndex).toBe(2)
       expect(response.restoreGroups[1].anchorMessageId).toBeNull()
       expect(response.restoreGroups[1].entries.map((e) => (e.message as Record<string, unknown>).id)).toEqual([u3.id])
-      expect(() =>
-        validateChatDbResult('chatdb:delete-messages-with-dependents', { ok: true, value: response })
-      ).not.toThrow()
+      expect(() => validateChatDbResult('chatdb:delete-messages-with-dependents', result)).not.toThrow()
 
       const fetched = okValue(agg.fetchMessages(topicId))
       expect(fetched.messages.map((m) => m.id)).toEqual([u2.id])
@@ -2285,23 +2285,22 @@ describe('ChatDbAggregateService', () => {
 
     it('upsert empty readback is null/null/0 consistent', () => {
       const topicId = `t-${uid()}`
-      const res = okValue(
-        agg.upsertSegment({
-          segmentId: `seg-${uid()}`,
-          topicId,
-          name: 'E',
-          messageIds: [],
-          color: null,
-          branchId: null
-        })
-      )
+      const upserted = agg.upsertSegment({
+        segmentId: `seg-${uid()}`,
+        topicId,
+        name: 'E',
+        messageIds: [],
+        color: null,
+        branchId: null
+      })
+      const res = okValue(upserted)
       expect(res.messageIds).toEqual([])
       expect(res.firstMessageId).toBeNull()
       expect(res.lastMessageId).toBeNull()
       expect(res.messageCount).toBe(0)
       expect(res.sortOrder).toBe(0)
       expect('color' in (res as unknown as Record<string, unknown>)).toBe(false)
-      expect(() => validateChatDbResult('chatdb:upsert-segment', { ok: true, value: res })).not.toThrow()
+      expect(() => validateChatDbResult('chatdb:upsert-segment', upserted)).not.toThrow()
     })
 
     it('semantic delete post catalog and undo snapshot carry authority fields', () => {
@@ -2320,7 +2319,8 @@ describe('ChatDbAggregateService', () => {
         messageIds: [u1.id as string, a1.id as string, u2.id as string],
         branchId: null
       })
-      const response = okValue(agg.deleteMessagesWithDependents(topicId, [u1.id as string]))
+      const deleteResult = agg.deleteMessagesWithDependents(topicId, [u1.id as string])
+      const response = okValue(deleteResult)
       expect(response.segments).toHaveLength(1)
       expect(response.segments[0].firstMessageId).toBe(u2.id)
       expect(response.segments[0].lastMessageId).toBe(u2.id)
@@ -2329,9 +2329,7 @@ describe('ChatDbAggregateService', () => {
       expect(response.segmentSnapshots[0].firstMessageId).toBe(u1.id)
       expect(response.segmentSnapshots[0].lastMessageId).toBe(u2.id)
       expect(response.segmentSnapshots[0].messageCount).toBe(3)
-      expect(() =>
-        validateChatDbResult('chatdb:delete-messages-with-dependents', { ok: true, value: response })
-      ).not.toThrow()
+      expect(() => validateChatDbResult('chatdb:delete-messages-with-dependents', deleteResult)).not.toThrow()
       expect(JSON.parse(JSON.stringify(response.segments))).toEqual(response.segments)
       expect(JSON.parse(JSON.stringify(response.segmentSnapshots))).toEqual(response.segmentSnapshots)
     })

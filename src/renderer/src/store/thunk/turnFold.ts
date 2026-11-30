@@ -1,6 +1,6 @@
-import { bumpAndInvalidate } from '@renderer/services/contextClosure'
 import { dbService } from '@renderer/services/db'
 
+import { withAuthorityHandled } from '../closureOwnership'
 import type { AppDispatch, RootState } from '../index'
 import { newMessagesActions } from '../newMessage'
 
@@ -20,8 +20,8 @@ import { newMessagesActions } from '../newMessage'
  *   flag set to the response state (an absent key is the unfolded state — the
  *   store never carries `folded: false`). Window-outside members are NOT
  *   injected; the next window read projects them.
- * - `bumpAndInvalidate` runs after the patch, because fold changes context
- *   participation without changing membership or ordering.
+ * - The success envelope's closure effect is consumed by the data source, so
+ *   this thunk commits its projection with `withAuthorityHandled`.
  * - This thunk is intentionally silent on the UI: it never toasts and never
  *   clears the selection. A failure throws, so the caller reports the failure
  *   for the operation the user actually asked for and keeps the selection.
@@ -44,9 +44,11 @@ export const setTurnFoldsThunk =
       for (const messageId of response.affectedMessageIds) {
         if (!loaded.has(messageId)) continue
         if (state.messages.entities[messageId] === undefined) continue
-        dispatch(newMessagesActions.updateMessage({ topicId, messageId, updates: { folded: projectionFold } }))
+        dispatch(
+          withAuthorityHandled(
+            newMessagesActions.updateMessage({ topicId, messageId, updates: { folded: projectionFold } })
+          )
+        )
       }
     }
-
-    bumpAndInvalidate(topicId, branchId)
   }

@@ -91,7 +91,8 @@ import type {
   UpsertSegmentRequest,
   UpsertSegmentResponse
 } from '@shared/chatDb'
-import { fail, ok } from '@shared/chatDb'
+import type { ChatDbMutationEffects } from '@shared/chatDb'
+import { fail, ok, withMutationEffects } from '@shared/chatDb'
 import { resetDiagnosticCounters } from '@shared/diagnostics/sendTiming'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -195,29 +196,45 @@ function failureResult(code = 'TEST_ERROR', message = 'test failure'): ChatDbRes
   return fail(code, message, false)
 }
 
-/** Main-issued creation acknowledgment for one appended message. */
+/** One conservative affected-topic set per projection consumer (never a revision). */
+function topicSet(...topicIds: string[]): ChatDbMutationEffects['closure'] {
+  return { scope: 'topics', topicIds }
+}
+
+/** Main-issued creation acknowledgment for one appended message (value + stamped envelope effects). */
 function ackResult(
   messageId: string,
   branchId: string | null = null,
   topicIds: string[] = ['topic-1']
 ): ChatDbResult<AppendMessageResponse> {
-  return ok({
-    topicId: topicIds[0],
-    branchId,
-    messageId,
-    createdMessageIds: [messageId],
-    mutableMessageIds: [messageId],
-    contextInvalidation: { scope: 'topics', topicIds }
-  })
+  return withMutationEffects(
+    ok({
+      topicId: topicIds[0],
+      branchId,
+      messageId,
+      createdMessageIds: [messageId],
+      mutableMessageIds: [messageId]
+    }),
+    {
+      closure: topicSet(...topicIds),
+      navigation: topicSet(...topicIds),
+      structure: topicSet(...topicIds)
+    }
+  )
 }
 
 /** Main-issued atomic update acknowledgment for one message + blocks write. */
 function updateAck(topicIds: string[] = ['topic-1']): ChatDbResult<UpdateMessageAndBlocksResponse> {
-  return ok({
-    affectedFileIds: [],
-    remainingReferenceCounts: {},
-    contextInvalidation: { scope: 'topics', topicIds }
-  })
+  return withMutationEffects(
+    ok({
+      affectedFileIds: [],
+      remainingReferenceCounts: {}
+    }),
+    {
+      closure: topicSet(...topicIds),
+      navigation: topicSet(...topicIds)
+    }
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -283,8 +300,7 @@ describe('SqliteMessageDataSource', () => {
         branchId: null,
         messageId: 'm-1',
         createdMessageIds: ['m-1'],
-        mutableMessageIds: ['m-1'],
-        contextInvalidation: { scope: 'topics', topicIds: ['topic-1'] }
+        mutableMessageIds: ['m-1']
       })
     })
 
@@ -333,11 +349,16 @@ describe('SqliteMessageDataSource', () => {
 
     it('updateMessageAndBlocks calls api.updateMessageAndBlocks (strips topicId/sortOrder)', async () => {
       api.updateMessageAndBlocks.mockResolvedValue(
-        successResult({
-          affectedFileIds: [],
-          remainingReferenceCounts: {},
-          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] }
-        })
+        withMutationEffects(
+          ok({
+            affectedFileIds: [],
+            remainingReferenceCounts: {}
+          }),
+          {
+            closure: topicSet('topic-1'),
+            navigation: topicSet('topic-1')
+          }
+        )
       )
       const msgUpdates = { id: 'm-1', topicId: 't-1', sortOrder: 5, content: 'updated' } as any
       await ds.updateMessageAndBlocks('topic-1', msgUpdates, [])
@@ -351,7 +372,12 @@ describe('SqliteMessageDataSource', () => {
 
     it('selectAnswerMessage calls api.selectAnswerMessage with the selected-only request', async () => {
       const response = { topicId: 'topic-1', askId: 'ask-1', selectedMessageId: 'a-2', messageIds: ['a-1', 'a-2'] }
-      api.selectAnswerMessage.mockResolvedValue(successResult(response))
+      api.selectAnswerMessage.mockResolvedValue(
+        withMutationEffects(successResult(response), {
+          closure: topicSet('topic-1'),
+          navigation: topicSet('topic-1')
+        })
+      )
       const result = await ds.selectAnswerMessage('topic-1', 'a-2')
       expect(api.selectAnswerMessage).toHaveBeenCalledOnce()
       expect(api.selectAnswerMessage).toHaveBeenCalledWith({
@@ -369,7 +395,12 @@ describe('SqliteMessageDataSource', () => {
 
     it('selectUsefulAnswer calls api.selectUsefulAnswer with the toggled-only request', async () => {
       const response = { topicId: 'topic-1', askId: 'ask-1', usefulMessageId: 'a-2', messageIds: ['a-1', 'a-2'] }
-      api.selectUsefulAnswer.mockResolvedValue(successResult(response))
+      api.selectUsefulAnswer.mockResolvedValue(
+        withMutationEffects(successResult(response), {
+          closure: topicSet('topic-1'),
+          navigation: topicSet('topic-1')
+        })
+      )
       const result = await ds.selectUsefulAnswer('topic-1', 'a-2')
       expect(api.selectUsefulAnswer).toHaveBeenCalledOnce()
       expect(api.selectUsefulAnswer).toHaveBeenCalledWith({
@@ -397,7 +428,13 @@ describe('SqliteMessageDataSource', () => {
         restoreGroups: [{ entries: [{ message: { id: 'u1' }, blocks: [] }], positionIndex: 0, anchorMessageId: null }],
         segmentSnapshots: []
       }
-      ;(api as any).deleteMessagesWithDependents = vi.fn().mockResolvedValue(successResult(response))
+      ;(api as any).deleteMessagesWithDependents = vi.fn().mockResolvedValue(
+        withMutationEffects(successResult(response), {
+          closure: topicSet('t-1'),
+          navigation: topicSet('t-1'),
+          structure: topicSet('t-1')
+        })
+      )
       const result = await ds.deleteMessagesWithDependents('t-1', ['u1'])
       expect((api as any).deleteMessagesWithDependents).toHaveBeenCalledWith({
         topicId: 't-1',
@@ -408,13 +445,25 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('deleteMessage calls api.deleteMessage', async () => {
-      api.deleteMessage.mockResolvedValue(successResult(null))
+      api.deleteMessage.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet('topic-1'),
+          navigation: topicSet('topic-1'),
+          structure: topicSet('topic-1')
+        })
+      )
       await ds.deleteMessage('topic-1', 'msg-1')
       expect(api.deleteMessage).toHaveBeenCalledWith({ topicId: 'topic-1', branchId: null, messageId: 'msg-1' })
     })
 
     it('deleteMessages calls api.deleteMessages', async () => {
-      api.deleteMessages.mockResolvedValue(successResult(null))
+      api.deleteMessages.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet('topic-1'),
+          navigation: topicSet('topic-1'),
+          structure: topicSet('topic-1')
+        })
+      )
       await ds.deleteMessages('topic-1', ['m-1', 'm-2'])
       expect(api.deleteMessages).toHaveBeenCalledWith({
         topicId: 'topic-1',
@@ -424,7 +473,7 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('updateBlocks calls api.updateBlocks', async () => {
-      api.updateBlocks.mockResolvedValue(successResult(null))
+      api.updateBlocks.mockResolvedValue(withMutationEffects(successResult(null), { closure: topicSet('topic-1') }))
       const blk = { id: 'b-1', messageId: 'm-1', type: 'main_text', content: 'x' } as any
       await ds.updateBlocks([blk])
       const req = api.updateBlocks.mock.calls[0][0]
@@ -432,7 +481,9 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('updateSingleBlock calls api.updateSingleBlock', async () => {
-      api.updateSingleBlock.mockResolvedValue(successResult(null))
+      api.updateSingleBlock.mockResolvedValue(
+        withMutationEffects(successResult(null), { closure: topicSet('topic-1') })
+      )
       await ds.updateSingleBlock('blk-1', { content: 'updated' } as any)
       const req = api.updateSingleBlock.mock.calls[0][0]
       expect(req.blockId).toBe('blk-1')
@@ -440,7 +491,7 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('bulkAddBlocks calls api.bulkAddBlocks', async () => {
-      api.bulkAddBlocks.mockResolvedValue(successResult(null))
+      api.bulkAddBlocks.mockResolvedValue(withMutationEffects(successResult(null), { closure: topicSet('topic-1') }))
       const blk = { id: 'b-1', messageId: 'm-1', type: 'main_text' } as any
       await ds.bulkAddBlocks([blk])
       const req = api.bulkAddBlocks.mock.calls[0][0]
@@ -448,7 +499,11 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('deleteBlocks calls api.deleteBlocks', async () => {
-      api.deleteBlocks.mockResolvedValue(successResult({ affectedFileIds: [], remainingReferenceCounts: {} }))
+      api.deleteBlocks.mockResolvedValue(
+        withMutationEffects(successResult({ affectedFileIds: [], remainingReferenceCounts: {} }), {
+          closure: topicSet('topic-1')
+        })
+      )
       await ds.deleteBlocks(['b-1', 'b-2'])
       expect(api.deleteBlocks).toHaveBeenCalledWith({ blockIds: ['b-1', 'b-2'] })
     })
@@ -479,7 +534,7 @@ describe('SqliteMessageDataSource', () => {
         ownerBranchId: null,
         messageCount: 1
       }
-      api.upsertSegment.mockResolvedValue(successResult(segWire))
+      api.upsertSegment.mockResolvedValue(withMutationEffects(successResult(segWire), { structure: topicSet('t1') }))
       const wire = await ds.upsertSegment({
         segmentId: 'seg-1',
         topicId: 't1',
@@ -517,7 +572,9 @@ describe('SqliteMessageDataSource', () => {
         ownerBranchId: null,
         messageCount: 0
       }
-      api.updateSegmentMetadata.mockResolvedValue(successResult(segWire))
+      api.updateSegmentMetadata.mockResolvedValue(
+        withMutationEffects(successResult(segWire), { structure: topicSet('t1') })
+      )
       await ds.updateSegmentMetadata({ segmentId: 'seg-1', name: 'Updated', color: '#00ff00', branchId: null })
       expect(api.updateSegmentMetadata).toHaveBeenCalledOnce()
       const req = api.updateSegmentMetadata.mock.calls[0][0]
@@ -549,7 +606,9 @@ describe('SqliteMessageDataSource', () => {
         ownerBranchId: null,
         messageCount: 2
       }
-      api.replaceSegmentMembership.mockResolvedValue(successResult(segWire))
+      api.replaceSegmentMembership.mockResolvedValue(
+        withMutationEffects(successResult(segWire), { structure: topicSet('t1') })
+      )
       await ds.replaceSegmentMembership({ segmentId: 'seg-1', messageIds: ['m1', 'm2'], branchId: null })
       expect(api.replaceSegmentMembership).toHaveBeenCalledOnce()
       const req = api.replaceSegmentMembership.mock.calls[0][0]
@@ -566,7 +625,13 @@ describe('SqliteMessageDataSource', () => {
     // ---- Phase 5.1A: message reorder ----
 
     it('reorderMessages calls api.reorderMessages', async () => {
-      api.reorderMessages.mockResolvedValue(successResult(null))
+      api.reorderMessages.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet('topic-1'),
+          navigation: topicSet('topic-1'),
+          structure: topicSet('topic-1')
+        })
+      )
       await ds.reorderMessages('topic-1', ['m3', 'm1', 'm2'])
       expect(api.reorderMessages).toHaveBeenCalledOnce()
       const req = api.reorderMessages.mock.calls[0][0]
@@ -576,7 +641,13 @@ describe('SqliteMessageDataSource', () => {
 
     it('reorderAnswerGroup calls api.reorderAnswerGroup with anchor+order and returns the authority order', async () => {
       const response = { topicId: 'topic-1', askId: 'ask-1', anchorMessageId: 'a-1', orderedMessageIds: ['a-2', 'a-1'] }
-      api.reorderAnswerGroup.mockResolvedValue(successResult(response))
+      api.reorderAnswerGroup.mockResolvedValue(
+        withMutationEffects(successResult(response), {
+          closure: topicSet('topic-1'),
+          navigation: topicSet('topic-1'),
+          structure: topicSet('topic-1')
+        })
+      )
       const result = await ds.reorderAnswerGroup('topic-1', 'a-1', ['a-2', 'a-1'])
       expect(api.reorderAnswerGroup).toHaveBeenCalledOnce()
       expect(api.reorderAnswerGroup).toHaveBeenCalledWith({
@@ -995,7 +1066,13 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('softDeleteTopic calls api and dispatches', async () => {
-      api.softDeleteTopic.mockResolvedValue(successResult(null))
+      api.softDeleteTopic.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet('t-1'),
+          navigation: topicSet('t-1'),
+          structure: topicSet('t-1')
+        })
+      )
       await ds.softDeleteTopic('t-1', 'Named topic')
       expect(api.softDeleteTopic).toHaveBeenCalledOnce()
       expect(api.softDeleteTopic).toHaveBeenCalledWith({ topicId: 't-1', name: 'Named topic' })
@@ -1004,7 +1081,13 @@ describe('SqliteMessageDataSource', () => {
 
     it('restoreTopic returns the restored wire and dispatches (LOCK-532)', async () => {
       const wire = { id: 't-1', assistantId: 'a-1', name: 'Restored' }
-      api.restoreTopic.mockResolvedValue(successResult(wire))
+      api.restoreTopic.mockResolvedValue(
+        withMutationEffects(successResult(wire), {
+          closure: topicSet('t-1'),
+          navigation: topicSet('t-1'),
+          structure: topicSet('t-1')
+        })
+      )
       const result = await ds.restoreTopic('t-1')
       expect(api.restoreTopic).toHaveBeenCalledOnce()
       expect(api.restoreTopic).toHaveBeenCalledWith({ topicId: 't-1' })
@@ -1013,7 +1096,13 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('restoreTopic returns null without dispatching when nothing was restored', async () => {
-      api.restoreTopic.mockResolvedValue(successResult(null))
+      api.restoreTopic.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet('t-1'),
+          navigation: topicSet('t-1'),
+          structure: topicSet('t-1')
+        })
+      )
       const result = await ds.restoreTopic('t-1')
       expect(result).toBeNull()
       expect(mockDispatch).not.toHaveBeenCalled()
@@ -1086,7 +1175,10 @@ describe('SqliteMessageDataSource', () => {
   describe('Phase 5.1B: compound mutations', () => {
     it('resetMessagesForResend calls api and dispatches', async () => {
       api.resetMessagesForResend.mockResolvedValue(
-        successResult({ affectedFileIds: ['f1'], remainingReferenceCounts: { f1: 0 }, attempts: [] })
+        withMutationEffects(
+          successResult({ affectedFileIds: ['f1'], remainingReferenceCounts: { f1: 0 }, attempts: [] }),
+          { closure: topicSet('t-1'), navigation: topicSet('t-1') }
+        )
       )
       const result = await ds.resetMessagesForResend('t-1', [{ message: { id: 'm1' }, blocks: [] }], ['b1'])
       expect(api.resetMessagesForResend).toHaveBeenCalledOnce()
@@ -1096,11 +1188,14 @@ describe('SqliteMessageDataSource', () => {
 
     it('resetMessagesForResend forwards the attempt mapping without touching the wire shape', async () => {
       api.resetMessagesForResend.mockResolvedValue(
-        successResult({
-          affectedFileIds: [],
-          remainingReferenceCounts: {},
-          attempts: [{ messageId: 'm1', attemptId: 'attempt-1' }]
-        })
+        withMutationEffects(
+          successResult({
+            affectedFileIds: [],
+            remainingReferenceCounts: {},
+            attempts: [{ messageId: 'm1', attemptId: 'attempt-1' }]
+          }),
+          { closure: topicSet('t-1'), navigation: topicSet('t-1') }
+        )
       )
       const result = await ds.resetMessagesForResend('t-1', [{ message: { id: 'm1' }, blocks: [] }], [])
       expect(result.attempts).toEqual([{ messageId: 'm1', attemptId: 'attempt-1' }])
@@ -1133,7 +1228,11 @@ describe('SqliteMessageDataSource', () => {
 
     it('deleteMessagesWithSegments calls api and dispatches', async () => {
       api.deleteMessagesWithSegments.mockResolvedValue(
-        successResult({ affectedFileIds: [], remainingReferenceCounts: {} })
+        withMutationEffects(successResult({ affectedFileIds: [], remainingReferenceCounts: {} }), {
+          closure: topicSet('t-1'),
+          navigation: topicSet('t-1'),
+          structure: topicSet('t-1')
+        })
       )
       const result = await ds.deleteMessagesWithSegments('t-1', ['m1'])
       expect(api.deleteMessagesWithSegments).toHaveBeenCalledOnce()
@@ -1142,7 +1241,13 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('pasteMessagesToTopic calls api and dispatches', async () => {
-      api.pasteMessagesToTopic.mockResolvedValue(successResult({ affectedFileIds: [], remainingReferenceCounts: {} }))
+      api.pasteMessagesToTopic.mockResolvedValue(
+        withMutationEffects(successResult({ affectedFileIds: [], remainingReferenceCounts: {} }), {
+          closure: topicSet('t-1'),
+          navigation: topicSet('t-1'),
+          structure: topicSet('t-1')
+        })
+      )
       const result = await ds.pasteMessagesToTopic('t-1', [], 0)
       expect(api.pasteMessagesToTopic).toHaveBeenCalledOnce()
       expect(mockDispatch).toHaveBeenCalledOnce()
@@ -1402,11 +1507,13 @@ describe('SqliteMessageDataSource', () => {
 
     it('dispatches after updateMessageAndBlocks', async () => {
       api.updateMessageAndBlocks.mockResolvedValue(
-        successResult({
-          affectedFileIds: [],
-          remainingReferenceCounts: {},
-          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] }
-        })
+        withMutationEffects(
+          successResult({
+            affectedFileIds: [],
+            remainingReferenceCounts: {}
+          }),
+          { closure: topicSet('t-1'), navigation: topicSet('t-1') }
+        )
       )
       await dispatchesAfter(() => ds.updateMessageAndBlocks('t-1', { id: 'm-1' } as any, []))
     })
@@ -1429,11 +1536,13 @@ describe('SqliteMessageDataSource', () => {
 
     it('does NOT dispatch after updateMessageAndBlocks with touchActivity:false', async () => {
       api.updateMessageAndBlocks.mockResolvedValue(
-        successResult({
-          affectedFileIds: [],
-          remainingReferenceCounts: {},
-          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] }
-        })
+        withMutationEffects(
+          successResult({
+            affectedFileIds: [],
+            remainingReferenceCounts: {}
+          }),
+          { closure: topicSet('t-1'), navigation: topicSet('t-1') }
+        )
       )
       await doesNotDispatchAfter(() =>
         ds.updateMessageAndBlocks('t-1', { id: 'm-1' } as any, [], [], undefined, undefined, undefined, {
@@ -1444,7 +1553,10 @@ describe('SqliteMessageDataSource', () => {
 
     it('dispatches EXACTLY ONCE after selectAnswerMessage (one timestamp per logical selection)', async () => {
       api.selectAnswerMessage.mockResolvedValue(
-        successResult({ topicId: 't-1', askId: 'ask-1', selectedMessageId: 'a-2', messageIds: ['a-2'] })
+        withMutationEffects(
+          successResult({ topicId: 't-1', askId: 'ask-1', selectedMessageId: 'a-2', messageIds: ['a-2'] }),
+          { closure: topicSet('t-1'), navigation: topicSet('t-1') }
+        )
       )
       await dispatchesAfter(() => ds.selectAnswerMessage('t-1', 'a-2'))
     })
@@ -1462,7 +1574,15 @@ describe('SqliteMessageDataSource', () => {
 
     it('dispatches EXACTLY ONCE after reorderAnswerGroup (one timestamp per logical reorder)', async () => {
       api.reorderAnswerGroup.mockResolvedValue(
-        successResult({ topicId: 't-1', askId: 'ask-1', anchorMessageId: 'a-1', orderedMessageIds: ['a-2', 'a-1'] })
+        withMutationEffects(
+          successResult({
+            topicId: 't-1',
+            askId: 'ask-1',
+            anchorMessageId: 'a-1',
+            orderedMessageIds: ['a-2', 'a-1']
+          }),
+          { closure: topicSet('t-1'), navigation: topicSet('t-1'), structure: topicSet('t-1') }
+        )
       )
       await dispatchesAfter(() => ds.reorderAnswerGroup('t-1', 'a-1', ['a-2', 'a-1']))
     })
@@ -1479,12 +1599,24 @@ describe('SqliteMessageDataSource', () => {
     })
 
     it('dispatches after deleteMessage', async () => {
-      api.deleteMessage.mockResolvedValue(successResult(null))
+      api.deleteMessage.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet('t-1'),
+          navigation: topicSet('t-1'),
+          structure: topicSet('t-1')
+        })
+      )
       await dispatchesAfter(() => ds.deleteMessage('t-1', 'm-1'))
     })
 
     it('dispatches after deleteMessages', async () => {
-      api.deleteMessages.mockResolvedValue(successResult(null))
+      api.deleteMessages.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet('t-1'),
+          navigation: topicSet('t-1'),
+          structure: topicSet('t-1')
+        })
+      )
       await dispatchesAfter(() => ds.deleteMessages('t-1', ['m-1']))
     })
 
@@ -1662,13 +1794,23 @@ describe('SqliteMessageDataSource', () => {
       expect(getGlobalBlockGeneration()).toBe(0)
     })
 
-    it('a malformed effect on a success ack still invalidates conservatively', async () => {
+    it('a malformed effect set on a success ack still invalidates conservatively', async () => {
       const before = getGlobalBlockGeneration()
-      const malformed = ackResult('m-1')
-      if (malformed.ok) {
-        ;(malformed.value as unknown as Record<string, unknown>).contextInvalidation = { scope: 'partial' }
-      }
-      api.appendMessage.mockResolvedValue(malformed)
+      const malformed = withMutationEffects(
+        ok({
+          topicId: source,
+          branchId: null,
+          messageId: 'm-1',
+          createdMessageIds: ['m-1'],
+          mutableMessageIds: ['m-1']
+        }),
+        {
+          closure: { scope: 'partial', topicIds: [source] },
+          navigation: topicSet(source),
+          structure: topicSet(source)
+        } as unknown as ChatDbMutationEffects
+      )
+      api.appendMessage.mockResolvedValue(malformed as never)
       await ds.appendMessage(source, { id: 'm-1', role: 'user' } as any, [])
       expect(getGlobalBlockGeneration()).toBe(before + 1)
     })
@@ -1687,8 +1829,13 @@ describe('SqliteMessageDataSource', () => {
       api.updateMessageAndBlocks.mockResolvedValue(ack)
       const response = await ds.updateMessageAndBlocks(source, { id: 'm-1' } as any, [])
       expect(response).toEqual(ack.ok ? ack.value : undefined)
-      expect(response.contextInvalidation).toEqual({ scope: 'topics', topicIds: [source, target] })
       expect(response.affectedFileIds).toEqual([])
+      // The business value carries no invalidation; the envelope does.
+      expect((response as unknown as Record<string, unknown>).contextInvalidation).toBeUndefined()
+      expect(ack.ok ? ack.effects : undefined).toEqual({
+        closure: { scope: 'topics', topicIds: [source, target] },
+        navigation: { scope: 'topics', topicIds: [source, target] }
+      })
       expect(getClosureLoadGeneration(source)).toBe(1)
       expect(getClosureLoadGeneration(source, branch)).toBe(1)
       expect(getClosureLoadGeneration(target)).toBe(1)
@@ -1752,6 +1899,86 @@ describe('SqliteMessageDataSource', () => {
         'blockIdsToDelete'
       ])
       expect(onAckPersisted).toHaveBeenCalledOnce()
+    })
+
+    it('pure topic metadata success carries no effects and rereads nothing', async () => {
+      const wire = { id: source, name: 'Renamed', pinned: false }
+      api.updateTopicMetadata.mockResolvedValue(successResult(wire))
+      const result = await ds.updateTopicMetadata(source, 'Renamed', false, undefined, undefined)
+      expect(result).toEqual(wire)
+      expect(getClosureLoadGeneration(source)).toBe(0)
+      expect(getClosureLoadGeneration(target)).toBe(0)
+      expect(getClosureLoadGeneration(unrelated)).toBe(0)
+      expect(getGlobalBlockGeneration()).toBe(0)
+    })
+
+    it('ordinary block content stamps closure only (never structure)', async () => {
+      api.updateBlocks.mockResolvedValue(withMutationEffects(successResult(null), { closure: topicSet(source) }))
+      const blk = { id: 'b-1', messageId: 'm-1', type: 'main_text', content: 'x' } as any
+      await ds.updateBlocks([blk])
+      expect(getClosureLoadGeneration(source)).toBe(1)
+      expect(getClosureLoadGeneration(unrelated)).toBe(0)
+      expect(getGlobalBlockGeneration()).toBe(0)
+    })
+
+    it('trusted intermediate content-mirror writes carry no effects and invalidate nothing', async () => {
+      api.updateBlocks.mockResolvedValue(successResult(null))
+      const blk = { id: 'b-1', messageId: 'm-1', type: 'main_text', content: 'streaming' } as any
+      await ds.updateBlocks([blk], undefined, undefined, undefined, { contentMirror: true })
+      const req = api.updateBlocks.mock.calls[0][0]
+      expect(req.contentMirror).toBe(true)
+      expect(getClosureLoadGeneration(source)).toBe(0)
+      expect(getClosureLoadGeneration(unrelated)).toBe(0)
+      expect(getGlobalBlockGeneration()).toBe(0)
+    })
+
+    it('read hydration invalidates nothing', async () => {
+      api.fetchMessages.mockResolvedValue(successResult({ messages: [], blocks: [] }))
+      await ds.fetchMessages(source)
+      expect(getClosureLoadGeneration(source)).toBe(0)
+      expect(getClosureLoadGeneration(unrelated)).toBe(0)
+      expect(getGlobalBlockGeneration()).toBe(0)
+    })
+
+    it('fold success notifies closure and navigation for the topic', async () => {
+      ;(api as any).setTurnFolds = vi.fn().mockResolvedValue(
+        withMutationEffects(successResult({ topicId: source, folded: true, turns: [], affectedMessageIds: [] }), {
+          closure: topicSet(source),
+          navigation: topicSet(source)
+        })
+      )
+      await ds.setTurnFolds(source, ['g-1'], true)
+      expect(getClosureLoadGeneration(source)).toBe(1)
+      expect(getClosureLoadGeneration(unrelated)).toBe(0)
+      expect(getGlobalBlockGeneration()).toBe(0)
+    })
+
+    it('delete success notifies closure, navigation, and structure for the topic', async () => {
+      api.deleteMessages.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet(source),
+          navigation: topicSet(source),
+          structure: topicSet(source)
+        })
+      )
+      await ds.deleteMessages(source, ['m-1'])
+      expect(getClosureLoadGeneration(source)).toBe(1)
+      expect(getClosureLoadGeneration(unrelated)).toBe(0)
+      expect(getGlobalBlockGeneration()).toBe(0)
+    })
+
+    it('reorder success notifies closure, navigation, and structure for the topic', async () => {
+      api.reorderMessages.mockResolvedValue(
+        withMutationEffects(successResult(null), {
+          closure: topicSet(source),
+          navigation: topicSet(source),
+          structure: topicSet(source)
+        })
+      )
+      await ds.reorderMessages(source, ['m-2', 'm-1'])
+      expect(getClosureLoadGeneration(source)).toBe(1)
+      expect(getClosureLoadGeneration(unrelated)).toBe(0)
+      expect(getGlobalBlockGeneration()).toBe(0)
     })
   })
 

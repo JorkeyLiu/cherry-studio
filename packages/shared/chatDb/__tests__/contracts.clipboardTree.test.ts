@@ -171,7 +171,17 @@ describe('delete-clipboard-tree request and result', () => {
   })
 
   it('accepts a complete delete result value', () => {
-    expect(() => validateChatDbResult(DELETE_CHANNEL, { ok: true, value: deleteResultValue() })).not.toThrow()
+    expect(() =>
+      validateChatDbResult(DELETE_CHANNEL, {
+        ok: true,
+        value: deleteResultValue(),
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
+      })
+    ).not.toThrow()
   })
 
   it('rejects a delete result whose snapshot inserts or drops its removal rows', () => {

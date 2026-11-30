@@ -19,8 +19,16 @@ vi.mock('@renderer/store/topicActivity', () => ({
   updateTopicUpdatedAt: mocks.updateTopicUpdatedAt
 }))
 
-function successResult<T>(value: T) {
-  return { ok: true as const, value }
+function effectsResult<T>(value: T) {
+  return {
+    ok: true as const,
+    value,
+    effects: {
+      closure: { scope: 'topics' as const, topicIds: ['t-1'] },
+      navigation: { scope: 'topics' as const, topicIds: ['t-1'] },
+      structure: { scope: 'topics' as const, topicIds: ['t-1'] }
+    }
+  }
 }
 
 describe('SqliteMessageDataSource.insertMessageGroups', () => {
@@ -40,7 +48,7 @@ describe('SqliteMessageDataSource.insertMessageGroups', () => {
       mutableMessageIds: ['m-1'],
       groups: [{ insertedMessageIds: ['m-1'], beforeMessageId: null, nextMessageId: 'a-1' }]
     }
-    mocks.insertMessageGroups.mockResolvedValue(successResult(ack))
+    mocks.insertMessageGroups.mockResolvedValue(effectsResult(ack))
     const { SqliteMessageDataSource } = await import('../SqliteMessageDataSource')
     const store = (await import('@renderer/store')).default as unknown as { dispatch: ReturnType<typeof vi.fn> }
     const ds = new SqliteMessageDataSource({ insertMessageGroups: mocks.insertMessageGroups } as any)

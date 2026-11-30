@@ -108,7 +108,17 @@ describe('insert-message-groups request validation', () => {
       groups: [{ insertedMessageIds: ['m-1'], beforeMessageId: null, nextMessageId: null }],
       boundaryRestores: []
     }
-    expect(() => validateChatDbResult(CHANNEL, { ok: true, value: good })).not.toThrow()
+    expect(() =>
+      validateChatDbResult(CHANNEL, {
+        ok: true,
+        value: good,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
+        }
+      })
+    ).not.toThrow()
     expect(() => validateChatDbResult(CHANNEL, { ok: true, value: { affectedFileIds: [] } })).toThrow(ValidationError)
     // Mutable ids must be a subset of inserted ids.
     expect(() => validateChatDbResult(CHANNEL, { ok: true, value: { ...good, mutableMessageIds: ['ghost'] } })).toThrow(
@@ -168,7 +178,27 @@ describe('insert-message-groups request validation', () => {
       validateChatDbResult(CHANNEL, { ok: true, value: { ...good, branches: [{ ...branch, extra: 1 }] } })
     ).toThrow(ValidationError)
     // Empty and populated same-topic catalogs validate.
-    expect(() => validateChatDbResult(CHANNEL, { ok: true, value: good })).not.toThrow()
-    expect(() => validateChatDbResult(CHANNEL, { ok: true, value: { ...good, branches: [branch] } })).not.toThrow()
+    expect(() =>
+      validateChatDbResult(CHANNEL, {
+        ok: true,
+        value: good,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
+        }
+      })
+    ).not.toThrow()
+    expect(() =>
+      validateChatDbResult(CHANNEL, {
+        ok: true,
+        value: { ...good, branches: [branch] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
+        }
+      })
+    ).not.toThrow()
   })
 })

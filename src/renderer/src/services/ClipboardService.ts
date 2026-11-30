@@ -5,7 +5,7 @@ import { consumeFileCleanupResult } from '@renderer/services/db/topicTrashLifecy
 import { publishInsertMessageGroupsAck } from '@renderer/services/insertGroupsAck'
 import type { AppDispatch, RootState } from '@renderer/store'
 import { clearClipboard, setClipboard } from '@renderer/store/clipboard'
-import { withClosureTopics } from '@renderer/store/closureOwnership'
+import { withAuthorityHandled, withClosureTopics } from '@renderer/store/closureOwnership'
 import { removeManyBlocks } from '@renderer/store/messageBlock'
 import { newMessagesActions, selectLoadedMessagesForTopic } from '@renderer/store/newMessage'
 import { requireActiveRouteOf } from '@renderer/store/routeAnswerGroup'
@@ -570,9 +570,15 @@ async function rollbackPastedCutCopies(
   if (insertedMessageIds.length > 0) {
     const cleanup = await deleteMessagesFromDB(targetTopicId, insertedMessageIds, targetBranchId)
     await consumeFileCleanupResult(cleanup)
-    dispatch(newMessagesActions.removeMessages({ topicId: targetTopicId, messageIds: insertedMessageIds }))
+    // Same-ack convergence of the rollback delete (its envelope effects were
+    // already consumed): projection removal never infers a second invalidation.
+    dispatch(
+      withAuthorityHandled(
+        newMessagesActions.removeMessages({ topicId: targetTopicId, messageIds: insertedMessageIds })
+      )
+    )
     if (insertedBlockIds.length > 0) {
-      dispatch(withClosureTopics(removeManyBlocks(insertedBlockIds), targetTopicId))
+      dispatch(withAuthorityHandled(withClosureTopics(removeManyBlocks(insertedBlockIds), targetTopicId)))
     }
     await syncSegmentsAfterMessageDeletion(dispatch, getState, targetTopicId, insertedMessageIds, targetBranchId)
   }

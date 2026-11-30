@@ -11,8 +11,12 @@ function ack(overrides: Record<string, unknown> = {}) {
       messageId: 'm-1',
       createdMessageIds: ['m-1'],
       mutableMessageIds: ['m-1'],
-      contextInvalidation: { scope: 'topics', topicIds: ['t-1'] },
       ...overrides
+    },
+    effects: {
+      closure: { scope: 'topics', topicIds: ['t-1'] },
+      navigation: { scope: 'topics', topicIds: ['t-1'] },
+      structure: { scope: 'topics', topicIds: ['t-1'] }
     }
   }
 }

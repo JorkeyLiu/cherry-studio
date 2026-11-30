@@ -1,6 +1,6 @@
 import { loggerService } from '@logger'
 import { dbService } from '@renderer/services/db'
-import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
+import { getStructureToken, subscribeStructureInvalidations } from '@renderer/services/db/projectionTokens'
 import { useAppSelector, useAppStore } from '@renderer/store'
 import { selectHistoryReferenceForTopic } from '@renderer/store/newMessage'
 import { selectActiveBranchId } from '@renderer/store/topicBranch'
@@ -13,7 +13,7 @@ import {
 } from '@renderer/utils/routeCommittedChrome'
 import type { RouteScopedSegment } from '@renderer/utils/topicSegmentRoute'
 import type { FetchMessagesWindowStructure, HistoryReferenceMeta } from '@shared/chatDb'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { useTopicSegments } from './useTopicSegments'
 
@@ -139,7 +139,7 @@ export function routeReferenceChromeToken(reference: HistoryReferenceMeta | null
   ].join(',')
 }
 
-type RouteRefreshReason = 'updatedAt' | 'reference' | 'catalog' | 'complete'
+type RouteRefreshReason = 'structure' | 'reference' | 'catalog'
 
 /**
  * Derive the Inputbar segment navigation list for the ACTIVE route only.
@@ -167,8 +167,8 @@ type RouteRefreshReason = 'updatedAt' | 'reference' | 'catalog' | 'complete'
  *   effect runs and while the new structure is still pending;
  * - stale async completions are discarded by generation + route identity and
  *   can never backfill the previous route under the new key;
- * - same-route authority changes (topic `updatedAt`, MESSAGE_COMPLETE, the
- *   resident reference relation for a reference target, and any accepted
+ * - same-route authority changes (the narrow structure token for this topic,
+ *   the resident reference relation for a reference target, and any accepted
  *   change of this topic's segment catalog) coalesce into a debounced refetch
  *   that keeps the current list visible while pending. A missing structure or
  *   a route-echo mismatch fails closed (the last good projection is kept, no
@@ -178,15 +178,6 @@ type RouteRefreshReason = 'updatedAt' | 'reference' | 'catalog' | 'complete'
 export function useRouteScopedSegments(topicId: string): RouteScopedSegmentsResult {
   const { orderedSegmentsForTopic } = useTopicSegments(topicId)
   const activeBranchId = useAppSelector((state) => selectActiveBranchId(state, topicId))
-  const topicUpdatedAt = useAppSelector((state) => {
-    if (!topicId) return undefined
-    const byTopic = (
-      state as {
-        topicActivity?: { updatedAtByTopic?: Record<string, string> }
-      }
-    )?.topicActivity?.updatedAtByTopic
-    return byTopic?.[topicId]
-  })
   const appStore = useAppStore()
   const historyReference = useAppSelector((state) => selectHistoryReferenceForTopic(state, topicId))
   // The token covers the relation AND every materialized chain layer, so a
@@ -201,6 +192,12 @@ export function useRouteScopedSegments(topicId: string): RouteScopedSegmentsResu
   // never causes a read.
   const catalogToken = useMemo(() => segmentCatalogChromeToken(orderedSegmentsForTopic), [orderedSegmentsForTopic])
   const activeRouteKey = `${topicId}::${activeBranchId ?? 'main'}`
+  // Structure-effect signal for THIS topic. The Main success envelope carries
+  // one conservative affected-topic set per consumer; the data source consumes
+  // it and advances this topic's narrow structure token (never the closure
+  // total token, never read by another consumer). Unrelated topics keep
+  // their token and skip the refetch.
+  const structureSignal = useSyncExternalStore(subscribeStructureInvalidations, () => getStructureToken(topicId))
 
   const [acceptedSegments, setAcceptedSegments] = useState<RouteScopedSegment[]>([])
   const [structureKey, setStructureKey] = useState<string>('')
@@ -221,19 +218,20 @@ export function useRouteScopedSegments(topicId: string): RouteScopedSegmentsResu
   const hasCatalogRef = useRef(hasCatalog)
   // Baseline for the same-route refresh triggers. It is seeded from the latest
   // rendered values by the route effect (which is the fetch that establishes
-  // the baseline), so a legitimate initial `undefined` updatedAt / "no
-  // reference" token / empty catalog token never swallows the first real change
-  // — including the catalog-arrival case where only the route effect re-runs.
-  const latestUpdatedAtRef = useRef<string | undefined>(topicUpdatedAt)
+  // the baseline), so a legitimate initial "no reference" token / empty
+  // catalog token / baseline structure token never swallows the first real
+  // change — including the catalog-arrival case where only the route effect
+  // re-runs.
+  const latestStructureSignalRef = useRef<string>(structureSignal)
   const latestReferenceTokenRef = useRef<string>(referenceToken)
-  const updatedAtBaselineRef = useRef<string | undefined>(topicUpdatedAt)
+  const structureBaselineRef = useRef<string>(structureSignal)
   const referenceBaselineRef = useRef<string>(referenceToken)
   const latestCatalogTokenRef = useRef<string>(catalogToken)
   const catalogBaselineRef = useRef<string>(catalogToken)
   topicRef.current = topicId
   branchRef.current = activeBranchId
   hasCatalogRef.current = hasCatalog
-  latestUpdatedAtRef.current = topicUpdatedAt
+  latestStructureSignalRef.current = structureSignal
   latestReferenceTokenRef.current = referenceToken
   latestCatalogTokenRef.current = catalogToken
 
@@ -430,7 +428,7 @@ export function useRouteScopedSegments(topicId: string): RouteScopedSegmentsResu
   // fetch also (re)establishes the same-route refresh baseline.
   useEffect(() => {
     const routeKey = `${topicId}::${activeBranchId ?? 'main'}`
-    updatedAtBaselineRef.current = latestUpdatedAtRef.current
+    structureBaselineRef.current = latestStructureSignalRef.current
     referenceBaselineRef.current = latestReferenceTokenRef.current
     catalogBaselineRef.current = latestCatalogTokenRef.current
     // An acceptance for this exact route has already advanced the generation
@@ -451,14 +449,16 @@ export function useRouteScopedSegments(topicId: string): RouteScopedSegmentsResu
     void fetchRouteStructure(topicId, activeBranchId, routeKey, gen)
   }, [topicId, activeBranchId, hasCatalog, fetchRouteStructure])
 
-  // 2) same-route authority mutation metadata: refetch when the current
-  // topic's updatedAt changes (baseline seeded by the route effect above).
+  // 2) structure-effect invalidation: refetch when THIS topic's narrow
+  // structure token changes (baseline seeded by the route effect above).
+  // Terminal streaming persistence advances the same token through the same
+  // success envelope, so no MESSAGE_COMPLETE subscription is needed.
   useEffect(() => {
     if (!topicId) return
-    if (topicUpdatedAt === updatedAtBaselineRef.current) return
-    updatedAtBaselineRef.current = topicUpdatedAt
-    scheduleDebouncedRefetch('updatedAt')
-  }, [topicId, topicUpdatedAt, scheduleDebouncedRefetch])
+    if (structureSignal === structureBaselineRef.current) return
+    structureBaselineRef.current = structureSignal
+    scheduleDebouncedRefetch('structure')
+  }, [topicId, structureSignal, scheduleDebouncedRefetch])
 
   // 2b) resident reference relation: a reference target's effective route
   // (foreign read-only prefix) depends on the live source relation. When the
@@ -484,20 +484,6 @@ export function useRouteScopedSegments(topicId: string): RouteScopedSegmentsResu
     catalogBaselineRef.current = catalogToken
     scheduleDebouncedRefetch('catalog')
   }, [topicId, catalogToken, scheduleDebouncedRefetch])
-
-  // 3) terminal streaming: MESSAGE_COMPLETE (filtered by topicId) coalesces
-  // into the same same-route refetch.
-  useEffect(() => {
-    if (!topicId) return
-    const handler = (payload: { topicId?: string } | undefined) => {
-      if (!payload || payload.topicId !== topicId) return
-      scheduleDebouncedRefetch('complete')
-    }
-    const unsubscribe = EventEmitter.on(EVENT_NAMES.MESSAGE_COMPLETE, handler)
-    return () => {
-      unsubscribe()
-    }
-  }, [topicId, scheduleDebouncedRefetch])
 
   const isCurrent = structureKey === activeRouteKey && hasCatalog
   const segments = useMemo(() => (isCurrent ? acceptedSegments : []), [isCurrent, acceptedSegments])

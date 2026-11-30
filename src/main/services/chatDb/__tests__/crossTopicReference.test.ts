@@ -181,6 +181,9 @@ describe('cross-topic history references', () => {
     expect(win.reference?.status).toBe('missing')
     expect(win.reference?.sourceName).toBeNull()
     expect(win.window.returnedCount).toBe(1)
+    // The relation intentionally survives source deletion, so IPC can still
+    // resolve and notify the affected target after the hard delete commits.
+    expect(okValue(agg.listReferenceTargets(source)).targetTopicIds).toEqual([target])
 
     // Deleted endpoint: the captured boundary advances to the nearest
     // surviving prefix message, so the reference keeps the shorter live prefix
@@ -637,12 +640,17 @@ describe('cross-topic history references', () => {
     insertReference.run(topics[0], topics[5], anchors[5], now, now)
 
     const appended = agg.appendMessage(topics[0], makeMessageJson(topics[0]) as any, [])
-    const ack = okValue(appended)
-    expect(ack.contextInvalidation).toEqual({
+    if (!isSuccess(appended)) throw new Error('expected success')
+    const expectedEffect = {
       scope: 'topics',
       topicIds: topics.slice(0, 33).sort()
+    }
+    expect(appended.effects).toEqual({
+      closure: expectedEffect,
+      navigation: expectedEffect,
+      structure: expectedEffect
     })
-    expect(ack.contextInvalidation.topicIds).toHaveLength(33)
-    expect(ack.contextInvalidation.topicIds).not.toContain(topics[33])
+    expect(appended.effects?.closure?.topicIds).toHaveLength(33)
+    expect(appended.effects?.closure?.topicIds).not.toContain(topics[33])
   })
 })

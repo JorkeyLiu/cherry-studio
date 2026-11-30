@@ -69,10 +69,24 @@ describe('semantic resend/regenerate contracts', () => {
 
   it('accepts valid semantic responses', () => {
     expect(() =>
-      validateChatDbResult('chatdb:resend-user-messages', { ok: true, value: validSemanticValue() })
+      validateChatDbResult('chatdb:resend-user-messages', {
+        ok: true,
+        value: validSemanticValue(),
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] }
+        }
+      })
     ).not.toThrow()
     expect(() =>
-      validateChatDbResult('chatdb:regenerate-assistant-message', { ok: true, value: validSemanticValue() })
+      validateChatDbResult('chatdb:regenerate-assistant-message', {
+        ok: true,
+        value: validSemanticValue(),
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] }
+        }
+      })
     ).not.toThrow()
   })
 

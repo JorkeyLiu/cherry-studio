@@ -185,10 +185,17 @@ describe('block-only write route threading', () => {
     const route = { topicId: 'topic-1', branchId: 'br-1' }
 
     await updateBlocks([block('b1')], undefined, 'attempt-1', route)
-    expect(mocks.updateBlocks).toHaveBeenCalledWith([block('b1')], undefined, 'attempt-1', route)
+    expect(mocks.updateBlocks).toHaveBeenCalledWith([block('b1')], undefined, 'attempt-1', route, undefined)
 
     await updateSingleBlock('b1', { content: 'x' } as never, undefined, 'attempt-1', route)
-    expect(mocks.updateSingleBlock).toHaveBeenCalledWith('b1', { content: 'x' }, undefined, 'attempt-1', route)
+    expect(mocks.updateSingleBlock).toHaveBeenCalledWith(
+      'b1',
+      { content: 'x' },
+      undefined,
+      'attempt-1',
+      route,
+      undefined
+    )
 
     await bulkAddBlocks([block('b2')], 'attempt-1', route)
     expect(mocks.bulkAddBlocks).toHaveBeenCalledWith([block('b2')], 'attempt-1', route)
@@ -197,7 +204,7 @@ describe('block-only write route threading', () => {
   it('keeps the route optional for existing callers (canonical parent resolution)', async () => {
     const { updateBlocks } = await import('../messageThunk')
     await updateBlocks([block('b-legacy')])
-    expect(mocks.updateBlocks).toHaveBeenCalledWith([block('b-legacy')], undefined, undefined, undefined)
+    expect(mocks.updateBlocks).toHaveBeenCalledWith([block('b-legacy')], undefined, undefined, undefined, undefined)
   })
 
   it('translation update thunk carries the addressed target route', async () => {
@@ -210,7 +217,8 @@ describe('block-only write route threading', () => {
       { content: 'hello', status: MessageBlockStatus.STREAMING },
       undefined,
       undefined,
-      route
+      route,
+      undefined
     )
   })
 
@@ -239,10 +247,14 @@ describe('block-only write route threading', () => {
     await flushMicrotasks()
     scheduler.dispose()
 
-    expect(mocks.updateSingleBlock).toHaveBeenCalledWith('b-throttle-1', { content: 'chunk' }, undefined, undefined, {
-      topicId: 'topic-1',
-      branchId: 'br-src'
-    })
+    expect(mocks.updateSingleBlock).toHaveBeenCalledWith(
+      'b-throttle-1',
+      { content: 'chunk' },
+      undefined,
+      undefined,
+      { topicId: 'topic-1', branchId: 'br-src' },
+      undefined
+    )
   })
 
   it('source stream message+block save carries the PINNED route, never the active route', async () => {
@@ -252,10 +264,16 @@ describe('block-only write route threading', () => {
 
     await saveUpdatesToDB('m-1', 'topic-1', {}, [block('b1')], undefined, 'br-src')
 
-    expect(mocks.updateBlocks).toHaveBeenCalledWith([block('b1')], undefined, undefined, {
-      topicId: 'topic-1',
-      branchId: 'br-src'
-    })
+    expect(mocks.updateBlocks).toHaveBeenCalledWith(
+      [block('b1')],
+      undefined,
+      undefined,
+      {
+        topicId: 'topic-1',
+        branchId: 'br-src'
+      },
+      undefined
+    )
   })
 
   it('source stream single-block save preserves an explicitly pinned main route (null)', async () => {
@@ -267,9 +285,67 @@ describe('block-only write route threading', () => {
 
     await saveUpdatedBlockToDB('b-x', 'm-1', 'topic-1', block('b-x'), 'attempt-1', null)
 
-    expect(mocks.updateBlocks).toHaveBeenCalledWith([block('b-x')], undefined, 'attempt-1', {
+    expect(mocks.updateBlocks).toHaveBeenCalledWith(
+      [block('b-x')],
+      undefined,
+      'attempt-1',
+      {
+        topicId: 'topic-1',
+        branchId: null
+      },
+      undefined
+    )
+  })
+
+  it('the trusted stream content-mirror seam is the only exempt block write', async () => {
+    const { updateBlocks, updateSingleBlock, writeStreamContentMirror } = await import('../messageThunk')
+    const route = { topicId: 'topic-1', branchId: 'br-1' }
+
+    // The scheduler-only seam marks a non-terminal content delta: Main persists
+    // it and publishes no mutation effects. Both production schedulers (ordinary
+    // execution and IM channel stream) wire their `performWrite` to this seam.
+    await writeStreamContentMirror('b-mirror', { content: 'delta' } as never, {
+      resendAttemptId: 'attempt-1',
       topicId: 'topic-1',
-      branchId: null
+      branchId: 'br-1'
     })
+    expect(mocks.updateSingleBlock).toHaveBeenLastCalledWith(
+      'b-mirror',
+      { content: 'delta' },
+      undefined,
+      'attempt-1',
+      route,
+      { contentMirror: true }
+    )
+
+    // Ordinary block writes never carry the exemption (safe default: effects).
+    await updateSingleBlock('b-ordinary', { content: 'x' } as never, undefined, undefined, route)
+    expect(mocks.updateSingleBlock).toHaveBeenLastCalledWith(
+      'b-ordinary',
+      { content: 'x' },
+      undefined,
+      undefined,
+      route,
+      undefined
+    )
+    await updateBlocks([block('b-bulk')], undefined, undefined, route)
+    expect(mocks.updateBlocks).toHaveBeenLastCalledWith([block('b-bulk')], undefined, undefined, route, undefined)
+  })
+
+  it('terminal atomic save never carries a content-mirror exemption', async () => {
+    const { saveFinalMessageAndBlocksAtomically } = await import('../messageThunk')
+    const finalAck = { affectedFileIds: [], remainingReferenceCounts: {} }
+    mocks.updateMessageAndBlocks.mockResolvedValue(finalAck)
+
+    const response = await saveFinalMessageAndBlocksAtomically('topic-1', 'm-1', { id: 'm-1' }, [block('b1')])
+
+    expect(mocks.updateMessageAndBlocks).toHaveBeenCalledTimes(1)
+    const args = mocks.updateMessageAndBlocks.mock.calls[0] as unknown[]
+    // The terminal checkpoint is an ordinary atomic mutation: no post-persist
+    // hook is invented here and no mirror exemption rides the request.
+    expect(args[6]).toBeUndefined()
+    expect(args[7]).toBeUndefined()
+    expect(JSON.stringify(args)).not.toContain('contentMirror')
+    expect(response).toEqual(finalAck)
   })
 })

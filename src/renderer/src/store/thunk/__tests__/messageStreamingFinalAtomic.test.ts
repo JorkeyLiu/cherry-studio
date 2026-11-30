@@ -213,8 +213,7 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
     vi.clearAllMocks()
     mocks.updateMessageAndBlocks.mockResolvedValue({
       affectedFileIds: [],
-      remainingReferenceCounts: {},
-      contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+      remainingReferenceCounts: {}
     })
     mocks.consumeFileCleanupResult.mockResolvedValue(undefined)
     mocks.getAssistantSettings.mockReturnValue({})
@@ -291,8 +290,7 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
     expect(mocks.consumeFileCleanupResult).toHaveBeenCalledTimes(1)
     expect(mocks.consumeFileCleanupResult).toHaveBeenCalledWith({
       affectedFileIds: [],
-      remainingReferenceCounts: {},
-      contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+      remainingReferenceCounts: {}
     })
 
     // Redux converges to the committed state only after success: both the
@@ -331,8 +329,7 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
       commitDone = true
       return {
         affectedFileIds: [],
-        remainingReferenceCounts: {},
-        contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+        remainingReferenceCounts: {}
       }
     })
 
@@ -503,8 +500,7 @@ describe('Terminal ordering: quiesce before terminal marking + DB-first atomic',
     const { saveFinalMessageAndBlocksAtomically } = await import('../messageThunk')
     const cleanup = {
       affectedFileIds: ['f-1'],
-      remainingReferenceCounts: { 'f-1': 0 },
-      contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+      remainingReferenceCounts: { 'f-1': 0 }
     }
 
     mocks.updateMessageAndBlocks.mockResolvedValueOnce(cleanup)
@@ -557,8 +553,7 @@ describe('Naming lifecycle: post-persist only', () => {
     vi.clearAllMocks()
     mocks.updateMessageAndBlocks.mockResolvedValue({
       affectedFileIds: [],
-      remainingReferenceCounts: {},
-      contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+      remainingReferenceCounts: {}
     })
     mocks.consumeFileCleanupResult.mockResolvedValue(undefined)
     mocks.getAssistantSettings.mockReturnValue({})
@@ -689,8 +684,7 @@ describe('Detached execution: request-local state completes without Redux inject
     vi.clearAllMocks()
     mocks.updateMessageAndBlocks.mockResolvedValue({
       affectedFileIds: [],
-      remainingReferenceCounts: {},
-      contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+      remainingReferenceCounts: {}
     })
     mocks.consumeFileCleanupResult.mockResolvedValue(undefined)
     mocks.getAssistantSettings.mockReturnValue({})
@@ -816,8 +810,7 @@ describe('Detached execution: request-local state completes without Redux inject
       saveUpdatesToDB: saveUpdatesForExec as any,
       saveFinalUpdatesAtomically: vi.fn().mockResolvedValue({
         affectedFileIds: [],
-        remainingReferenceCounts: {},
-        contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+        remainingReferenceCounts: {}
       }),
       assistant: assistantStub
     })
@@ -930,7 +923,7 @@ describe('Detached execution: request-local state completes without Redux inject
     // → invalidation consume → projection) composed from the real production
     // pieces: the real saveFinalMessageAndBlocksAtomically forwarding the real
     // post-persist hook, a real overlay from the real registerExecutionOverlay,
-    // and the real consumeUpdateAckInvalidation. The dbService mock stands in for
+    // and the real consumeMutationEffects. The dbService mock stands in for
     // SqliteMessageDataSource, so it models that contract explicitly (hook, then
     // exactly-once consumption) instead of hiding it. The production closure
     // itself (saveFinalUpdatesAtomicallyForExec) is not exported, so no new
@@ -944,7 +937,8 @@ describe('Detached execution: request-local state completes without Redux inject
       captureTerminalReadWitness,
       resetExecutionOverlayForTests
     } = await import('@renderer/services/executionOverlayRegistry')
-    const { consumeUpdateAckInvalidation } = await import('@renderer/services/db/authorityInvalidation')
+    const { consumeMutationEffects } = await import('@renderer/services/db/authorityInvalidation')
+    const { ok, withMutationEffects } = await import('@shared/chatDb')
     const { getClosureLoadGeneration, subscribeClosureInvalidations, resetAllClosureStateForTests } = await import(
       '@renderer/services/contextClosure'
     )
@@ -985,14 +979,20 @@ describe('Detached execution: request-local state completes without Redux inject
     mocks.updateMessageAndBlocks.mockImplementation(async (...args: any[]) => {
       const ack = {
         affectedFileIds: [],
-        remainingReferenceCounts: {},
-        contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+        remainingReferenceCounts: {}
       }
       order.push('persisted')
+      const envelope = withMutationEffects(ok(ack), {
+        closure: { scope: 'topics', topicIds: [TOPIC_ID] },
+        navigation: { scope: 'topics', topicIds: [TOPIC_ID] }
+      })
       const onAckPersisted = args[6] as ((a: unknown) => void) | undefined
-      onAckPersisted?.(ack)
-      order.push('consume')
-      consumeUpdateAckInvalidation(ack as never)
+      try {
+        onAckPersisted?.(ack)
+      } finally {
+        order.push('consume')
+        consumeMutationEffects(envelope, 'chatdb:update-message-and-blocks')
+      }
       return ack
     })
 
@@ -1086,8 +1086,7 @@ describe('BlockManager local-first: transition + patch order/dedup', () => {
     vi.clearAllMocks()
     mocks.updateMessageAndBlocks.mockResolvedValue({
       affectedFileIds: [],
-      remainingReferenceCounts: {},
-      contextInvalidation: { scope: 'topics', topicIds: [TOPIC_ID] }
+      remainingReferenceCounts: {}
     })
   })
 

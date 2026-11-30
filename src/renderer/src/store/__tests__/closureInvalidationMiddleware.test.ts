@@ -7,10 +7,10 @@ import {
   resetAllClosureStateForTests,
   setCachedContextClosureWithFingerprint
 } from '@renderer/services/contextClosure'
-import { consumeAppendAckInvalidation } from '@renderer/services/db/authorityInvalidation'
+import { consumeMutationEffects } from '@renderer/services/db/authorityInvalidation'
 import { closureInvalidationMiddleware } from '@renderer/store'
 import { markClosureReadOnly, withAuthorityHandled, withClosureTopics } from '@renderer/store/closureOwnership'
-import { upsertManyBlocks } from '@renderer/store/messageBlock'
+import { removeManyBlocks, upsertManyBlocks } from '@renderer/store/messageBlock'
 import { newMessagesActions } from '@renderer/store/newMessage'
 import type { FetchContextClosureResponse } from '@shared/chatDb'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -222,14 +222,24 @@ describe('closureInvalidationMiddleware authority-handled dedup (minimal slice)'
     const fpB = seedFresh('topicB')
     const fpC = seedFresh('topicC')
     expect(
-      consumeAppendAckInvalidation({
-        topicId: 'topicA',
-        branchId: null,
-        messageId: 'u9',
-        createdMessageIds: ['u9'],
-        mutableMessageIds: ['u9'],
-        contextInvalidation: { scope: 'topics', topicIds: ['topicA', 'topicB'] }
-      })
+      consumeMutationEffects(
+        {
+          ok: true,
+          value: {
+            topicId: 'topicA',
+            branchId: null,
+            messageId: 'u9',
+            createdMessageIds: ['u9'],
+            mutableMessageIds: ['u9']
+          },
+          effects: {
+            closure: { scope: 'topics', topicIds: ['topicA', 'topicB'] },
+            navigation: { scope: 'topics', topicIds: ['topicA', 'topicB'] },
+            structure: { scope: 'topics', topicIds: ['topicA', 'topicB'] }
+          }
+        },
+        'chatdb:append-message'
+      )
     ).toBe(true)
     const generationA = getClosureLoadGeneration('topicA')
     const generationB = getClosureLoadGeneration('topicB')
@@ -283,6 +293,38 @@ describe('closureInvalidationMiddleware authority-handled dedup (minimal slice)'
     expect(getFreshValidatedClosure('topicA', 'u1', fpA2)).toBeNull()
   })
 
+  it('a marked same-ack plural message commit does not infer; the unmarked twin still does', () => {
+    const fpA = seedFresh('topicA')
+    runMiddleware(
+      withAuthorityHandled(
+        newMessagesActions.updateManyMessages({
+          topicId: 'topicA',
+          updates: [{ messageId: 'a1', updates: { foldSelected: true } }]
+        } as any)
+      )
+    )
+    expect(getFreshValidatedClosure('topicA', 'u1', fpA)).not.toBeNull()
+
+    const fpA2 = seedFresh('topicA')
+    runMiddleware(
+      newMessagesActions.updateManyMessages({
+        topicId: 'topicA',
+        updates: [{ messageId: 'a1', updates: { foldSelected: true } }]
+      } as any)
+    )
+    expect(getFreshValidatedClosure('topicA', 'u1', fpA2)).toBeNull()
+  })
+
+  it('a marked same-ack block removal does not infer; the unmarked twin still does', () => {
+    const fpA = seedFresh('topicA')
+    runMiddleware(withAuthorityHandled(withClosureTopics(removeManyBlocks(['b1'] as any), 'topicA')))
+    expect(getFreshValidatedClosure('topicA', 'u1', fpA)).not.toBeNull()
+
+    const fpA2 = seedFresh('topicA')
+    runMiddleware(withClosureTopics(removeManyBlocks(['b1'] as any), 'topicA'))
+    expect(getFreshValidatedClosure('topicA', 'u1', fpA2)).toBeNull()
+  })
+
   it('scope-all invalidation clears every accepted route; the loading marker still creates no loop', () => {
     const fpA = seedFresh('topicA')
     const fpB = seedFresh('topicB')
@@ -303,5 +345,30 @@ describe('closureInvalidationMiddleware authority-handled dedup (minimal slice)'
     const fpA = seedFresh('topicA')
     runMiddleware(withAuthorityHandled({ type: 'newMessages/addMessage', payload: { topicId: 'topicA' } }))
     expect(getFreshValidatedClosure('topicA', 'u1', fpA)).toBeNull()
+  })
+
+  it('a marked same-ack delete projection does not infer; the unmarked twin still does', () => {
+    const fpA = seedFresh('topicA')
+    const fpB = seedFresh('topicB')
+    const genABefore = getClosureLoadGeneration('topicA')
+    const genBBefore = getClosureLoadGeneration('topicB')
+
+    // Post-ack delete convergence: the source/reference targets were already
+    // invalidated from the envelope effects, so the row removal adds nothing.
+    runMiddleware(
+      withAuthorityHandled(newMessagesActions.removeMessages({ topicId: 'topicA', messageIds: ['u1', 'a1'] } as any))
+    )
+    expect(getFreshValidatedClosure('topicA', 'u1', fpA)).not.toBeNull()
+    expect(getClosureLoadGeneration('topicA')).toBe(genABefore)
+    expect(getFreshValidatedClosure('topicB', 'u1', fpB)).not.toBeNull()
+    expect(getClosureLoadGeneration('topicB')).toBe(genBBefore)
+
+    // An unmarked removal (no consumed delete ack behind it) keeps the
+    // conservative topic-scoped inference.
+    runMiddleware(newMessagesActions.removeMessages({ topicId: 'topicA', messageIds: ['u1', 'a1'] } as any))
+    expect(getFreshValidatedClosure('topicA', 'u1', fpA)).toBeNull()
+    expect(getClosureLoadGeneration('topicA')).toBeGreaterThan(genABefore)
+    expect(getFreshValidatedClosure('topicB', 'u1', fpB)).not.toBeNull()
+    expect(getClosureLoadGeneration('topicB')).toBe(genBBefore)
   })
 })

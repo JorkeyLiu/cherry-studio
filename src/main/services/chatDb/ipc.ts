@@ -607,6 +607,7 @@ export function registerChatDbIpc(): () => void {
   handleCommand(IpcChannel.ChatDb_UpdateBlocks, (agg, req: UpdateBlocksRequest) => {
     return agg.updateBlocks(req.blocks, req.diagnostics, {
       resendAttemptId: req.resendAttemptId,
+      contentMirror: req.contentMirror,
       topicId: req.topicId,
       branchId: req.branchId
     })
@@ -616,6 +617,7 @@ export function registerChatDbIpc(): () => void {
   handleCommand(IpcChannel.ChatDb_UpdateSingleBlock, (agg, req: UpdateSingleBlockRequest) => {
     return agg.updateSingleBlock(req.blockId, req.updates, req.diagnostics, {
       resendAttemptId: req.resendAttemptId,
+      contentMirror: req.contentMirror,
       topicId: req.topicId,
       branchId: req.branchId
     })

@@ -7,7 +7,7 @@ vi.mock('@renderer/store/assistants', () => ({
   updateTopicUpdatedAt: vi.fn((p: any) => ({ type: 'updateTopicUpdatedAt', payload: p }))
 }))
 
-import { ok } from '@shared/chatDb'
+import { ok, withMutationEffects } from '@shared/chatDb'
 
 import { ChatDbResultError, SqliteMessageDataSource } from '../SqliteMessageDataSource'
 
@@ -24,7 +24,14 @@ describe('SqliteMessageDataSource.branchMessagesToTopic — S6.2c-1', () => {
   })
 
   it('calls api.branchMessagesToTopic with stable anchor request (no index)', async () => {
-    const mockResult = ok({ messages: [{ id: 'm1', blocks: ['b1'] }], blocks: [{ id: 'b1', messageId: 'm1' }] })
+    const mockResult = withMutationEffects(
+      ok({ messages: [{ id: 'm1', blocks: ['b1'] }], blocks: [{ id: 'b1', messageId: 'm1' }] }),
+      {
+        closure: { scope: 'topics', topicIds: ['src-1', 'dst-1'] },
+        navigation: { scope: 'topics', topicIds: ['src-1', 'dst-1'] },
+        structure: { scope: 'topics', topicIds: ['src-1', 'dst-1'] }
+      }
+    )
     api.branchMessagesToTopic.mockResolvedValue(mockResult)
 
     const res = await ds.branchMessagesToTopic('src-1', 'dst-1', 'm-anchor', 'assistant-1')
@@ -57,7 +64,13 @@ describe('SqliteMessageDataSource.branchMessagesToTopic — S6.2c-1', () => {
   })
 
   it('dispatches updateTopicUpdatedAt exactly once for target on success, not on failure', async () => {
-    api.branchMessagesToTopic.mockResolvedValue(ok({ messages: [], blocks: [] }))
+    api.branchMessagesToTopic.mockResolvedValue(
+      withMutationEffects(ok({ messages: [], blocks: [] }), {
+        closure: { scope: 'topics', topicIds: ['s', 't'] },
+        navigation: { scope: 'topics', topicIds: ['s', 't'] },
+        structure: { scope: 'topics', topicIds: ['s', 't'] }
+      })
+    )
     await ds.branchMessagesToTopic('s', 't', 'a')
     expect(mockDispatch).toHaveBeenCalledTimes(1)
 
@@ -71,7 +84,13 @@ describe('SqliteMessageDataSource.branchMessagesToTopic — S6.2c-1', () => {
   })
 
   it('does not call any other api method', async () => {
-    api.branchMessagesToTopic.mockResolvedValue(ok({ messages: [], blocks: [] }))
+    api.branchMessagesToTopic.mockResolvedValue(
+      withMutationEffects(ok({ messages: [], blocks: [] }), {
+        closure: { scope: 'topics', topicIds: ['s', 't'] },
+        navigation: { scope: 'topics', topicIds: ['s', 't'] },
+        structure: { scope: 'topics', topicIds: ['s', 't'] }
+      })
+    )
     api.cloneMessagesToTopic = vi.fn()
     await ds.branchMessagesToTopic('s', 't', 'a')
     expect(api.cloneMessagesToTopic).not.toHaveBeenCalled()

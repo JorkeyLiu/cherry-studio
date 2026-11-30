@@ -650,7 +650,87 @@ export function validateNoIdentityFields(obj: JsonObject, rejectedFields: Readon
 // ---------------------------------------------------------------------------
 
 /** Allowed keys in a ChatDb success envelope. */
-const SUCCESS_ENVELOPE_KEYS: ReadonlySet<string> = new Set(['ok', 'value'])
+const SUCCESS_ENVELOPE_KEYS: ReadonlySet<string> = new Set(['ok', 'value', 'effects'])
+
+/** Allowed success-envelope mutation-effect keys (one per projection consumer). */
+const MUTATION_EFFECT_KEYS: ReadonlySet<string> = new Set(['closure', 'navigation', 'structure'])
+
+/**
+ * Validate the shape of one affected-topic set.
+ *
+ * Closed-set: exactly `{ scope: 'topics', topicIds }`, with a non-empty,
+ * duplicate-free list of non-empty topic IDs. Plain object only.
+ */
+export function validateTopicAffectedSetShape(value: unknown, path: string, channel: string): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ValidationError(path, `[${channel}] Expected affected-topic set object`)
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) {
+    throw new ValidationError(path, `[${channel}] Affected-topic set must be a plain object`)
+  }
+  const v = value as Record<string, unknown>
+  for (const key of Object.keys(v)) {
+    if (key !== 'scope' && key !== 'topicIds') {
+      throw new ValidationError(`${path}.${key}`, `[${channel}] Unknown key in affected-topic set: "${key}"`)
+    }
+  }
+  if (!('scope' in v)) {
+    throw new ValidationError(`${path}.scope`, `[${channel}] Missing required field "scope"`)
+  }
+  if (v.scope !== 'topics') {
+    throw new ValidationError(`${path}.scope`, `[${channel}] Unknown affected-topic scope: ${JSON.stringify(v.scope)}`)
+  }
+  if (!('topicIds' in v)) {
+    throw new ValidationError(`${path}.topicIds`, `[${channel}] Missing required field "topicIds"`)
+  }
+  if (!Array.isArray(v.topicIds) || v.topicIds.length === 0) {
+    throw new ValidationError(`${path}.topicIds`, `[${channel}] Expected a non-empty topic ID array`)
+  }
+  const seen = new Set<string>()
+  for (let i = 0; i < v.topicIds.length; i++) {
+    const id = v.topicIds[i]
+    if (typeof id !== 'string' || id.trim().length === 0) {
+      throw new ValidationError(`${path}.topicIds[${i}]`, `[${channel}] Expected a non-empty topic ID`)
+    }
+    if (seen.has(id)) {
+      throw new ValidationError(`${path}.topicIds[${i}]`, `[${channel}] Duplicate topic ID`)
+    }
+    seen.add(id)
+  }
+}
+
+/**
+ * Validate the shape of success-envelope mutation effects.
+ *
+ * Closed-set: a plain object with only `closure`/`navigation`/`structure`
+ * keys, each a valid affected-topic set. At least one consumer must be
+ * present. Per-channel required sets and source-topic inclusion are enforced
+ * by the channel contract validator (`validateMutationEffectsForChannel`),
+ * not here: this only establishes the shared shape so the envelope stays a
+ * closed contract at the transport boundary.
+ */
+export function validateMutationEffectsShape(value: unknown, path: string, channel: string): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ValidationError(path, `[${channel}] Expected mutation effects object`)
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) {
+    throw new ValidationError(path, `[${channel}] Mutation effects must be a plain object`)
+  }
+  const v = value as Record<string, unknown>
+  let present = 0
+  for (const key of Object.keys(v)) {
+    if (!MUTATION_EFFECT_KEYS.has(key)) {
+      throw new ValidationError(`${path}.${key}`, `[${channel}] Unknown mutation effect key: "${key}"`)
+    }
+    validateTopicAffectedSetShape(v[key], `${path}.${key}`, channel)
+    present += 1
+  }
+  if (present === 0) {
+    throw new ValidationError(path, `[${channel}] Mutation effects must carry at least one consumer set`)
+  }
+}
 
 /** Allowed keys in a ChatDb failure envelope. */
 const FAILURE_ENVELOPE_KEYS: ReadonlySet<string> = new Set(['ok', 'error'])
@@ -683,7 +763,9 @@ export interface ResultEnvelopeValidationOptions {
  * - Must be a plain object.
  * - `ok` field must be boolean.
  * - Success (`ok: true`): must have `value` (any JSON-safe value including null),
- *   no `error` field, no unknown keys.
+ *   no `error` field, no unknown keys. An optional `effects` key carries
+ *   typed mutation effects (validated for closed shape here; per-channel
+ *   required sets are enforced by the channel contract validator).
  * - Failure (`ok: false`): must have `error` with non-empty `code` (string),
  *   non-empty `message` (string), boolean `retryable`, optional JSON `details`,
  *   no `value` field, no unknown keys.
@@ -714,7 +796,7 @@ export function validateResultEnvelope(
   }
 
   if (obj.ok === true) {
-    // Success envelope: ok + value, no unknown keys
+    // Success envelope: ok + value + optional effects, no unknown keys
     for (const key of keys) {
       if (!SUCCESS_ENVELOPE_KEYS.has(key)) {
         throw new ValidationError(`result.${key}`, `[${channel}] Unknown key in success result: "${key}"`)
@@ -728,6 +810,14 @@ export function validateResultEnvelope(
     // every part of the value in their own contract validator.
     if (!options.skipValueValidation) {
       validateJsonValue(obj.value, 'result.value')
+    }
+    // Optional success-envelope mutation effects: when present, the shared
+    // shape must hold (closed consumer keys, valid affected-topic sets).
+    // Per-channel required sets are enforced by the channel contract
+    // validator, not here. Failure envelopes never carry effects.
+    if ('effects' in obj && obj.effects !== undefined) {
+      validateJsonValue(obj.effects, 'result.effects')
+      validateMutationEffectsShape(obj.effects, 'result.effects', channel)
     }
   } else {
     // Failure envelope: ok + error, no unknown keys

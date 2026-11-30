@@ -54,7 +54,13 @@ import type {
 import { fileLock } from '../FileLock'
 import type { SendDiagnosticsContext } from './sendTimingDiagnostics'
 import { SqliteMessageDataSource } from './SqliteMessageDataSource'
-import type { BlockWriteRouteContext, MessageDataSource, MessageWriteOptions, UpdateAckPersistedHook } from './types'
+import type {
+  BlockWriteMirrorOptions,
+  BlockWriteRouteContext,
+  MessageDataSource,
+  MessageWriteOptions,
+  UpdateAckPersistedHook
+} from './types'
 
 interface FileCountSource {
   updateFileCount(fileId: string, delta: number, deleteIfZero?: boolean): Promise<void>
@@ -298,9 +304,10 @@ class DbService implements MessageDataSource {
     blocks: MessageBlock[],
     streamDiag?: StreamWriteDiagnostics,
     resendAttemptId?: string,
-    route?: BlockWriteRouteContext
+    route?: BlockWriteRouteContext,
+    mirror?: BlockWriteMirrorOptions
   ): Promise<void> {
-    return this.ordinarySource.updateBlocks(blocks, streamDiag, resendAttemptId, route)
+    return this.ordinarySource.updateBlocks(blocks, streamDiag, resendAttemptId, route, mirror)
   }
 
   updateSingleBlock(
@@ -308,9 +315,10 @@ class DbService implements MessageDataSource {
     updates: Partial<MessageBlock>,
     streamDiag?: StreamWriteDiagnostics,
     resendAttemptId?: string,
-    route?: BlockWriteRouteContext
+    route?: BlockWriteRouteContext,
+    mirror?: BlockWriteMirrorOptions
   ) {
-    return this.ordinarySource.updateSingleBlock(blockId, updates, streamDiag, resendAttemptId, route)
+    return this.ordinarySource.updateSingleBlock(blockId, updates, streamDiag, resendAttemptId, route, mirror)
   }
   bulkAddBlocks(blocks: MessageBlock[], resendAttemptId?: string, route?: BlockWriteRouteContext) {
     return this.ordinarySource.bulkAddBlocks(blocks, resendAttemptId, route)

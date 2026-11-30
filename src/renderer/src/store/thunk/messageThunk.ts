@@ -31,12 +31,21 @@ import { dbService } from '@renderer/services/db'
 import { createSendDiagnosticsContext, type SendDiagnosticsContext } from '@renderer/services/db/sendTimingDiagnostics'
 import { ChatDbResultError } from '@renderer/services/db/SqliteMessageDataSource'
 import { consumeFileCleanupResult } from '@renderer/services/db/topicTrashLifecycle'
-import type { BlockWriteRouteContext, MessageWriteOptions, UpdateAckPersistedHook } from '@renderer/services/db/types'
+import type {
+  BlockWriteMirrorOptions,
+  BlockWriteRouteContext,
+  MessageWriteOptions,
+  UpdateAckPersistedHook
+} from '@renderer/services/db/types'
 import { registerExecutionOverlay } from '@renderer/services/executionOverlayRegistry'
 import { BlockManager } from '@renderer/services/messageStreaming/BlockManager'
 import { createCallbacks } from '@renderer/services/messageStreaming/callbacks'
 import { createAssistantExecutionState } from '@renderer/services/messageStreaming/executionState'
-import { cancelBlockEverywhere, StreamWriteScheduler } from '@renderer/services/messageStreaming/streamWriteScheduler'
+import {
+  cancelBlockEverywhere,
+  type ResolvedWriteTarget,
+  StreamWriteScheduler
+} from '@renderer/services/messageStreaming/streamWriteScheduler'
 import { WriteBarrier } from '@renderer/services/messageStreaming/writeBarrier'
 import {
   notifyUnavailableAttachmentsSkipped,
@@ -832,14 +841,10 @@ const fetchAndProcessAssistantResponseImpl = async (
     // (never the active route re-resolved at write time).
     branchId: execRoute,
     isLoaded: isExecLoaded,
-    performWrite: (id, blockUpdate, target) =>
-      updateSingleBlock(
-        id,
-        blockUpdate,
-        undefined,
-        target.resendAttemptId,
-        target.topicId ? { topicId: target.topicId, branchId: target.branchId } : undefined
-      ),
+    // Trusted intermediate content seam: the scheduler only delivers
+    // non-terminal content deltas (block transitions/terminal checkpoints
+    // flush through the atomic paths), so Main persists without effects.
+    performWrite: writeStreamContentMirror,
     mirrorToRedux: (id, blockUpdate, mirrorTopicId) => {
       const mirrorAction = markClosureContentMirror(updateOneBlock({ id, changes: blockUpdate }))
       // Scoped ownership + trusted content-mirror marker: the centralized
@@ -1570,9 +1575,14 @@ export function publishDeleteAuthorityCatalog(
   response: DeleteMessagesWithDependentsResponse,
   expectedRoute?: string | null
 ): void {
-  dispatch(newMessagesActions.removeMessages({ topicId, messageIds: response.deletedMessageIds }))
+  // Same-ack convergence of a committed semantic delete: the data source
+  // already consumed this ack's envelope effects (closure/navigation/structure
+  // for the source and reference targets), so the projection row + block
+  // removals carry the handled marker and never infer a second invalidation.
+  // A failed/pre-commit delete throws before this point (zero publication).
+  dispatch(withAuthorityHandled(newMessagesActions.removeMessages({ topicId, messageIds: response.deletedMessageIds })))
   if (response.deletedBlockIds.length > 0) {
-    dispatch(withClosureTopics(removeManyBlocks(response.deletedBlockIds), topicId))
+    dispatch(withAuthorityHandled(withClosureTopics(removeManyBlocks(response.deletedBlockIds), topicId)))
   }
   dispatch({
     ...replaceSegmentsForTopic({
@@ -1925,7 +1935,11 @@ export const resendMessageThunk =
       }))
       for (const { message } of executionEntries) {
         if (loadedIds.has(message.id)) {
-          dispatch(newMessagesActions.updateMessage({ topicId, messageId: message.id, updates: message }))
+          // Same-ack projection: the resend ack's envelope effects were already
+          // consumed, so the loaded row commit never infers another invalidation.
+          dispatch(
+            withAuthorityHandled(newMessagesActions.updateMessage({ topicId, messageId: message.id, updates: message }))
+          )
         } else if (ackCreatedIds.has(message.id) && userLoaded) {
           // Main-created member in this resend: publish row + capability
           // atomically under the captured resend route. The per-message ack
@@ -1953,7 +1967,9 @@ export const resendMessageThunk =
       const blocksToRemove = (response.removedBlockIds ?? []).filter((id) => loadedBlockIds.has(id))
       blocksToRemove.forEach((id) => cancelBlockEverywhere(id))
       if (blocksToRemove.length > 0) {
-        dispatch(withClosureTopics(removeManyBlocks(blocksToRemove), topicId))
+        // Same-ack projection of the resend ack (envelope effects already
+        // consumed): remove the projection rows without a second closure bump.
+        dispatch(withAuthorityHandled(withClosureTopics(removeManyBlocks(blocksToRemove), topicId)))
       }
       await consumeFileCleanupResult(response)
 
@@ -2112,10 +2128,14 @@ export const regenerateAssistantResponseThunk =
       const blocksToRemove = (response.removedBlockIds ?? []).filter((id) => loadedBlockIds.has(id))
       blocksToRemove.forEach((id) => cancelBlockEverywhere(id))
       dispatch(
-        newMessagesActions.updateMessage({ topicId, messageId: resetAssistantMsg.id, updates: resetAssistantMsg })
+        withAuthorityHandled(
+          newMessagesActions.updateMessage({ topicId, messageId: resetAssistantMsg.id, updates: resetAssistantMsg })
+        )
       )
       if (blocksToRemove.length > 0) {
-        dispatch(withClosureTopics(removeManyBlocks(blocksToRemove), topicId))
+        // Same-ack projection of the regenerate ack (envelope effects already
+        // consumed): remove the projection rows without a second closure bump.
+        dispatch(withAuthorityHandled(withClosureTopics(removeManyBlocks(blocksToRemove), topicId)))
       }
 
       // 8. Add fetch/process call to the queue
@@ -3578,7 +3598,10 @@ export const selectAnswerMessageThunk =
         updates: { foldSelected: messageId === response.selectedMessageId }
       }))
     if (visibleUpdates.length > 0) {
-      dispatch(newMessagesActions.updateManyMessages({ topicId, updates: visibleUpdates }))
+      // Same-ack projection of the Main-authoritative answer group: the ack's
+      // envelope effects were already consumed, so this commit never infers a
+      // second closure invalidation.
+      dispatch(withAuthorityHandled(newMessagesActions.updateManyMessages({ topicId, updates: visibleUpdates })))
     }
     // updateTopicUpdatedAt is dispatched exactly once by the data source.
   }
@@ -3626,7 +3649,10 @@ export const selectUsefulAnswerThunk =
         updates: { useful: id === response.usefulMessageId ? true : undefined }
       }))
     if (visibleUpdates.length > 0) {
-      dispatch(newMessagesActions.updateManyMessages({ topicId, updates: visibleUpdates }))
+      // Same-ack projection of the Main-authoritative useful group: the ack's
+      // envelope effects were already consumed, so this commit never infers a
+      // second closure invalidation.
+      dispatch(withAuthorityHandled(newMessagesActions.updateManyMessages({ topicId, updates: visibleUpdates })))
     }
     // updateTopicUpdatedAt is dispatched exactly once by the data source.
   }
@@ -4804,16 +4830,43 @@ export const updateSingleBlock = async (
   updates: Partial<MessageBlock>,
   streamDiag?: StreamWriteDiagnostics,
   resendAttemptId?: string,
-  route?: BlockWriteRouteContext
+  route?: BlockWriteRouteContext,
+  mirror?: BlockWriteMirrorOptions
 ): Promise<void> => {
   try {
-    await dbService.updateSingleBlock(blockId, updates, streamDiag, resendAttemptId, route)
+    await dbService.updateSingleBlock(blockId, updates, streamDiag, resendAttemptId, route, mirror)
     logger.silly('Updated single block via DbService', { blockId })
   } catch (error) {
     logger.error('Failed to update single block:', { blockId, error })
     throw error
   }
 }
+
+/**
+ * Single owner of the trusted streaming content-mirror write.
+ *
+ * Only the two `StreamWriteScheduler` construction sites (ordinary execution
+ * and IM channel stream) write through this seam. The scheduler delivers
+ * strictly non-terminal content deltas — block transitions and terminal
+ * checkpoints flush through the atomic paths — so Main persists this patch
+ * normally and publishes no mutation effects. Ordinary writes, stream
+ * wrappers, and terminal checkpoints call `updateSingleBlock` /
+ * `updateMessageAndBlocks` directly and never set the marker; nothing infers
+ * it from diagnostics.
+ */
+export const writeStreamContentMirror = (
+  id: string,
+  blockUpdate: Partial<MessageBlock>,
+  target: ResolvedWriteTarget
+): Promise<void> =>
+  updateSingleBlock(
+    id,
+    blockUpdate,
+    undefined,
+    target.resendAttemptId,
+    target.topicId ? { topicId: target.topicId, branchId: target.branchId } : undefined,
+    { contentMirror: true }
+  )
 
 /**
  * Bulk add message blocks (for new blocks)
@@ -4845,10 +4898,11 @@ export const updateBlocks = async (
   blocks: MessageBlock[],
   streamDiag?: StreamWriteDiagnostics,
   resendAttemptId?: string,
-  route?: BlockWriteRouteContext
+  route?: BlockWriteRouteContext,
+  mirror?: BlockWriteMirrorOptions
 ): Promise<void> => {
   try {
-    await dbService.updateBlocks(blocks, streamDiag, resendAttemptId, route)
+    await dbService.updateBlocks(blocks, streamDiag, resendAttemptId, route, mirror)
     logger.silly('Updated blocks via DbService', { count: blocks.length })
   } catch (error) {
     logger.error('Failed to update blocks:', { count: blocks.length, error })
@@ -5046,14 +5100,9 @@ export const setupChannelStream = (
     topicId,
     branchId: null,
     isLoaded: channelIsLoaded,
-    performWrite: (id, blockUpdate, target) =>
-      updateSingleBlock(
-        id,
-        blockUpdate,
-        undefined,
-        target.resendAttemptId,
-        target.topicId ? { topicId: target.topicId, branchId: target.branchId } : undefined
-      ),
+    // Same trusted intermediate-content seam as the ordinary execution
+    // scheduler: channel stream deltas publish no mutation effects.
+    performWrite: writeStreamContentMirror,
     mirrorToRedux: (id, blockUpdate, mirrorTopicId) => {
       const mirrorAction = markClosureContentMirror(updateOneBlock({ id, changes: blockUpdate }))
       store.dispatch(mirrorTopicId ? withClosureTopics(mirrorAction, mirrorTopicId) : mirrorAction)

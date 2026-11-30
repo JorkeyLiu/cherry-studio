@@ -169,9 +169,15 @@ import type {
 } from '@shared/chatDb'
 import { elapsedMs } from '@shared/diagnostics/sendTiming'
 
-import { consumeAppendAckInvalidation, consumeUpdateAckInvalidation } from './authorityInvalidation'
+import { consumeMutationEffects } from './authorityInvalidation'
 import { consumeNextAppendDiagnostics, logAppendDiagnostic, type SendDiagnosticsContext } from './sendTimingDiagnostics'
-import type { BlockWriteRouteContext, MessageDataSource, MessageWriteOptions, UpdateAckPersistedHook } from './types'
+import type {
+  BlockWriteMirrorOptions,
+  BlockWriteRouteContext,
+  MessageDataSource,
+  MessageWriteOptions,
+  UpdateAckPersistedHook
+} from './types'
 
 // ---------------------------------------------------------------------------
 // ChatDbApi — narrow typed interface for the preload bridge
@@ -510,12 +516,12 @@ export class SqliteMessageDataSource implements MessageDataSource {
     }
 
     const ack = unwrap(result)
-    // Authority-success consumption (exactly once for this ack): the typed IPC
-    // success already guarantees Main committed the root transaction. Consume
-    // the topic-scoped invalidation effect BEFORE any local route-currency /
-    // loaded / projection guard (those live in the thunk publication path).
-    // A Main failure throws in unwrap above and never invalidates.
-    consumeAppendAckInvalidation(ack)
+    // Authority-success consumption (exactly once for this ack): the shared
+    // validator enforces the channel's required effect sets (a Main failure
+    // throws in unwrap above and never invalidates). Consumed BEFORE any local
+    // route-currency / loaded / projection guard (those live in the thunk
+    // publication path).
+    consumeMutationEffects(result, 'chatdb:append-message')
     if (isDiagnosedAppend) {
       logAppendDiagnostic('renderer.append.total', elapsedMs(t0), {
         correlationId,
@@ -543,10 +549,13 @@ export class SqliteMessageDataSource implements MessageDataSource {
       ...(resendAttemptId !== undefined && { resendAttemptId })
     }
     await prepareOrderingBaseline(topicId)
-    unwrap(await this.api.updateMessage(request))
+    const result = await this.api.updateMessage(request)
+    unwrap(result)
+    // Optional-sets channel: the ordinary patch stamps closure+navigation;
+    // the usage-condition exempt path carries no effects (legal no-op).
+    consumeMutationEffects(result, 'chatdb:update-message')
     recordTopicMessageWrite(topicId, options)
   }
-
   /**
    * Conditional usage-only write for the OPTIONAL user-prompt token estimate.
    *
@@ -576,7 +585,13 @@ export class SqliteMessageDataSource implements MessageDataSource {
         fileIds: [...source.fileIds]
       }
     }
-    return unwrap(await this.api.updateMessage(request))
+    const result = await this.api.updateMessage(request)
+    const value = unwrap(result)
+    // Same optional-sets channel as the ordinary patch: a rejected condition
+    // carries no effects (legal no-op); an applied conditional write consumes
+    // whatever Main stamps. Never dispatches activity (background metadata).
+    consumeMutationEffects(result, 'chatdb:update-message')
+    return value
   }
 
   async updateMessageAndBlocks(
@@ -606,18 +621,19 @@ export class SqliteMessageDataSource implements MessageDataSource {
     await prepareOrderingBaseline(topicId)
     // ONE renderer-side ack owner. `unwrap` throws on any Main failure (structured
     // rejection or transport error), so a failed write never invalidates. On
-    // success the ack's topic-scoped invalidation effect is consumed exactly once
-    // here, so ordinary callers never restate the rule; `onAckPersisted` is a
-    // synchronous post-persist/pre-invalidation hook (never part of the IPC
-    // request) where the ordinary terminal execution records its terminal token.
-    const ack = unwrap(await this.api.updateMessageAndBlocks(request))
+    // success the envelope effects are consumed exactly once here, so ordinary
+    // callers never restate the rule; `onAckPersisted` is a synchronous
+    // post-persist/pre-invalidation hook (never part of the IPC request) where
+    // the ordinary terminal execution records its terminal token.
+    const result = await this.api.updateMessageAndBlocks(request)
+    const ack = unwrap(result)
     recordTopicMessageWrite(topicId, options)
     try {
       onAckPersisted?.(ack)
     } finally {
-      // A hook throw still invalidates the ack's affected topics (a successful
+      // A hook throw still consumes the ack's effects (a successful
       // persistence is never silently treated as a failure or ignored) and then propagates.
-      consumeUpdateAckInvalidation(ack)
+      consumeMutationEffects(result, 'chatdb:update-message-and-blocks')
     }
     return ack
   }
@@ -640,7 +656,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
   ): Promise<SelectAnswerMessageResponse> {
     const request: SelectAnswerMessageRequest = cloneForWire({ topicId, branchId: branchId ?? null, selectedMessageId })
     await prepareOrderingBaseline(topicId)
-    const response = unwrap(await this.api.selectAnswerMessage(request))
+    const result = await this.api.selectAnswerMessage(request)
+    const response = unwrap(result)
+    consumeMutationEffects(result, 'chatdb:select-answer-message')
     dispatchTopicUpdatedAt(topicId)
     return response
   }
@@ -661,7 +679,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
   ): Promise<SelectUsefulAnswerResponse> {
     const request: SelectUsefulAnswerRequest = cloneForWire({ topicId, branchId: branchId ?? null, messageId })
     await prepareOrderingBaseline(topicId)
-    const response = unwrap(await this.api.selectUsefulAnswer(request))
+    const result = await this.api.selectUsefulAnswer(request)
+    const response = unwrap(result)
+    consumeMutationEffects(result, 'chatdb:select-useful-answer')
     dispatchTopicUpdatedAt(topicId)
     return response
   }
@@ -669,32 +689,41 @@ export class SqliteMessageDataSource implements MessageDataSource {
   async deleteMessage(topicId: string, messageId: string, branchId?: string | null): Promise<void> {
     const request: DeleteMessageRequest = cloneForWire({ topicId, branchId: branchId ?? null, messageId })
     await prepareOrderingBaseline(topicId)
-    unwrap(await this.api.deleteMessage(request))
+    const deleteMessageResult = await this.api.deleteMessage(request)
+    unwrap(deleteMessageResult)
+    consumeMutationEffects(deleteMessageResult, 'chatdb:delete-message')
     dispatchTopicUpdatedAt(topicId)
   }
 
   async deleteMessages(topicId: string, messageIds: string[], branchId?: string | null): Promise<void> {
     const request: DeleteMessagesRequest = cloneForWire({ topicId, branchId: branchId ?? null, messageIds })
     await prepareOrderingBaseline(topicId)
-    unwrap(await this.api.deleteMessages(request))
+    const deleteMessagesResult = await this.api.deleteMessages(request)
+    unwrap(deleteMessagesResult)
+    consumeMutationEffects(deleteMessagesResult, 'chatdb:delete-messages')
     dispatchTopicUpdatedAt(topicId)
   }
-
   // ============ Block Operations ============
 
   async updateBlocks(
     blocks: MessageBlock[],
     streamDiag?: StreamWriteDiagnostics,
     resendAttemptId?: string,
-    route?: BlockWriteRouteContext
+    route?: BlockWriteRouteContext,
+    mirror?: BlockWriteMirrorOptions
   ): Promise<void> {
     void streamDiag
     const request: UpdateBlocksRequest = {
       blocks: cloneForWire(blocks as unknown as JsonObject[]),
       ...(resendAttemptId !== undefined && { resendAttemptId }),
-      ...(route?.topicId !== undefined && { topicId: route.topicId, branchId: route.branchId ?? null })
+      ...(route?.topicId !== undefined && { topicId: route.topicId, branchId: route.branchId ?? null }),
+      ...(mirror?.contentMirror === true && { contentMirror: true })
     }
-    unwrap(await this.api.updateBlocks(request))
+    const result = await this.api.updateBlocks(request)
+    unwrap(result)
+    // Optional-sets channel: ordinary writes stamp closure (+navigation when
+    // attachments move); the trusted content-mirror path carries no effects.
+    consumeMutationEffects(result, 'chatdb:update-blocks')
     // No topicUpdatedAt dispatch — block-only operation
   }
 
@@ -703,16 +732,22 @@ export class SqliteMessageDataSource implements MessageDataSource {
     updates: Partial<MessageBlock>,
     streamDiag?: StreamWriteDiagnostics,
     resendAttemptId?: string,
-    route?: BlockWriteRouteContext
+    route?: BlockWriteRouteContext,
+    mirror?: BlockWriteMirrorOptions
   ): Promise<void> {
     void streamDiag
     const request: UpdateSingleBlockRequest = {
       blockId,
       updates: cloneForWire(updates as unknown as JsonObject),
       ...(resendAttemptId !== undefined && { resendAttemptId }),
-      ...(route?.topicId !== undefined && { topicId: route.topicId, branchId: route.branchId ?? null })
+      ...(route?.topicId !== undefined && { topicId: route.topicId, branchId: route.branchId ?? null }),
+      ...(mirror?.contentMirror === true && { contentMirror: true })
     }
-    unwrap(await this.api.updateSingleBlock(request))
+    const result = await this.api.updateSingleBlock(request)
+    unwrap(result)
+    // Optional-sets channel: ordinary writes stamp closure (+navigation when
+    // attachments move); the trusted content-mirror path carries no effects.
+    consumeMutationEffects(result, 'chatdb:update-single-block')
     // No topicUpdatedAt dispatch — block-only operation
   }
 
@@ -722,7 +757,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       ...(resendAttemptId !== undefined && { resendAttemptId }),
       ...(route?.topicId !== undefined && { topicId: route.topicId, branchId: route.branchId ?? null })
     }
-    unwrap(await this.api.bulkAddBlocks(request))
+    const bulkAddResult = await this.api.bulkAddBlocks(request)
+    unwrap(bulkAddResult)
+    consumeMutationEffects(bulkAddResult, 'chatdb:bulk-add-blocks')
     // No topicUpdatedAt dispatch — block-only operation
   }
 
@@ -731,7 +768,10 @@ export class SqliteMessageDataSource implements MessageDataSource {
       blockIds,
       ...(route?.topicId !== undefined && { topicId: route.topicId, branchId: route.branchId ?? null })
     })
-    return unwrap(await this.api.deleteBlocks(request))
+    const deleteBlocksResult = await this.api.deleteBlocks(request)
+    const deleteBlocksValue = unwrap(deleteBlocksResult)
+    consumeMutationEffects(deleteBlocksResult, 'chatdb:delete-blocks')
+    return deleteBlocksValue
     // No topicUpdatedAt dispatch — block-only operation
   }
 
@@ -776,26 +816,39 @@ export class SqliteMessageDataSource implements MessageDataSource {
   // omitted route reaches Main as an absent key and is rejected there instead
   // of being silently defaulted to the main route.
   async upsertSegment(request: UpsertSegmentRequest): Promise<UpsertSegmentResponse> {
-    return unwrap(await this.api.upsertSegment(cloneForWire(request)))
+    const rawResult = await this.api.upsertSegment(cloneForWire(request))
+    const value = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:upsert-segment')
+    return value
   }
 
   async updateSegmentMetadata(request: UpdateSegmentMetadataRequest): Promise<UpdateSegmentMetadataResponse> {
-    return unwrap(await this.api.updateSegmentMetadata(cloneForWire(request)))
+    const rawResult = await this.api.updateSegmentMetadata(cloneForWire(request))
+    const value = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:update-segment-metadata')
+    return value
   }
 
   async deleteSegment(request: DeleteSegmentRequest): Promise<void> {
-    unwrap(await this.api.deleteSegment(cloneForWire(request)))
+    const rawResult = await this.api.deleteSegment(cloneForWire(request))
+    unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:delete-segment')
   }
 
   async replaceSegmentMembership(request: ReplaceSegmentMembershipRequest): Promise<ReplaceSegmentMembershipResponse> {
-    return unwrap(await this.api.replaceSegmentMembership(cloneForWire(request)))
+    const rawResult = await this.api.replaceSegmentMembership(cloneForWire(request))
+    const value = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:replace-segment-membership')
+    return value
   }
 
   // ============ Message Reorder (Phase 5.1A) ============
 
   async reorderMessages(topicId: string, messageIds: string[], branchId?: string | null): Promise<void> {
     const request: ReorderMessagesRequest = cloneForWire({ topicId, branchId: branchId ?? null, messageIds })
-    unwrap(await this.api.reorderMessages(request))
+    const reorderResult = await this.api.reorderMessages(request)
+    unwrap(reorderResult)
+    consumeMutationEffects(reorderResult, 'chatdb:reorder-messages')
   }
 
   /**
@@ -820,7 +873,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       orderedMessageIds
     })
     await prepareOrderingBaseline(topicId)
-    const response = unwrap(await this.api.reorderAnswerGroup(request))
+    const reorderRawResult = await this.api.reorderAnswerGroup(request)
+    const response = unwrap(reorderRawResult)
+    consumeMutationEffects(reorderRawResult, 'chatdb:reorder-answer-group')
     dispatchTopicUpdatedAt(topicId)
     return response
   }
@@ -850,7 +905,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       selectedGroupIds,
       folded
     })
-    const response = unwrap(await this.api.setTurnFolds(request))
+    const foldsRawResult = await this.api.setTurnFolds(request)
+    const response = unwrap(foldsRawResult)
+    consumeMutationEffects(foldsRawResult, 'chatdb:set-turn-folds')
     dispatchTopicUpdatedAt(topicId)
     return response
   }
@@ -893,13 +950,20 @@ export class SqliteMessageDataSource implements MessageDataSource {
         ? { expectedIsNameManuallyEdited: expected.expectedIsNameManuallyEdited }
         : {})
     })
-    return unwrap(await this.api.updateTopicMetadata(request))
+    const metadataResult = await this.api.updateTopicMetadata(request)
+    const metadataValue = unwrap(metadataResult)
+    // No matrix entry (pure metadata): absent effects are a legal no-op;
+    // present effects are still validated and consumed.
+    consumeMutationEffects(metadataResult, 'chatdb:update-topic-metadata')
+    return metadataValue
   }
 
   async softDeleteTopic(topicId: string, name?: string | null): Promise<void> {
     const request: SoftDeleteTopicRequest = cloneForWire({ topicId, name })
     await prepareOrderingBaseline(topicId)
-    unwrap(await this.api.softDeleteTopic(request))
+    const softDeleteResult = await this.api.softDeleteTopic(request)
+    unwrap(softDeleteResult)
+    consumeMutationEffects(softDeleteResult, 'chatdb:soft-delete-topic')
     dispatchTopicUpdatedAt(topicId)
   }
 
@@ -908,7 +972,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
     // restored TopicWire, or null when no soft-deleted row was restored.
     const request: RestoreTopicRequest = cloneForWire({ topicId })
     await prepareOrderingBaseline(topicId)
-    const restored = unwrap(await this.api.restoreTopic(request))
+    const restoreRawResult = await this.api.restoreTopic(request)
+    const restored = unwrap(restoreRawResult)
+    consumeMutationEffects(restoreRawResult, 'chatdb:restore-topic')
     if (restored !== null) {
       dispatchTopicUpdatedAt(topicId)
     }
@@ -976,7 +1042,10 @@ export class SqliteMessageDataSource implements MessageDataSource {
     anchorMessageId: string,
     assistantId?: string,
     sourceBranchId?: string | null
-  ): Promise<{ messages: Message[]; blocks: MessageBlock[] }> {
+  ): Promise<{
+    messages: Message[]
+    blocks: MessageBlock[]
+  }> {
     if (!this.api.branchMessagesToTopic) {
       throw new Error('ChatDb API unavailable: branchMessagesToTopic not exposed')
     }
@@ -988,7 +1057,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       assistantId
     })
     await prepareOrderingBaseline(targetTopicId)
-    const result = unwrap(await this.api.branchMessagesToTopic(request))
+    const rawResult = await this.api.branchMessagesToTopic(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:branch-messages-to-topic')
     dispatchTopicUpdatedAt(targetTopicId)
     return {
       messages: result.messages as unknown as Message[],
@@ -1019,7 +1090,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       name
     })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.createBranch(request))
+    const rawResult = await this.api.createBranch(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:create-branch')
     dispatchTopicUpdatedAt(topicId)
     return {
       branch: result.branch,
@@ -1044,7 +1117,12 @@ export class SqliteMessageDataSource implements MessageDataSource {
     anchorMessageId: string,
     assistantId?: string,
     name?: string
-  ): Promise<{ topicId: string; reference: TopicReferenceWire; messages: Message[]; blocks: MessageBlock[] }> {
+  ): Promise<{
+    topicId: string
+    reference: TopicReferenceWire
+    messages: Message[]
+    blocks: MessageBlock[]
+  }> {
     if (!this.api.createReferencedTopic) {
       throw new Error('ChatDb API unavailable: createReferencedTopic not exposed')
     }
@@ -1057,7 +1135,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       name
     })
     await prepareOrderingBaseline(targetTopicId)
-    const result = unwrap(await this.api.createReferencedTopic(request))
+    const rawResult = await this.api.createReferencedTopic(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:create-referenced-topic')
     dispatchTopicUpdatedAt(targetTopicId)
     return {
       topicId: result.topicId,
@@ -1081,7 +1161,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
     }
     const request: RenameBranchRequest = cloneForWire({ topicId, branchId, name })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.renameBranch(request))
+    const rawResult = await this.api.renameBranch(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:rename-branch')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1092,7 +1174,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
     }
     const request: DeleteBranchRequest = cloneForWire({ topicId, branchId })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.deleteBranch(request))
+    const rawResult = await this.api.deleteBranch(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:delete-branch')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1124,7 +1208,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
         : {})
     })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.moveSelectedTurnsToNewBranch(request))
+    const rawResult = await this.api.moveSelectedTurnsToNewBranch(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:move-selected-turns-to-new-branch')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1145,7 +1231,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
     }
     const request: ReplayBranchOperationRequest = cloneForWire({ topicId, direction, snapshot })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.replayBranchOperation(request))
+    const rawResult = await this.api.replayBranchOperation(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:replay-branch-operation')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1177,7 +1265,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       entries
     })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.insertMessagesAfterAnchor(request))
+    const rawResult = await this.api.insertMessagesAfterAnchor(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:insert-messages-after-anchor')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1197,7 +1287,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       blockIdsToDelete
     })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.resetMessagesForResend(request))
+    const rawResult = await this.api.resetMessagesForResend(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:reset-messages-for-resend')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1210,7 +1302,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       request as unknown as JsonObject
     ) as unknown as ResendUserMessagesRequest
     await prepareOrderingBaseline(wireRequest.topicId)
-    const result = unwrap(await this.api.resendUserMessages(wireRequest))
+    const rawResult = await this.api.resendUserMessages(wireRequest)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:resend-user-messages')
     dispatchTopicUpdatedAt(wireRequest.topicId)
     return result
   }
@@ -1223,7 +1317,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       request as unknown as JsonObject
     ) as unknown as RegenerateAssistantMessageRequest
     await prepareOrderingBaseline(wireRequest.topicId)
-    const result = unwrap(await this.api.regenerateAssistantMessage(wireRequest))
+    const rawResult = await this.api.regenerateAssistantMessage(wireRequest)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:regenerate-assistant-message')
     dispatchTopicUpdatedAt(wireRequest.topicId)
     return result
   }
@@ -1239,7 +1335,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       messageIds
     })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.deleteMessagesWithSegments(request))
+    const rawResult = await this.api.deleteMessagesWithSegments(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:delete-messages-with-segments')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1258,7 +1356,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       messageIds
     })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.deleteMessagesWithDependents(request))
+    const rawResult = await this.api.deleteMessagesWithDependents(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:delete-messages-with-dependents')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1276,7 +1376,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       insertIndex
     })
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.pasteMessagesToTopic(request))
+    const rawResult = await this.api.pasteMessagesToTopic(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:paste-messages-to-topic')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1299,7 +1401,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
         : { topicId, branchId: branchId ?? null, groups }
     )
     await prepareOrderingBaseline(topicId)
-    const result = unwrap(await this.api.insertMessageGroups(request))
+    const rawResult = await this.api.insertMessageGroups(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:insert-message-groups')
     dispatchTopicUpdatedAt(topicId)
     return result
   }
@@ -1503,7 +1607,10 @@ export class SqliteMessageDataSource implements MessageDataSource {
       throw new Error('ChatDb API unavailable: clipboard-tree paste not exposed')
     }
     const wireRequest = cloneForWire(request as unknown as JsonObject) as unknown as PasteClipboardTreeRequest
-    return unwrap(await this.api.pasteClipboardTree(wireRequest)) as unknown as PasteClipboardTreeResponse
+    const wireCall = await this.api.pasteClipboardTree(wireRequest)
+    const treeValue = unwrap(wireCall) as unknown as PasteClipboardTreeResponse
+    consumeMutationEffects(wireCall, 'chatdb:paste-clipboard-tree')
+    return treeValue
   }
 
   /**
@@ -1518,7 +1625,10 @@ export class SqliteMessageDataSource implements MessageDataSource {
       throw new Error('ChatDb API unavailable: clipboard-tree replay not exposed')
     }
     const wireRequest = cloneForWire(request as unknown as JsonObject) as unknown as ReplayClipboardTreeRequest
-    return unwrap(await this.api.replayClipboardTree(wireRequest)) as unknown as ReplayClipboardTreeResponse
+    const wireCall = await this.api.replayClipboardTree(wireRequest)
+    const treeValue = unwrap(wireCall) as unknown as ReplayClipboardTreeResponse
+    consumeMutationEffects(wireCall, 'chatdb:replay-clipboard-tree')
+    return treeValue
   }
 
   /**
@@ -1534,7 +1644,10 @@ export class SqliteMessageDataSource implements MessageDataSource {
       throw new Error('ChatDb API unavailable: clipboard-tree delete not exposed')
     }
     const wireRequest = cloneForWire(request as unknown as JsonObject) as unknown as DeleteClipboardTreeRequest
-    return unwrap(await this.api.deleteClipboardTree(wireRequest)) as unknown as DeleteClipboardTreeResponse
+    const wireCall = await this.api.deleteClipboardTree(wireRequest)
+    const treeValue = unwrap(wireCall) as unknown as DeleteClipboardTreeResponse
+    consumeMutationEffects(wireCall, 'chatdb:delete-clipboard-tree')
+    return treeValue
   }
 
   // ============ Standalone topic JSON data exchange (whole-topic export/import) ============
@@ -1571,7 +1684,9 @@ export class SqliteMessageDataSource implements MessageDataSource {
       payload,
       assistantId
     })
-    const result = unwrap(await this.api.importTopicData(request))
+    const rawResult = await this.api.importTopicData(request)
+    const result = unwrap(rawResult)
+    consumeMutationEffects(rawResult, 'chatdb:import-topic-data')
     dispatchTopicUpdatedAt(result.topic.id)
     return result
   }

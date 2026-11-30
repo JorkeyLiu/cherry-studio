@@ -58,8 +58,24 @@ const {
   mockIsInitialised
 } = vi.hoisted(() => ({
   mockAggregateUpdateTopicMetadata: vi.fn(() => ({ ok: true as const, value: null })),
-  mockAggregateSoftDelete: vi.fn(() => ({ ok: true as const, value: null })),
-  mockAggregateRestore: vi.fn(() => ({ ok: true as const, value: null })),
+  mockAggregateSoftDelete: vi.fn(() => ({
+    ok: true as const,
+    value: null,
+    effects: {
+      closure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      navigation: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      structure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] }
+    }
+  })),
+  mockAggregateRestore: vi.fn(() => ({
+    ok: true as const,
+    value: null,
+    effects: {
+      closure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      navigation: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      structure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] }
+    }
+  })),
   mockAggregateSetTurnFolds: vi.fn(() => ({
     ok: true as const,
     value: {
@@ -67,6 +83,10 @@ const {
       folded: true,
       turns: [{ groupId: 'group-1', messageIds: ['msg-1'], folded: true }],
       affectedMessageIds: ['msg-1']
+    },
+    effects: {
+      closure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      navigation: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] }
     }
   })),
   mockAggregateMoveSelectedTurnsToNewBranch: vi.fn(() => ({
@@ -104,6 +124,11 @@ const {
         sourceOrderBefore: ['msg-1'],
         reparented: []
       }
+    },
+    effects: {
+      closure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      navigation: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      structure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] }
     }
   })),
   mockAggregateDeleteBranch: vi.fn(() => ({
@@ -142,6 +167,11 @@ const {
         segmentOrder: [],
         boundaries: []
       }
+    },
+    effects: {
+      closure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      navigation: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] },
+      structure: { scope: 'topics', topicIds: ['src-1', 'tgt-1', 'tgt-2'] }
     }
   })),
   mockAggregateHardDelete: vi.fn(() => ({

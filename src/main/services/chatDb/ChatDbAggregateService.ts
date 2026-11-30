@@ -45,7 +45,6 @@ import type {
   ClipboardTreeRouteProjection,
   ClipboardTreeSnapshot,
   ClipboardTreeSourceRemoval,
-  ContextInvalidationEffect,
   CreateReferencedTopicResponse,
   DeleteClipboardTreeRequest,
   DeleteClipboardTreeResponse,
@@ -116,7 +115,7 @@ import type {
   UpdateMessageAndBlocksResponse
 } from '@shared/chatDb'
 import type { UpdateMessageResult, UpdateMessageUsageResult, UpdateMessageUsageSource } from '@shared/chatDb'
-import type { ChatDbResult } from '@shared/chatDb'
+import type { ChatDbMutationEffects, ChatDbResult } from '@shared/chatDb'
 import type { SearchMessagesRequest, SearchMessagesResponse } from '@shared/chatDb'
 import type {
   DeleteSegmentRequest,
@@ -124,6 +123,7 @@ import type {
   UpdateSegmentMetadataRequest,
   UpsertSegmentRequest
 } from '@shared/chatDb'
+import { withMutationEffects } from '@shared/chatDb'
 import { elapsedMs, MAX_APPEND_DIAGNOSTIC_LOGS } from '@shared/diagnostics/sendTiming'
 import { isStableBlockStatus, isStableMessageStatus, isUnsupportedBlockForSync } from '@shared/sync'
 import { applyTopicSyncDefaults } from '@shared/sync'
@@ -325,12 +325,55 @@ export interface BlockRouteContext {
   resendAttemptId?: string
   topicId?: string
   branchId?: string | null
+  /**
+   * Trusted content-mirror marker (mirrors `UpdateBlocksRequest.contentMirror`
+   * / `UpdateSingleBlockRequest.contentMirror`): only `true` exempts the
+   * write from projection stamping, and only when the in-transaction
+   * pre-state proves a content-only, non-terminal, non-attachment write.
+   * Anything else fails closed (throw → rollback, zero effects).
+   */
+  contentMirror?: boolean
 }
 
 // ---------------------------------------------------------------------------
 // Conditional usage-estimate source (optional display metadata)
 // ---------------------------------------------------------------------------
 
+/**
+ * Content-mirror and preview block-type sets (projection stamping).
+ * Block types that can never ride the content-mirror exempt path: their
+ * canonical payload lives outside the allowlisted string `content` column
+ * (binary/structured), so a mirror write could silently move preview or
+ * membership state. Mirrors `isUnsupportedBlockForSync`'s type set.
+ */
+const MIRROR_EXCLUDED_BLOCK_TYPES: ReadonlySet<string> = new Set(['tool', 'file', 'image', 'video', 'citation'])
+
+/**
+ * Terminal block statuses a mirror marker can never authorize. Mirrors the
+ * shared `validateContentMirrorPatch` terminal rule at the request boundary.
+ */
+const MIRROR_TERMINAL_STATUSES: ReadonlySet<string> = new Set(['success', 'error'])
+
+/**
+ * Scalar block columns a trusted content mirror may rewrite: the streaming
+ * payload (`content`, `status`) plus the write-artifact timestamp
+ * (`updatedAt`, always rewritten by the repository on write).
+ */
+const MIRROR_MUTABLE_SCALARS: ReadonlySet<string> = new Set(['content', 'status', 'updatedAt'])
+
+/**
+ * Block overflow keys a trusted content mirror may rewrite: exactly the
+ * streaming-mirror keys allowlisted at the shared request boundary
+ * (`validateContentMirrorPatch`). Every other overflow key is frozen.
+ */
+const MIRROR_MUTABLE_OVERFLOW_KEYS: ReadonlySet<string> = new Set(['thinking_millsec', 'citationReferences'])
+
+/**
+ * Block types whose user preview the navigation set tracks. An ordinary
+ * block write touching one of these stamps navigation alongside closure;
+ * pure text writes stamp closure only.
+ */
+const PREVIEW_BLOCK_TYPES: ReadonlySet<string> = new Set(['file', 'image'])
 /**
  * The estimate source of one user prompt, derived from its blocks: the MAIN_TEXT
  * contents and the FILE/IMAGE attachment IDs the local estimator consumes.
@@ -3010,13 +3053,17 @@ export class ChatDbAggregateService {
    *   (branch-owned rows stay local-only, per BRANCH-10).
    */
   importTopicData(request: ImportTopicDataRequest): ChatDbResult<ImportTopicDataResponse> {
-    return wrapResult(() => {
+    let importTopicDataStampIds: string[] = []
+    const importTopicDataResult = wrapResult(() => {
       if (!request || typeof request.assistantId !== 'string' || request.assistantId.length === 0) {
         throw new ChatDbValidationError('assistantId must be a non-empty string')
       }
       const validated = validateTopicDataImport(request.payload)
       const plan = planTopicDataImport(validated, request.assistantId, new Date().toISOString())
       const ctx = this.syncCtxForTopic('importTopicData', plan.topic.id)
+      // Fresh import recreates no history-reference edges (see NOTE below),
+      // so the new topic alone is the affected set.
+      importTopicDataStampIds = this.captureAffectedTopicIds([plan.topic.id])
       let syncNotify = false
       const unsupportedBlockIds: string[] = []
       let result: ImportTopicDataResponse
@@ -3146,6 +3193,11 @@ export class ChatDbAggregateService {
       this.recordUnsupportedBlocksAfterCommit('importTopicData', unsupportedBlockIds)
       return result
     }, `importTopicData(assistant=${request?.assistantId})`)
+    return this.stampMutationEffects(importTopicDataResult, importTopicDataStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -5524,12 +5576,18 @@ export class ChatDbAggregateService {
    * lies inside the removed subtree.
    */
   pasteClipboardTree(request: PasteClipboardTreeRequest): ChatDbResult<PasteClipboardTreeResponse> {
-    return wrapResult(() => {
+    let pasteClipboardTreeStampIds: string[] = []
+    const pasteClipboardTreeResult = wrapResult(() => {
       const payload = request.payload
       const targetTopicId = request.target.topicId
       const targetRoute = this.normalizeBranchId(request.target.branchId)
       const sourceTopicId = payload.source.topicId
       const sourceRoute = this.normalizeBranchId(payload.source.branchId)
+      // Affected-set union, captured pre-transaction: the target always
+      // moves; the source only on cut (copy leaves it intact).
+      pasteClipboardTreeStampIds = this.captureAffectedTopicIds(
+        request.mode === 'cut' ? [targetTopicId, sourceTopicId] : [targetTopicId]
+      )
       const targetCtx = this.syncCtxForTopic('pasteClipboardTree', targetTopicId, targetRoute)
       const sourceCtx =
         request.mode === 'cut' ? this.syncCtxForTopic('pasteClipboardTree', sourceTopicId, sourceRoute) : null
@@ -5672,6 +5730,11 @@ export class ChatDbAggregateService {
       this.recordUnsupportedBlocksAfterCommit('pasteClipboardTree', unsupportedBlockIds)
       return result
     }, `pasteClipboardTree(${request.target.topicId}, ${request.payload.roots.length} roots, ${request.mode})`)
+    return this.stampMutationEffects(pasteClipboardTreeResult, pasteClipboardTreeStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -5687,7 +5750,9 @@ export class ChatDbAggregateService {
    * their recorded positions, redo removes them again.
    */
   deleteClipboardTree(request: DeleteClipboardTreeRequest): ChatDbResult<DeleteClipboardTreeResponse> {
-    return wrapResult(() => {
+    let deleteClipboardTreeStampIds: string[] = []
+    const deleteClipboardTreeResult = wrapResult(() => {
+      deleteClipboardTreeStampIds = this.captureAffectedTopicIds([request.topicId])
       const topicId = request.topicId
       const route = this.normalizeBranchId(request.branchId)
       const sourceCtx = this.syncCtxForTopic('deleteClipboardTree', topicId, route)
@@ -5801,6 +5866,11 @@ export class ChatDbAggregateService {
       if (syncNotify) syncService.notifyEnqueued()
       return result
     }, `deleteClipboardTree(${request.topicId}, ${request.groupIds.length} groups)`)
+    return this.stampMutationEffects(deleteClipboardTreeResult, deleteClipboardTreeStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -5815,11 +5885,17 @@ export class ChatDbAggregateService {
    * an undo never cascades into rows the operation did not create.
    */
   replayClipboardTree(request: ReplayClipboardTreeRequest): ChatDbResult<ReplayClipboardTreeResponse> {
-    return wrapResult(() => {
+    let replayClipboardTreeStampIds: string[] = []
+    const replayClipboardTreeResult = wrapResult(() => {
       const snapshot = request.snapshot
       const targetTopicId = snapshot.placement.topicId
       const targetRoute = this.normalizeBranchId(snapshot.placement.branchId)
       const sourceTopicId = snapshot.sourceRemoved?.topicId ?? null
+      // Cut undo/redo also moves the removed source rows back and forth;
+      // pure copy replays touch the target only.
+      replayClipboardTreeStampIds = this.captureAffectedTopicIds(
+        sourceTopicId !== null ? [targetTopicId, sourceTopicId] : [targetTopicId]
+      )
       const sourceRoute = snapshot.sourceRemoved ? this.normalizeBranchId(snapshot.sourceRemoved.branchId) : null
       const targetCtx = this.syncCtxForTopic('replayClipboardTree', targetTopicId, targetRoute)
       const sourceCtx =
@@ -5972,6 +6048,11 @@ export class ChatDbAggregateService {
       this.recordUnsupportedBlocksAfterCommit('replayClipboardTree', unsupportedBlockIds)
       return result
     }, `replayClipboardTree(${request.direction} ${request.snapshot.mode})`)
+    return this.stampMutationEffects(replayClipboardTreeResult, replayClipboardTreeStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -6335,7 +6416,9 @@ export class ChatDbAggregateService {
     entries: Array<{ message: JsonObject; blocks: JsonObject[] }>,
     branchId?: string | null
   ): ChatDbResult<InsertMessagesAfterAnchorResponse> {
-    return wrapResult(() => {
+    let insertMessagesAfterAnchorStampIds: string[] = []
+    const insertMessagesAfterAnchorResult = wrapResult(() => {
+      insertMessagesAfterAnchorStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('insertMessagesAfterAnchor', topicId, route)
       let syncNotify = false
@@ -6795,6 +6878,11 @@ export class ChatDbAggregateService {
       this.recordUnsupportedBlocksAfterCommit('insertMessagesAfterAnchor', unsupportedBlockIds)
       return result
     }, `insertMessagesAfterAnchor(${topicId}, ${afterMessageId}, ${entries.length} entries)`)
+    return this.stampMutationEffects(insertMessagesAfterAnchorResult, insertMessagesAfterAnchorStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -6856,7 +6944,9 @@ export class ChatDbAggregateService {
     branchId?: string | null,
     boundaryRestores?: InheritanceBoundarySnapshot[]
   ): ChatDbResult<InsertMessageGroupsResponse> {
-    return wrapResult(() => {
+    let insertMessageGroupsStampIds: string[] = []
+    const insertMessageGroupsResult = wrapResult(() => {
+      insertMessageGroupsStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('insertMessageGroups', topicId, route)
       let syncNotify = false
@@ -7303,6 +7393,11 @@ export class ChatDbAggregateService {
       this.recordUnsupportedBlocksAfterCommit('insertMessageGroups', unsupportedBlockIds)
       return result
     }, `insertMessageGroups(${topicId}, ${groups.length} groups)`)
+    return this.stampMutationEffects(insertMessageGroupsResult, insertMessageGroupsStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -7438,7 +7533,9 @@ export class ChatDbAggregateService {
     let txDurationMs = 0
     let outcomeOk = false
 
+    let appendMessageStampIds: string[] = []
     const result = wrapResult(() => {
+      appendMessageStampIds = this.captureAffectedTopicIds([topicId])
       try {
         // Convert wire → domain. Ownership is stamped by Main from the
         // typed route context — wire branchId (if any) is never trusted.
@@ -7464,10 +7561,9 @@ export class ChatDbAggregateService {
         // opens (existing-id overwrites of a resend message).
         this.assertResendAttemptPreTx([messageData.id, ...this.blockParentIdsPreTx(blocksJson)], resendAttemptId)
         const syncCtx = this.syncCtxForTopic('appendMessage', topicId, route)
-        // appendMessage never mutates topic_references. Snapshot the affected
-        // set before committing so a read failure cannot turn a committed write
-        // into a reported failure; the stamp is published only on success.
-        const contextInvalidation = this.contextInvalidationForTopic(topicId)
+        // appendMessage never mutates topic_references, so the post-commit
+        // affected-topic union (stamped below) equals any pre-commit
+        // snapshot. It is published only on success.
         let syncNotify = false
         const unsupportedBlockIds: string[] = []
         let txResult: { created: boolean }
@@ -7783,19 +7879,15 @@ export class ChatDbAggregateService {
         // Main-issued creation acknowledgment. The created flag is derived
         // inside the same root transaction above (a throw publishes nothing);
         // the addressed route and row identity echo the authoritative stamp.
-        // The topic-scoped context-invalidation effect is stamped only on this
-        // success path (including the patch-existing no-op below): the source
-        // plus its transitive reference targets, never an exactly-once proof
-        // of a true change. Its pre-commit snapshot is safe because
-        // appendMessage does not mutate topic_references.
+        // The topic-scoped notification moved to envelope `effects` (stamped
+        // below): the value carries only the creation acknowledgment.
         const createdMessageIds = txResult.created ? [messageData.id] : []
         return {
           topicId,
           branchId: route,
           messageId: messageData.id,
           createdMessageIds,
-          mutableMessageIds: [...createdMessageIds],
-          contextInvalidation
+          mutableMessageIds: [...createdMessageIds]
         }
       } catch (error) {
         outcomeOk = false
@@ -7823,7 +7915,9 @@ export class ChatDbAggregateService {
         }
       }
     }, `appendMessage(${topicId}, ${messageJson.id})`)
-    return result
+    // Append creates or patches rows whose contents compose the context
+    // closure and user previews; order/membership move with them.
+    return this.stampMutationEffects(result, appendMessageStampIds, ['closure', 'navigation', 'structure'])
   }
 
   /**
@@ -7854,7 +7948,13 @@ export class ChatDbAggregateService {
       usageCondition?: UpdateMessageUsageSource
     }
   ): ChatDbResult<UpdateMessageResult> {
-    return wrapResult(() => {
+    // Unconditional patches stamp closure+navigation; the conditional-usage
+    // and empty-patch sub-modes carry no content invalidation (they write
+    // display metadata only, or nothing at all).
+    let updateMessageKinds: Array<'closure' | 'navigation'> | null = ['closure', 'navigation']
+    let updateMessageStampIds: string[] = []
+    const updateMessageResult = wrapResult(() => {
+      updateMessageStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(options?.branchId)
       const patch = wireToMessagePatch(updatesJson)
       // Strip identity fields (defense in depth — contract already rejects)
@@ -7868,12 +7968,14 @@ export class ChatDbAggregateService {
       this.assertResendAttemptPreTx([messageId], resendAttemptId)
 
       if (options?.usageCondition) {
+        updateMessageKinds = null
         return this.applyConditionalUsageEstimate(topicId, messageId, patch, route, options.usageCondition)
       }
 
       const ctx = this.syncCtxForTopic('updateMessage', topicId, route)
       // Empty patch (no mutable keys): no mutation intent; keep read-only.
       if (Object.keys(patch).filter((k) => k !== 'overflow').length === 0 && !patch.overflow) {
+        updateMessageKinds = null
         const { messages } = this.repos()
         messages.update(topicId, messageId, patch)
         return null
@@ -8063,6 +8165,7 @@ export class ChatDbAggregateService {
       this.recordUnsupportedBlocksAfterCommit('updateMessage', unsupportedBlockIds)
       return result
     }, `updateMessage(${topicId}, ${messageId})`)
+    return this.stampMutationEffects(updateMessageResult, updateMessageStampIds, updateMessageKinds ?? [])
   }
 
   /**
@@ -8144,7 +8247,9 @@ export class ChatDbAggregateService {
     blockIdsToDelete: string[] = [],
     options?: { resendAttemptId?: string; branchId?: string | null }
   ): ChatDbResult<UpdateMessageAndBlocksResponse> {
-    return wrapResult(() => {
+    let updateMessageAndBlocksStampIds: string[] = []
+    const updateMessageAndBlocksResult = wrapResult(() => {
+      updateMessageAndBlocksStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(options?.branchId)
       const messageId = messageUpdatesJson.id as string
       const messagePatch = wireToMessagePatch(messageUpdatesJson)
@@ -8175,14 +8280,13 @@ export class ChatDbAggregateService {
         resendAttemptId
       )
       const syncCtx = this.syncCtxForTopic('updateMessageAndBlocks', topicId, route)
-      // updateMessageAndBlocks never mutates topic_references. Snapshot before
-      // commit so a read failure cannot misreport an already-committed write;
-      // both normal success and missing-row no-op publish this same safe set.
-      const contextInvalidation = this.contextInvalidationForTopic(topicId)
+      // updateMessageAndBlocks never mutates topic_references, so the
+      // post-commit affected-topic union (stamped below) equals any
+      // pre-commit snapshot. Both normal success and missing-row no-op
+      // stamp the same union.
+      let txResult: UpdateMessageAndBlocksResponse
       let syncNotify = false
       const unsupportedBlockIds: string[] = []
-
-      let txResult: Omit<UpdateMessageAndBlocksResponse, 'contextInvalidation'>
       try {
         txResult = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
@@ -8587,9 +8691,8 @@ export class ChatDbAggregateService {
             })
             if (issue.issued) syncNotify = true
           }
-          // Authority ack effect is shared by the normal success and
-          // missing-row no-op paths. Its pre-commit snapshot is safe because
-          // updateMessageAndBlocks does not mutate topic_references.
+          // The topic-scoped notification moved to envelope `effects`
+          // (stamped below): the value carries only file-cleanup facts.
           return buildFileCleanupResult(repos, affectedFileIds)
         })
       } catch (e) {
@@ -8598,8 +8701,14 @@ export class ChatDbAggregateService {
       }
       if (syncNotify) syncService.notifyEnqueued()
       this.recordUnsupportedBlocksAfterCommit('updateMessageAndBlocks', unsupportedBlockIds)
-      return { ...txResult, contextInvalidation }
+      return txResult
     }, `updateMessageAndBlocks(${topicId}, ${messageUpdatesJson.id})`)
+    // Message+blocks finalization rewrites closure contents and user-preview
+    // fields; membership/order are untouched (no structure).
+    return this.stampMutationEffects(updateMessageAndBlocksResult, updateMessageAndBlocksStampIds, [
+      'closure',
+      'navigation'
+    ])
   }
 
   /**
@@ -8626,7 +8735,9 @@ export class ChatDbAggregateService {
     selectedMessageId: string,
     branchId?: string | null
   ): ChatDbResult<SelectAnswerMessageResponse> {
-    return wrapResult(() => {
+    let selectAnswerMessageStampIds: string[] = []
+    const selectAnswerMessageResult = wrapResult(() => {
+      selectAnswerMessageStampIds = this.captureAffectedTopicIds([topicId])
       syncService.throwIfPublishBarrierHeld('selectAnswerMessage')
       const route = this.normalizeBranchId(branchId)
       return this.db.transaction((tx) => {
@@ -8677,6 +8788,9 @@ export class ChatDbAggregateService {
         }
       })
     }, `selectAnswerMessage(${topicId})`)
+    // Answer-group selection flips persisted overflow flags read by both the
+    // closure and the user preview; membership/order are untouched.
+    return this.stampMutationEffects(selectAnswerMessageResult, selectAnswerMessageStampIds, ['closure', 'navigation'])
   }
 
   /**
@@ -8695,7 +8809,9 @@ export class ChatDbAggregateService {
     messageId: string,
     branchId?: string | null
   ): ChatDbResult<SelectUsefulAnswerResponse> {
-    return wrapResult(() => {
+    let selectUsefulAnswerStampIds: string[] = []
+    const selectUsefulAnswerResult = wrapResult(() => {
+      selectUsefulAnswerStampIds = this.captureAffectedTopicIds([topicId])
       syncService.throwIfPublishBarrierHeld('selectUsefulAnswer')
       const route = this.normalizeBranchId(branchId)
       return this.db.transaction((tx) => {
@@ -8745,6 +8861,9 @@ export class ChatDbAggregateService {
         }
       })
     }, `selectUsefulAnswer(${topicId})`)
+    // Useful-flag selection flips a persisted overflow flag read by both the
+    // closure and the user preview; membership/order are untouched.
+    return this.stampMutationEffects(selectUsefulAnswerResult, selectUsefulAnswerStampIds, ['closure', 'navigation'])
   }
 
   /**
@@ -8785,7 +8904,9 @@ export class ChatDbAggregateService {
     folded: boolean,
     branchId?: string | null
   ): ChatDbResult<SetTurnFoldsResponse> {
-    return wrapResult(() => {
+    let setTurnFoldsStampIds: string[] = []
+    const setTurnFoldsResult = wrapResult(() => {
+      setTurnFoldsStampIds = this.captureAffectedTopicIds([topicId])
       syncService.throwIfPublishBarrierHeld('setTurnFolds')
       const route = this.normalizeBranchId(branchId)
       if (!Array.isArray(selectedGroupIds) || selectedGroupIds.length === 0) {
@@ -8850,6 +8971,9 @@ export class ChatDbAggregateService {
         }
       })
     }, `setTurnFolds(${topicId}, ${selectedGroupIds.length} turns)`)
+    // Turn-fold flags are persisted overflow read by both the closure and
+    // the user preview; membership/order are untouched.
+    return this.stampMutationEffects(setTurnFoldsResult, setTurnFoldsStampIds, ['closure', 'navigation'])
   }
 
   /**
@@ -8858,7 +8982,9 @@ export class ChatDbAggregateService {
    * same tx (known entities only — unknown ids never emit remotely).
    */
   deleteMessage(topicId: string, messageId: string, branchId?: string | null): ChatDbResult<null> {
-    return wrapResult(() => {
+    let deleteMessageStampIds: string[] = []
+    const deleteMessageResult = wrapResult(() => {
+      deleteMessageStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('deleteMessage', topicId, route)
       let notify = false
@@ -8913,6 +9039,7 @@ export class ChatDbAggregateService {
       if (notify) syncService.notifyEnqueued()
       return result
     }, `deleteMessage(${topicId}, ${messageId})`)
+    return this.stampMutationEffects(deleteMessageResult, deleteMessageStampIds, ['closure', 'navigation', 'structure'])
   }
 
   /**
@@ -8920,7 +9047,9 @@ export class ChatDbAggregateService {
    * Missing/foreign IDs: no-op. Delete intents commit atomically in the same tx.
    */
   deleteMessages(topicId: string, messageIds: string[], branchId?: string | null): ChatDbResult<null> {
-    return wrapResult(() => {
+    let deleteMessagesStampIds: string[] = []
+    const deleteMessagesResult = wrapResult(() => {
+      deleteMessagesStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('deleteMessages', topicId, route)
       let notify = false
@@ -8987,6 +9116,11 @@ export class ChatDbAggregateService {
       if (notify) syncService.notifyEnqueued()
       return result
     }, `deleteMessages(${topicId}, ${messageIds.length} ids)`)
+    return this.stampMutationEffects(deleteMessagesResult, deleteMessagesStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -9020,6 +9154,9 @@ export class ChatDbAggregateService {
     options?: BlockRouteContext
   ): ChatDbResult<null> {
     void diagnostics
+    let updateBlocksNav: boolean = false
+    let updateBlocksMirror: boolean = false
+    let updateBlocksStampIds: string[] = []
     const result = wrapResult(() => {
       const blockDataList = blocksJson.map(wireToBlock)
 
@@ -9028,6 +9165,11 @@ export class ChatDbAggregateService {
       this.assertResendAttemptPreTx(this.blockParentIdsPreTx(blocksJson), resendAttemptId)
       const guardCtx = this.blockGuardContext(options)
       const blockOwnerRoute = this.resolveBlockOwnerRoute(blocksJson)
+      // Trusted content-mirror marker: only `true` may exempt the write from
+      // envelope effects (verified content-only/non-terminal in-tx below).
+      updateBlocksMirror = options?.contentMirror === true
+      const updateBlocksTopicId = guardCtx.topicId ?? blockOwnerRoute?.topicId ?? ''
+      updateBlocksStampIds = updateBlocksTopicId.length > 0 ? this.captureAffectedTopicIds([updateBlocksTopicId]) : []
       const syncCtx = this.syncCtxForTopic(
         'updateBlocks',
         guardCtx.topicId ?? blockOwnerRoute?.topicId ?? '',
@@ -9055,15 +9197,44 @@ export class ChatDbAggregateService {
               )
             }
           }
-          // Pre-state snapshot for field-patch diffing (same tx, pre-write).
+          // Pre-state snapshot for field-patch diffing and projection effect
+          // adjudication (same tx, pre-write; sync-independent).
           const preRows = new Map<string, MessageBlockData>()
-          if (syncCtx) {
-            for (const block of blockDataList) {
-              const pre = repos.blocks.getById(block.id)
-              if (pre.found) preRows.set(block.id, { ...pre.data, overflow: { ...pre.data.overflow } })
-            }
+          for (const block of blockDataList) {
+            const pre = repos.blocks.getById(block.id)
+            if (pre.found) preRows.set(block.id, { ...pre.data, overflow: { ...pre.data.overflow } })
           }
           repos.blocks.upsertMany(blockDataList)
+
+          // Trusted content-mirror gate (same tx, sync-independent):
+          // content-only, non-terminal, non-attachment verified against
+          // pre-state; anything else fails closed with zero writes.
+          if (updateBlocksMirror) {
+            for (const block of blockDataList) {
+              const pre = preRows.get(block.id) ?? null
+              const postRow = repos.blocks.getById(block.id)
+              if (!postRow.found) {
+                throw new ChatDbValidationError(`contentMirror block ${block.id} missing after write`)
+              }
+              this.assertContentMirrorBlockInTx(pre, postRow.data)
+            }
+          }
+
+          // Projection navigation adjudication (sync-independent): the user
+          // preview moves only when file/image attachment state moves on
+          // either side of the write.
+          for (const block of blockDataList) {
+            if (updateBlocksNav) break
+            const pre = preRows.get(block.id)
+            if (pre && pre.type !== null && PREVIEW_BLOCK_TYPES.has(pre.type)) {
+              updateBlocksNav = true
+              break
+            }
+            const postRow = repos.blocks.getById(block.id)
+            if (postRow.found && postRow.data.type !== null && PREVIEW_BLOCK_TYPES.has(postRow.data.type)) {
+              updateBlocksNav = true
+            }
+          }
 
           // Sync file references within the same transaction
           this.syncFileReferences(repos, blockDataList)
@@ -9256,7 +9427,14 @@ export class ChatDbAggregateService {
       return null
     }, `updateBlocks(${blocksJson.length} blocks)`)
 
-    return result
+    // Ordinary content moves closure; navigation (user preview) only when
+    // file/image attachment state moved. Trusted content-mirror frames are
+    // content-only by the in-tx gate above and carry no effects.
+    return this.stampMutationEffects(
+      result,
+      updateBlocksStampIds,
+      updateBlocksMirror || blocksJson.length === 0 ? [] : updateBlocksNav ? ['closure', 'navigation'] : ['closure']
+    )
   }
 
   /**
@@ -9279,6 +9457,10 @@ export class ChatDbAggregateService {
     options?: BlockRouteContext
   ): ChatDbResult<null> {
     void diagnostics
+    let updateSingleBlockWrote: boolean = false
+    let updateSingleBlockNav: boolean = false
+    let updateSingleBlockMirror: boolean = false
+    let updateSingleBlockStampIds: string[] = []
     const result = wrapResult(() => {
       const patch = wireToBlockPatch(updatesJson)
       // Strip identity fields (defense in depth)
@@ -9292,6 +9474,10 @@ export class ChatDbAggregateService {
       this.assertResendAttemptPreTx(this.blockParentIdsPreTx([{ id: blockId } as JsonObject]), resendAttemptId)
       const guardCtx = this.blockGuardContext(options)
       const singleOwnerRoute = this.resolveBlockOwnerRouteByIds([blockId])
+      updateSingleBlockMirror = options?.contentMirror === true
+      const updateSingleBlockTopicId = guardCtx.topicId ?? singleOwnerRoute?.topicId ?? ''
+      updateSingleBlockStampIds =
+        updateSingleBlockTopicId.length > 0 ? this.captureAffectedTopicIds([updateSingleBlockTopicId]) : []
       const syncCtx = this.syncCtxForTopic(
         'updateSingleBlock',
         guardCtx.topicId ?? singleOwnerRoute?.topicId ?? '',
@@ -9328,8 +9514,20 @@ export class ChatDbAggregateService {
             merged.overflow = { ...existing.data.overflow, ...patch.overflow }
           }
 
+          // Trusted content-mirror gate (same tx): content-only,
+          // non-terminal, non-attachment verified against pre-state; anything
+          // else fails closed with zero writes.
+          if (updateSingleBlockMirror) {
+            this.assertContentMirrorBlockInTx(existing.data, merged as unknown as MessageBlockData)
+          }
+          if (PREVIEW_BLOCK_TYPES.has(existing.data.type ?? '')) updateSingleBlockNav = true
+          if (typeof merged.type === 'string' && PREVIEW_BLOCK_TYPES.has(merged.type)) {
+            updateSingleBlockNav = true
+          }
+
           // Apply the update
           repos.blocks.update(existing.data.messageId, blockId, patch)
+          updateSingleBlockWrote = true
 
           // Recompute file references from merged block (same tx)
           const mergedBlock = merged as unknown as MessageBlockData
@@ -9485,7 +9683,17 @@ export class ChatDbAggregateService {
       return null
     }, `updateSingleBlock(${blockId})`)
 
-    return result
+    // Missing-row no-ops and trusted content mirrors carry no effects;
+    // ordinary writes move closure, plus navigation when preview state moved.
+    return this.stampMutationEffects(
+      result,
+      updateSingleBlockStampIds,
+      updateSingleBlockMirror || !updateSingleBlockWrote
+        ? []
+        : updateSingleBlockNav
+          ? ['closure', 'navigation']
+          : ['closure']
+    )
   }
 
   /**
@@ -9496,13 +9704,21 @@ export class ChatDbAggregateService {
    * Duplicate IDs throw ChatDbConflictError (typed).
    */
   bulkAddBlocks(blocksJson: JsonObject[], options?: BlockRouteContext): ChatDbResult<null> {
-    return wrapResult(() => {
+    let bulkAddBlocksNav: boolean = false
+    let bulkAddBlocksStampIds: string[] = []
+    const bulkAddBlocksResult = wrapResult(() => {
       const blockDataList = blocksJson.map(wireToBlock)
       const resendAttemptId = this.resendAttemptOf(options)
       // Stale-attempt fail-closed before any SQLite write transaction opens.
       this.assertResendAttemptPreTx(this.blockParentIdsPreTx(blocksJson), resendAttemptId)
       const guardCtx = this.blockGuardContext(options)
       const bulkOwnerRoute = this.resolveBlockOwnerRoute(blocksJson)
+      const bulkAddBlocksTopicId = guardCtx.topicId ?? bulkOwnerRoute?.topicId ?? ''
+      bulkAddBlocksStampIds =
+        bulkAddBlocksTopicId.length > 0 ? this.captureAffectedTopicIds([bulkAddBlocksTopicId]) : []
+      // Insert-only creations move closure; navigation only when a created
+      // file/image preview appears.
+      bulkAddBlocksNav = blockDataList.some((b) => b.type !== null && PREVIEW_BLOCK_TYPES.has(b.type))
       const syncCtx = this.syncCtxForTopic(
         'bulkAddBlocks',
         guardCtx.topicId ?? bulkOwnerRoute?.topicId ?? '',
@@ -9634,6 +9850,11 @@ export class ChatDbAggregateService {
 
       return null
     }, `bulkAddBlocks(${blocksJson.length} blocks)`)
+    return this.stampMutationEffects(
+      bulkAddBlocksResult,
+      bulkAddBlocksStampIds,
+      blocksJson.length === 0 ? [] : bulkAddBlocksNav ? ['closure', 'navigation'] : ['closure']
+    )
   }
 
   /**
@@ -9646,9 +9867,14 @@ export class ChatDbAggregateService {
    * Known-entity deletes enqueue intent atomically in the same tx.
    */
   deleteBlocks(blockIds: string[], options?: BlockRouteContext): ChatDbResult<FileCleanupResult> {
-    return wrapResult(() => {
+    let deleteBlocksWrote: boolean = false
+    let deleteBlocksNav: boolean = false
+    let deleteBlocksStampIds: string[] = []
+    const deleteBlocksResult = wrapResult(() => {
       const guardCtx = this.blockGuardContext(options)
       const deleteOwnerRoute = this.resolveBlockOwnerRouteByIds(blockIds)
+      const deleteBlocksTopicId = guardCtx.topicId ?? deleteOwnerRoute?.topicId ?? ''
+      deleteBlocksStampIds = deleteBlocksTopicId.length > 0 ? this.captureAffectedTopicIds([deleteBlocksTopicId]) : []
       const syncCtx = this.syncCtxForTopic(
         'deleteBlocks',
         guardCtx.topicId ?? deleteOwnerRoute?.topicId ?? '',
@@ -9698,7 +9924,10 @@ export class ChatDbAggregateService {
           for (const bid of blockIds) {
             if (suppressedDeleteIds.has(bid)) continue
             const blk = repos.blocks.getById(bid)
-            if (blk.found && isStableBlockStatus(blk.data.status) && !this.isUnsupportedBlock(blk.data)) {
+            if (!blk.found) continue
+            deleteBlocksWrote = true
+            if (blk.data.type !== null && PREVIEW_BLOCK_TYPES.has(blk.data.type)) deleteBlocksNav = true
+            if (isStableBlockStatus(blk.data.status) && !this.isUnsupportedBlock(blk.data)) {
               affectedParentIds.add(blk.data.messageId)
             }
           }
@@ -9736,6 +9965,11 @@ export class ChatDbAggregateService {
       if (syncNotify) syncService.notifyEnqueued()
       return result
     }, `deleteBlocks(${blockIds.length} blocks)`)
+    return this.stampMutationEffects(
+      deleteBlocksResult,
+      deleteBlocksStampIds,
+      !deleteBlocksWrote ? [] : deleteBlocksNav ? ['closure', 'navigation'] : ['closure']
+    )
   }
 
   // =========================================================================
@@ -10077,7 +10311,7 @@ export class ChatDbAggregateService {
    */
   upsertSegment(request: UpsertSegmentRequest): ChatDbResult<SegmentWire> {
     const { segmentId, topicId, name, messageIds, color, folded } = request
-    return wrapResult(() => {
+    const upsertSegmentResult = wrapResult(() => {
       syncService.throwIfPublishBarrierHeld('upsertSegment')
       const route = request.branchId
       return this.db.transaction((tx) => {
@@ -10232,6 +10466,7 @@ export class ChatDbAggregateService {
         )
       })
     }, `upsertSegment(${segmentId}, ${topicId})`)
+    return this.stampSourceOnlyEffects(upsertSegmentResult, topicId, ['structure'])
   }
 
   /**
@@ -10250,8 +10485,16 @@ export class ChatDbAggregateService {
    */
   updateSegmentMetadata(request: UpdateSegmentMetadataRequest): ChatDbResult<SegmentWire> {
     const { segmentId, name, color, folded, branchId } = request
-    return wrapResult(() => {
+    let updateSegmentMetadataStampTopic: string | null = null
+    const updateSegmentMetadataResult = wrapResult(() => {
       syncService.throwIfPublishBarrierHeld('updateSegmentMetadata')
+      // Affected route is advisory-only (read-only pre-tx probe for the
+      // effect stamp): the in-tx owner check below stays authoritative.
+      // Missing rows are no-ops and carry no effects (optional-sets).
+      updateSegmentMetadataStampTopic = (() => {
+        const segRow = this.repos().segments.getById(segmentId)
+        return segRow.found ? segRow.data.topicId : null
+      })()
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
         const existing = repos.segments.getById(segmentId)
@@ -10290,6 +10533,7 @@ export class ChatDbAggregateService {
         return segmentToWire(updated.data, messageIds, this.resolveSegmentHeader(repos, updated.data, messageIds))
       })
     }, `updateSegmentMetadata(${segmentId})`)
+    return this.stampSourceOnlyEffects(updateSegmentMetadataResult, updateSegmentMetadataStampTopic, ['structure'])
   }
 
   /**
@@ -10301,8 +10545,16 @@ export class ChatDbAggregateService {
    */
   deleteSegment(request: DeleteSegmentRequest): ChatDbResult<null> {
     const { segmentId, branchId } = request
-    return wrapResult(() => {
+    let deleteSegmentStampTopic: string | null = null
+    const deleteSegmentResult = wrapResult(() => {
       syncService.throwIfPublishBarrierHeld('deleteSegment')
+      // Affected route is advisory-only (read-only pre-tx probe for the
+      // effect stamp): the in-tx owner check below stays authoritative.
+      // Missing rows are no-ops and carry no effects (optional-sets).
+      deleteSegmentStampTopic = (() => {
+        const segRow = this.repos().segments.getById(segmentId)
+        return segRow.found ? segRow.data.topicId : null
+      })()
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
         const existing = repos.segments.getById(segmentId)
@@ -10313,6 +10565,7 @@ export class ChatDbAggregateService {
         return null
       })
     }, `deleteSegment(${segmentId})`)
+    return this.stampSourceOnlyEffects(deleteSegmentResult, deleteSegmentStampTopic, ['structure'])
   }
 
   /**
@@ -10328,8 +10581,16 @@ export class ChatDbAggregateService {
    */
   replaceSegmentMembership(request: ReplaceSegmentMembershipRequest): ChatDbResult<SegmentWire | null> {
     const { segmentId, messageIds, branchId } = request
-    return wrapResult(() => {
+    let replaceSegmentMembershipStampTopic: string | null = null
+    const replaceSegmentMembershipResult = wrapResult(() => {
       syncService.throwIfPublishBarrierHeld('replaceSegmentMembership')
+      // Affected route is advisory-only (read-only pre-tx probe for the
+      // effect stamp): the in-tx owner check below stays authoritative.
+      // Missing rows are no-ops and carry no effects (optional-sets).
+      replaceSegmentMembershipStampTopic = (() => {
+        const segRow = this.repos().segments.getById(segmentId)
+        return segRow.found ? segRow.data.topicId : null
+      })()
       const route = branchId
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
@@ -10356,6 +10617,9 @@ export class ChatDbAggregateService {
         )
       })
     }, `replaceSegmentMembership(${segmentId})`)
+    return this.stampSourceOnlyEffects(replaceSegmentMembershipResult, replaceSegmentMembershipStampTopic, [
+      'structure'
+    ])
   }
 
   // =========================================================================
@@ -10369,7 +10633,9 @@ export class ChatDbAggregateService {
    * topicMessage frame rather than leave stale valid-looking state. Do not mint clocks or outbox.
    */
   reorderMessages(topicId: string, messageIds: string[], branchId?: string | null): ChatDbResult<null> {
-    return wrapResult(() => {
+    let reorderMessagesStampIds: string[] = []
+    const reorderMessagesResult = wrapResult(() => {
+      reorderMessagesStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('reorderMessages', topicId, route)
       let notify = false
@@ -10411,6 +10677,11 @@ export class ChatDbAggregateService {
       if (notify) syncService.notifyEnqueued()
       return result
     }, `reorderMessages(${topicId})`)
+    return this.stampMutationEffects(reorderMessagesResult, reorderMessagesStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -10440,7 +10711,9 @@ export class ChatDbAggregateService {
     orderedMessageIds: string[],
     branchId?: string | null
   ): ChatDbResult<ReorderAnswerGroupResponse> {
-    return wrapResult(() => {
+    let reorderAnswerGroupStampIds: string[] = []
+    const reorderAnswerGroupResult = wrapResult(() => {
+      reorderAnswerGroupStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('reorderAnswerGroup', topicId, route)
       let notify = false
@@ -10553,6 +10826,11 @@ export class ChatDbAggregateService {
       if (notify) syncService.notifyEnqueued()
       return result
     }, `reorderAnswerGroup(${topicId})`)
+    return this.stampMutationEffects(reorderAnswerGroupResult, reorderAnswerGroupStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   // =========================================================================
@@ -10730,7 +11008,9 @@ export class ChatDbAggregateService {
    * Missing topic: no-op (returns success). Intent commits atomically.
    */
   softDeleteTopic(topicId: string, name?: string | null): ChatDbResult<null> {
-    return wrapResult(() => {
+    let softDeleteTopicStampIds: string[] = []
+    const softDeleteTopicResult = wrapResult(() => {
+      softDeleteTopicStampIds = this.captureAffectedTopicIds([topicId])
       const ctx = this.syncCtxForTopic('softDeleteTopic', topicId)
       let notify = false
       let result: null
@@ -10758,6 +11038,11 @@ export class ChatDbAggregateService {
       if (notify) syncService.notifyEnqueued()
       return result
     }, `softDeleteTopic(${topicId})`)
+    return this.stampMutationEffects(softDeleteTopicResult, softDeleteTopicStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -10770,7 +11055,9 @@ export class ChatDbAggregateService {
    * never a separately listed snapshot. Intent commits atomically.
    */
   restoreTopic(topicId: string): ChatDbResult<JsonObject | null> {
-    return wrapResult(() => {
+    let restoreTopicStampIds: string[] = []
+    const restoreTopicResult = wrapResult(() => {
+      restoreTopicStampIds = this.captureAffectedTopicIds([topicId])
       const ctx = this.syncCtxForTopic('restoreTopic', topicId)
       let notify = false
       let result: JsonObject | null
@@ -10805,6 +11092,7 @@ export class ChatDbAggregateService {
       if (notify) syncService.notifyEnqueued()
       return result
     }, `restoreTopic(${topicId})`)
+    return this.stampMutationEffects(restoreTopicResult, restoreTopicStampIds, ['closure', 'navigation', 'structure'])
   }
 
   /**
@@ -12857,7 +13145,9 @@ export class ChatDbAggregateService {
     assistantId?: string,
     sourceBranchId?: string | null
   ): ChatDbResult<{ messages: JsonObject[]; blocks: JsonObject[] }> {
-    return wrapResult(() => {
+    let branchMessagesToTopicStampIds: string[] = []
+    const branchMessagesToTopicResult = wrapResult(() => {
+      branchMessagesToTopicStampIds = this.captureAffectedTopicIds([sourceTopicId], [targetTopicId])
       const sourceRoute = this.normalizeBranchId(sourceBranchId)
       const ctx = this.syncCtxForTopic('branchMessagesToTopic', targetTopicId)
       let syncNotify = false
@@ -13070,6 +13360,11 @@ export class ChatDbAggregateService {
       this.recordUnsupportedBlocksAfterCommit('branchMessagesToTopic', unsupportedBlockIds)
       return result
     }, `branchMessagesToTopic(${sourceTopicId} -> ${targetTopicId}, anchor=${anchorMessageId})`)
+    return this.stampMutationEffects(branchMessagesToTopicResult, branchMessagesToTopicStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -13107,8 +13402,10 @@ export class ChatDbAggregateService {
     blocks: JsonObject[]
     branches: TopicBranchWire[]
   }> {
-    return wrapResult(
+    let createBranchStampIds: string[] = []
+    const createBranchResult = wrapResult(
       () => {
+        createBranchStampIds = this.captureAffectedTopicIds([topicId])
         // Publish-barrier quiescence still enforced for branch writes; capture
         // itself is always suppressed (local-only) below.
         syncService.throwIfPublishBarrierHeld('createBranch')
@@ -13184,6 +13481,7 @@ export class ChatDbAggregateService {
       },
       `createBranch(${topicId}, parent=${this.normalizeBranchId(parentBranchId) ?? 'main'}, anchor=${anchorMessageId})`
     )
+    return this.stampMutationEffects(createBranchResult, createBranchStampIds, ['structure'])
   }
 
   /**
@@ -13214,7 +13512,9 @@ export class ChatDbAggregateService {
     assistantId?: string,
     name?: string
   ): ChatDbResult<CreateReferencedTopicResponse> {
-    return wrapResult(() => {
+    let createReferencedTopicStampIds: string[] = []
+    const createReferencedTopicResult = wrapResult(() => {
+      createReferencedTopicStampIds = this.captureAffectedTopicIds([sourceTopicId], [targetTopicId])
       syncService.throwIfPublishBarrierHeld('createReferencedTopic')
       const sourceRoute = this.normalizeBranchId(sourceBranchId)
       if (!sourceTopicId || !targetTopicId || !anchorMessageId) {
@@ -13288,6 +13588,11 @@ export class ChatDbAggregateService {
         }
       })
     }, `createReferencedTopic(${sourceTopicId} -> ${targetTopicId}, anchor=${anchorMessageId})`)
+    return this.stampMutationEffects(createReferencedTopicResult, createReferencedTopicStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -13321,20 +13626,148 @@ export class ChatDbAggregateService {
   }
 
   /**
-   * Build the authority ack's affected-topic set from the outgoing reference
-   * closure. The source is always included; targets are transitive, bounded,
-   * deterministic, unique, and cycle-safe via listReferenceTargets. Incoming
-   * references do not consume the source's history and are intentionally not
-   * added. append/update never mutate topic_references, so callers snapshot
-   * this set before commit and stamp it only after success.
+   * Pre-transaction affected-topic union for projection stamping. Every named
+   * topic contributes its live outgoing reference closure
+   * (`listReferenceTargets`, transitive, cycle-safe), so a mutation of a
+   * referenced source also stales the targets that compose it. Callers run
+   * this BEFORE their transaction opens: a read failure throws, `wrapResult`
+   * converts it to a failure envelope, and zero writes commit — fail-closed,
+   * never a silent target miss. Only `createReferencedTopic` mutates
+   * `topic_references`, and it passes the new target as an extra, so the
+   * pre-commit union already covers the post-commit graph. Result is
+   * deterministic (sorted, unique).
    */
-  private contextInvalidationForTopic(sourceTopicId: string): ContextInvalidationEffect {
-    const result = this.listReferenceTargets(sourceTopicId)
-    if (!result.ok) throw new Error(result.error.message)
-    return {
-      scope: 'topics',
-      topicIds: [...new Set([sourceTopicId, ...result.value.targetTopicIds])]
+  private captureAffectedTopicIds(sources: ReadonlyArray<string>, extras: ReadonlyArray<string> = []): string[] {
+    const named = [...sources, ...extras].filter((id) => typeof id === 'string' && id.length > 0)
+    const union = new Set<string>(named)
+    for (const id of named) {
+      const targets = this.listReferenceTargets(id)
+      if (!targets.ok) {
+        throw new Error(`projection effect union unreadable for topic ${id}: ${targets.error.message}`)
+      }
+      for (const targetId of targets.value.targetTopicIds) union.add(targetId)
     }
+    return [...union].sort()
+  }
+
+  /**
+   * Stamp envelope `effects` on a mutation result, using a pre-transaction
+   * union captured via `captureAffectedTopicIds`. Failures pass through
+   * untouched (a failure never carries effects); an empty kind set or an
+   * empty id set likewise stamps nothing (the caller documents why — an
+   * exempt sub-mode, or an unresolvable no-op on an optional-sets channel).
+   * Otherwise every requested set carries the same union (always including
+   * every named source). This function never throws and never reads: capture
+   * failures already failed closed before the transaction opened.
+   */
+  private stampMutationEffects<T>(
+    result: ChatDbResult<T>,
+    topicIds: ReadonlyArray<string>,
+    kinds: ReadonlyArray<'closure' | 'navigation' | 'structure'>
+  ): ChatDbResult<T> {
+    if (!result.ok || kinds.length === 0 || topicIds.length === 0) return result
+    const ids = [...topicIds]
+    const effects: ChatDbMutationEffects = {}
+    for (const kind of kinds) effects[kind] = { scope: 'topics', topicIds: ids }
+    return withMutationEffects(result, effects)
+  }
+
+  /**
+   * Source-only affected set (no reference expansion): for catalog-local
+   * writes whose route reads never compose foreign history (segments).
+   */
+  private stampSourceOnlyEffects<T>(
+    result: ChatDbResult<T>,
+    sourceTopicId: string | null,
+    kinds: ReadonlyArray<'closure' | 'navigation' | 'structure'>
+  ): ChatDbResult<T> {
+    if (!result.ok || kinds.length === 0) return result
+    if (typeof sourceTopicId !== 'string' || sourceTopicId.length === 0) return result
+    const effects: ChatDbMutationEffects = {}
+    for (const kind of kinds) effects[kind] = { scope: 'topics', topicIds: [sourceTopicId] }
+    return withMutationEffects(result, effects)
+  }
+
+  /**
+   * In-transaction content-mirror gate for one block write. Only a provable
+   * content-only, non-terminal, non-attachment write may ride the exempt
+   * path; anything else fails closed (the throw rolls back with zero
+   * effects). Checked in the same transaction as the write, against both
+   * pre-state and post-state:
+   * - the id pre-exists (mirror never creates),
+   * - no reparenting (`messageId` unchanged) and no reorder (`sortOrder`
+   *   unchanged) and no recreation (`createdAt` unchanged),
+   * - the type is unchanged and never an attachment/structured type
+   *   (`tool`/`file`/`image`/`video`/`citation`), whose payload is not the
+   *   allowlisted string `content` alone,
+   * - pre- and post-status are both non-terminal (`success`/`error` never
+   *   ride the exempt path; mirrors the shared `validateContentMirrorPatch`
+   *   terminal rule at the request boundary).
+   */
+  private assertContentMirrorBlockInTx(pre: MessageBlockData | null, post: MessageBlockData): void {
+    const at = `contentMirror block ${post.id}`
+    if (!pre) {
+      throw new ChatDbValidationError(`${at} does not exist: mirror writes never create rows`)
+    }
+    if (post.messageId !== pre.messageId) {
+      throw new ChatDbValidationError(`${at} must not reparent across messages`)
+    }
+    if (post.type !== pre.type) {
+      throw new ChatDbValidationError(`${at} must not change block type`)
+    }
+    if (MIRROR_EXCLUDED_BLOCK_TYPES.has(pre.type ?? '')) {
+      throw new ChatDbValidationError(`${at} of type "${pre.type}" must not ride the mirror path`)
+    }
+    if ((pre.sortOrder ?? null) !== (post.sortOrder ?? null)) {
+      throw new ChatDbValidationError(`${at} must not reorder`)
+    }
+    if ((pre.createdAt ?? null) !== (post.createdAt ?? null)) {
+      throw new ChatDbValidationError(`${at} must not recreate rows`)
+    }
+    if (typeof pre.status === 'string' && MIRROR_TERMINAL_STATUSES.has(pre.status)) {
+      throw new ChatDbValidationError(`${at} carries terminal pre-state status "${pre.status}"`)
+    }
+    if (typeof post.status === 'string' && MIRROR_TERMINAL_STATUSES.has(post.status)) {
+      throw new ChatDbValidationError(`${at} must not carry terminal status "${post.status}"`)
+    }
+    // Content-only adjudication (conservative): every scalar column except
+    // the streaming payload and the write-artifact timestamp must be
+    // identical, and overflow may differ only in the streaming-mirror keys.
+    // Anything else riding the mirror path fails closed with zero writes.
+    for (const key of Object.keys(post) as Array<keyof MessageBlockData>) {
+      if (key === 'overflow' || MIRROR_MUTABLE_SCALARS.has(key)) continue
+      if (!this.mirrorFieldEquals(pre[key], post[key])) {
+        throw new ChatDbValidationError(`${at} must not change "${key}" on the mirror path`)
+      }
+    }
+    const preOverflow = pre.overflow ?? {}
+    const postOverflow = post.overflow ?? {}
+    for (const key of new Set([...Object.keys(preOverflow), ...Object.keys(postOverflow)])) {
+      if (MIRROR_MUTABLE_OVERFLOW_KEYS.has(key)) continue
+      if (!this.mirrorFieldEquals(preOverflow[key], postOverflow[key])) {
+        throw new ChatDbValidationError(`${at} must not change overflow "${key}" on the mirror path`)
+      }
+    }
+  }
+
+  /**
+   * Order-insensitive deep equality for mirror field adjudication. Plain
+   * JSON values only (block columns/overflow); never throws.
+   */
+  private mirrorFieldEquals(a: unknown, b: unknown): boolean {
+    if (a === b) return true
+    if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+      return a.every((v, i) => this.mirrorFieldEquals(v, (b as unknown[])[i]))
+    }
+    const ao = a as Record<string, unknown>
+    const bo = b as Record<string, unknown>
+    const keys = new Set([...Object.keys(ao), ...Object.keys(bo)])
+    for (const k of keys) {
+      if (!this.mirrorFieldEquals(ao[k], bo[k])) return false
+    }
+    return true
   }
 
   /**
@@ -13398,7 +13831,9 @@ export class ChatDbAggregateService {
    * Local-only: no sync intent. Missing branch fails closed.
    */
   renameBranch(topicId: string, branchId: string, name: string): ChatDbResult<{ branch: TopicBranchWire }> {
-    return wrapResult(() => {
+    let renameBranchStampIds: string[] = []
+    const renameBranchResult = wrapResult(() => {
+      renameBranchStampIds = this.captureAffectedTopicIds([topicId], [])
       syncService.throwIfPublishBarrierHeld('renameBranch')
       if (!topicId || !branchId || !name) {
         throw new ChatDbValidationError('renameBranch requires topicId, branchId, and a non-empty name')
@@ -13428,6 +13863,7 @@ export class ChatDbAggregateService {
         }
       })
     }, `renameBranch(${topicId}, ${branchId})`)
+    return this.stampMutationEffects(renameBranchResult, renameBranchStampIds, ['structure'])
   }
 
   /**
@@ -13451,7 +13887,9 @@ export class ChatDbAggregateService {
     deletedBlockIds: string[]
     historySnapshot: BranchDeleteSnapshot
   }> {
-    return wrapResult(() => {
+    let deleteBranchStampIds: string[] = []
+    const deleteBranchResult = wrapResult(() => {
+      deleteBranchStampIds = this.captureAffectedTopicIds([topicId], [])
       syncService.throwIfPublishBarrierHeld('deleteBranch')
       if (!topicId || !branchId) {
         throw new ChatDbValidationError('deleteBranch requires topicId and branchId')
@@ -13465,6 +13903,7 @@ export class ChatDbAggregateService {
         return this.deleteBranchSubtreeInTx(repos, topicId, branchId)
       })
     }, `deleteBranch(${topicId}, ${branchId})`)
+    return this.stampMutationEffects(deleteBranchResult, deleteBranchStampIds, ['closure', 'navigation', 'structure'])
   }
 
   /**
@@ -13677,8 +14116,10 @@ export class ChatDbAggregateService {
     sourceContextAnchorTransfer?: MoveSourceContextAnchorTransfer
     historySnapshot: BranchMoveSnapshot
   }> {
-    return wrapResult(
+    let moveSelectedTurnsToNewBranchStampIds: string[] = []
+    const moveSelectedTurnsToNewBranchResult = wrapResult(
       () => {
+        moveSelectedTurnsToNewBranchStampIds = this.captureAffectedTopicIds([topicId])
         syncService.throwIfPublishBarrierHeld('moveSelectedTurnsToNewBranch')
         const sourceRoute = this.normalizeBranchId(sourceBranchId)
         if (!topicId || !Array.isArray(selectedGroupIds) || selectedGroupIds.length === 0) {
@@ -14056,6 +14497,11 @@ export class ChatDbAggregateService {
       },
       `moveSelectedTurnsToNewBranch(${topicId}, source=${this.normalizeBranchId(sourceBranchId) ?? 'main'}, groups=${Array.isArray(selectedGroupIds) ? selectedGroupIds.length : 0})`
     )
+    return this.stampMutationEffects(moveSelectedTurnsToNewBranchResult, moveSelectedTurnsToNewBranchStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -14076,8 +14522,10 @@ export class ChatDbAggregateService {
     direction: BranchOperationDirection,
     snapshot: BranchOperationSnapshot
   ): ChatDbResult<ReplayBranchOperationResponse> {
-    return wrapResult(
+    let replayBranchOperationStampIds: string[] = []
+    const replayBranchOperationResult = wrapResult(
       () => {
+        replayBranchOperationStampIds = this.captureAffectedTopicIds([topicId])
         syncService.throwIfPublishBarrierHeld('replayBranchOperation')
         if (!topicId) {
           throw new ChatDbValidationError('replayBranchOperation requires topicId')
@@ -14127,6 +14575,11 @@ export class ChatDbAggregateService {
         (snapshot as { kind?: unknown } | null | undefined)?.kind
       )})`
     )
+    return this.stampMutationEffects(replayBranchOperationResult, replayBranchOperationStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -14836,7 +15289,9 @@ export class ChatDbAggregateService {
     assistantId?: string,
     branchId?: string | null
   ): ChatDbResult<null> {
-    return wrapResult(() => {
+    let cloneMessagesToTopicStampIds: string[] = []
+    const cloneMessagesToTopicResult = wrapResult(() => {
+      cloneMessagesToTopicStampIds = this.captureAffectedTopicIds([targetTopicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('cloneMessagesToTopic', targetTopicId, route)
       let syncNotify = false
@@ -15198,6 +15653,11 @@ export class ChatDbAggregateService {
 
       return null
     }, `cloneMessagesToTopic(${targetTopicId}, ${entries.length} entries)`)
+    return this.stampMutationEffects(cloneMessagesToTopicResult, cloneMessagesToTopicStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -15403,7 +15863,9 @@ export class ChatDbAggregateService {
     blockIdsToDelete: string[],
     branchId?: string | null
   ): ChatDbResult<ResetMessagesForResendResponse> {
-    return wrapResult(() => {
+    let resetMessagesForResendStampIds: string[] = []
+    const resetMessagesForResendResult = wrapResult(() => {
+      resetMessagesForResendStampIds = this.captureAffectedTopicIds([topicId], [])
       syncService.throwIfPublishBarrierHeld('resetMessagesForResend')
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
@@ -15420,6 +15882,10 @@ export class ChatDbAggregateService {
         return { ...cleanup, attempts }
       })
     }, `resetMessagesForResend(${topicId}, ${messages.length} msgs)`)
+    return this.stampMutationEffects(resetMessagesForResendResult, resetMessagesForResendStampIds, [
+      'closure',
+      'navigation'
+    ])
   }
 
   // ---------------------------------------------------------------------------
@@ -15581,7 +16047,9 @@ export class ChatDbAggregateService {
     currentModel: SemanticModelSnapshot,
     branchId?: string | null
   ): ChatDbResult<SemanticResendResponse> {
-    return wrapResult(() => {
+    let resendUserMessagesStampIds: string[] = []
+    const resendUserMessagesResult = wrapResult(() => {
+      resendUserMessagesStampIds = this.captureAffectedTopicIds([topicId], [])
       syncService.throwIfPublishBarrierHeld('resendUserMessages')
       // Defense in depth: the IPC contract validates the same shape, but
       // direct callers must also fail closed rather than writing an id-only
@@ -15717,6 +16185,7 @@ export class ChatDbAggregateService {
         )
       })
     }, `resendUserMessages(${topicId}, ${userMessageId})`)
+    return this.stampMutationEffects(resendUserMessagesResult, resendUserMessagesStampIds, ['closure', 'navigation'])
   }
 
   /**
@@ -15734,7 +16203,9 @@ export class ChatDbAggregateService {
     branchId?: string | null
   ): ChatDbResult<SemanticResendResponse> {
     void assistantId
-    return wrapResult(() => {
+    let regenerateAssistantMessageStampIds: string[] = []
+    const regenerateAssistantMessageResult = wrapResult(() => {
+      regenerateAssistantMessageStampIds = this.captureAffectedTopicIds([topicId], [])
       syncService.throwIfPublishBarrierHeld('regenerateAssistantMessage')
       const route = this.normalizeBranchId(branchId)
       return this.db.transaction((tx) => {
@@ -15793,6 +16264,10 @@ export class ChatDbAggregateService {
         return this.toSemanticResponse(topicId, route, askId, userWithBlocks, userBlocksBefore, execMessages, [], core)
       })
     }, `regenerateAssistantMessage(${topicId}, ${assistantMessageId})`)
+    return this.stampMutationEffects(regenerateAssistantMessageResult, regenerateAssistantMessageStampIds, [
+      'closure',
+      'navigation'
+    ])
   }
 
   /**
@@ -15898,7 +16373,9 @@ export class ChatDbAggregateService {
     messageIds: string[],
     branchId?: string | null
   ): ChatDbResult<FileCleanupResult> {
-    return wrapResult(() => {
+    let deleteMessagesWithSegmentsStampIds: string[] = []
+    const deleteMessagesWithSegmentsResult = wrapResult(() => {
+      deleteMessagesWithSegmentsStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('deleteMessagesWithSegments', topicId, route)
       let notify = false
@@ -15936,6 +16413,11 @@ export class ChatDbAggregateService {
       if (notify) syncService.notifyEnqueued()
       return result
     }, `deleteMessagesWithSegments(${topicId}, ${messageIds.length} msgs)`)
+    return this.stampMutationEffects(deleteMessagesWithSegmentsResult, deleteMessagesWithSegmentsStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -15966,7 +16448,9 @@ export class ChatDbAggregateService {
     messageIds: string[],
     branchId?: string | null
   ): ChatDbResult<DeleteMessagesWithDependentsResponse> {
-    return wrapResult(() => {
+    let deleteMessagesWithDependentsStampIds: string[] = []
+    const deleteMessagesWithDependentsResult = wrapResult(() => {
+      deleteMessagesWithDependentsStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('deleteMessagesWithDependents', topicId, route)
       let notify = false
@@ -16158,6 +16642,11 @@ export class ChatDbAggregateService {
       if (notify) syncService.notifyEnqueued()
       return result
     }, `deleteMessagesWithDependents(${topicId}, ${messageIds.length} roots)`)
+    return this.stampMutationEffects(deleteMessagesWithDependentsResult, deleteMessagesWithDependentsStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   /**
@@ -16200,7 +16689,9 @@ export class ChatDbAggregateService {
     insertIndex?: number,
     branchId?: string | null
   ): ChatDbResult<FileCleanupResult> {
-    return wrapResult(() => {
+    let pasteMessagesToTopicStampIds: string[] = []
+    const pasteMessagesToTopicResult = wrapResult(() => {
+      pasteMessagesToTopicStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
       const ctx = this.syncCtxForTopic('pasteMessagesToTopic', topicId, route)
       let syncNotify = false
@@ -16566,6 +17057,11 @@ export class ChatDbAggregateService {
       this.recordUnsupportedBlocksAfterCommit('pasteMessagesToTopic', unsupportedBlockIds)
       return result
     }, `pasteMessagesToTopic(${topicId}, ${entries.length} entries)`)
+    return this.stampMutationEffects(pasteMessagesToTopicResult, pasteMessagesToTopicStampIds, [
+      'closure',
+      'navigation',
+      'structure'
+    ])
   }
 
   // =========================================================================

@@ -5,6 +5,7 @@
  * Redux block removal uses cancelThrottledBlockUpdate + removeManyBlocks directly.
  */
 
+import { CLOSURE_AUTHORITY_HANDLED_META_KEY } from '@renderer/store/closureOwnership'
 import type { Message } from '@renderer/types/newMessage'
 import { AssistantMessageStatus } from '@renderer/types/newMessage'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -243,6 +244,23 @@ describe('resendMessageThunk — no legacy double cleanup (LOCK-001)', () => {
 
     // removeManyBlocks should be called for old blocks
     expect(mocks.removeManyBlocks).toHaveBeenCalledWith(['old-block-1', 'old-block-2'])
+
+    // Same-ack projection: the resend ack's envelope effects were already
+    // consumed, so the loaded-row and block-removal commits carry the handled
+    // marker and infer no second closure invalidation.
+    const actions = dispatch.mock.calls.map(([action]) => action)
+    expect(actions.find((action) => action?.type === 'updateMessage')?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY]).toBe(
+      true
+    )
+    expect(
+      actions.find((action) => action?.type === 'removeManyBlocks')?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY]
+    ).toBe(true)
+    const unmarkedProjections = actions.filter(
+      (action) =>
+        ['updateMessage', 'removeManyBlocks'].includes(action?.type) &&
+        action?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY] !== true
+    )
+    expect(unmarkedProjections).toEqual([])
   })
 })
 
@@ -295,6 +313,50 @@ describe('regenerateAssistantResponseThunk — no legacy double cleanup (LOCK-00
     // consumeFileCleanupResult called exactly once
     expect(mocks.consumeFileCleanupResult).toHaveBeenCalledTimes(1)
     expect(mocks.consumeFileCleanupResult.mock.calls[0][0]).toMatchObject(emptyCleanup)
+  })
+
+  it('regenerate same-ack projections carry the authority-handled marker', { timeout: 60_000 }, async () => {
+    const userMsg = createUserMessage()
+    const asstMsg = createMessage({ id: 'asst-1', blocks: ['block-1', 'block-2'] })
+
+    storeState.messages.entities = {
+      'asst-1': asstMsg,
+      'user-msg-1': userMsg
+    }
+    storeState.messages.messageIdsByTopic = { 'topic-1': ['user-msg-1', 'asst-1'] }
+    syncMainRouteCap()
+    storeState.messageBlocks.entities = { 'old-block-1': { id: 'old-block-1' } }
+    mocks.selectLoadedMessagesForTopic.mockReturnValue([userMsg, asstMsg])
+    mocks.regenerateAssistantMessage.mockResolvedValue({
+      ...emptyCleanup,
+      topicId: 'topic-1',
+      askId: 'user-msg-1',
+      userMessage: userMsg,
+      userBlocks: [],
+      executionMessages: [{ message: asstMsg, blocks: [] }],
+      removedBlockIds: ['old-block-1'],
+      createdMessageIds: [],
+      attempts: [{ messageId: 'asst-1', attemptId: 'att-1' }]
+    })
+
+    const { regenerateAssistantResponseThunk } = await import('../messageThunk')
+    const dispatch = vi.fn()
+
+    await regenerateAssistantResponseThunk('topic-1', asstMsg, {
+      id: 'assistant-1',
+      model: { id: 'm1', provider: 'p', name: 'n', group: 'g' }
+    } as any)(dispatch, () => storeState as any)
+
+    // The regenerate ack's envelope effects were already consumed, so both
+    // same-ack projection commits carry the marker and add no second closure bump.
+    expect(mocks.removeManyBlocks).toHaveBeenCalledWith(['old-block-1'])
+    const actions = dispatch.mock.calls.map(([action]) => action)
+    expect(actions.find((action) => action?.type === 'updateMessage')?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY]).toBe(
+      true
+    )
+    expect(
+      actions.find((action) => action?.type === 'removeManyBlocks')?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY]
+    ).toBe(true)
   })
 })
 

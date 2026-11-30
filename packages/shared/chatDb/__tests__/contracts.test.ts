@@ -912,13 +912,21 @@ describe('validateChatDbRequest — invalid payloads', () => {
     expect(() =>
       validateChatDbResult('chatdb:select-useful-answer', {
         ok: true,
-        value: { topicId: 't1', askId: 'u1', usefulMessageId: 'a-2', messageIds: ['a-1', 'a-2'] }
+        value: { topicId: 't1', askId: 'u1', usefulMessageId: 'a-2', messageIds: ['a-1', 'a-2'] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] }
+        }
       })
     ).not.toThrow()
     expect(() =>
       validateChatDbResult('chatdb:select-useful-answer', {
         ok: true,
-        value: { topicId: 't1', askId: 'u1', usefulMessageId: null, messageIds: ['a-1', 'a-2'] }
+        value: { topicId: 't1', askId: 'u1', usefulMessageId: null, messageIds: ['a-1', 'a-2'] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] }
+        }
       })
     ).not.toThrow()
   })
@@ -996,6 +1004,10 @@ describe('validateChatDbRequest — invalid payloads', () => {
             { groupId: 'u2', messageIds: ['u2', 'a2'], folded: true }
           ],
           affectedMessageIds: ['u1', 'a1', 'u2', 'a2']
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] }
         }
       })
     ).not.toThrow()
@@ -1525,14 +1537,16 @@ describe('contract allowedKeys', () => {
     expect(keys).toEqual(new Set(['topicId', 'assistantId', 'name']))
   })
 
-  it('update-blocks has exactly blocks, diagnostics, resendAttemptId, and addressed route context', () => {
+  it('update-blocks has exactly blocks, contentMirror, diagnostics, resendAttemptId, and addressed route context', () => {
     const keys = getContract('chatdb:update-blocks').allowedKeys
-    expect(keys).toEqual(new Set(['blocks', 'diagnostics', 'resendAttemptId', 'topicId', 'branchId']))
+    expect(keys).toEqual(new Set(['blocks', 'contentMirror', 'diagnostics', 'resendAttemptId', 'topicId', 'branchId']))
   })
 
-  it('update-single-block has exactly blockId, updates, diagnostics, resendAttemptId, and addressed route context', () => {
+  it('update-single-block has exactly blockId, updates, contentMirror, diagnostics, resendAttemptId, and addressed route context', () => {
     const keys = getContract('chatdb:update-single-block').allowedKeys
-    expect(keys).toEqual(new Set(['blockId', 'updates', 'diagnostics', 'resendAttemptId', 'topicId', 'branchId']))
+    expect(keys).toEqual(
+      new Set(['blockId', 'updates', 'contentMirror', 'diagnostics', 'resendAttemptId', 'topicId', 'branchId'])
+    )
   })
 
   it('bulk-add-blocks has exactly blocks, resendAttemptId, and addressed route context', () => {
@@ -1908,8 +1922,12 @@ describe('validateChatDbResult — valid success envelopes', () => {
           branchId: null,
           messageId: 'm-1',
           createdMessageIds: ['m-1'],
-          mutableMessageIds: ['m-1'],
-          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] }
+          mutableMessageIds: ['m-1']
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
         }
       })
     ).not.toThrow()
@@ -1927,7 +1945,11 @@ describe('validateChatDbResult — valid success envelopes', () => {
     expect(() =>
       validateChatDbResult('chatdb:select-answer-message', {
         ok: true,
-        value: { topicId: 't1', askId: 'ask-1', selectedMessageId: 'a-2', messageIds: ['a-1', 'a-2'] }
+        value: { topicId: 't1', askId: 'ask-1', selectedMessageId: 'a-2', messageIds: ['a-1', 'a-2'] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] }
+        }
       })
     ).not.toThrow()
   })
@@ -2007,6 +2029,11 @@ describe('validateChatDbResult — valid success envelopes', () => {
           ],
           segmentSnapshots: [],
           boundarySnapshots: []
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
         }
       })
     ).not.toThrow()
@@ -2057,6 +2084,11 @@ describe('validateChatDbResult — valid success envelopes', () => {
             }
           ],
           boundarySnapshots: [{ kind: 'branch', id: 'branch-1', anchorMessageId: 'u1', expectedAnchorMessageId: 'u2' }]
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
         }
       })
     ).not.toThrow()
@@ -2090,7 +2122,12 @@ describe('validateChatDbResult — valid success envelopes', () => {
     expect(() =>
       validateChatDbResult('chatdb:delete-messages-with-dependents', {
         ok: true,
-        value: { ...base, branches: [branch] }
+        value: { ...base, branches: [branch] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
       })
     ).not.toThrow()
     // Missing catalog never validates (no silent clear downstream).
@@ -2384,8 +2421,11 @@ describe('validateChatDbResult — valid success envelopes', () => {
         ok: true,
         value: {
           affectedFileIds: [],
-          remainingReferenceCounts: {},
-          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] }
+          remainingReferenceCounts: {}
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] }
         }
       })
     ).not.toThrow()
@@ -2398,11 +2438,31 @@ describe('validateChatDbResult — valid success envelopes', () => {
   })
 
   it('delete-message: null value', () => {
-    expect(() => validateChatDbResult('chatdb:delete-message', { ok: true, value: null })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:delete-message', {
+        ok: true,
+        value: null,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
+      })
+    ).not.toThrow()
   })
 
   it('delete-messages: null value', () => {
-    expect(() => validateChatDbResult('chatdb:delete-messages', { ok: true, value: null })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:delete-messages', {
+        ok: true,
+        value: null,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
+      })
+    ).not.toThrow()
   })
 
   it('update-blocks: null value', () => {
@@ -2510,6 +2570,9 @@ describe('validateChatDbResult — valid success envelopes', () => {
           firstMessageId: 'm1',
           lastMessageId: 'm1',
           messageCount: 1
+        },
+        effects: {
+          structure: { scope: 'topics', topicIds: ['t1'] }
         }
       })
     ).not.toThrow()
@@ -2533,6 +2596,9 @@ describe('validateChatDbResult — valid success envelopes', () => {
           firstMessageId: null,
           lastMessageId: null,
           messageCount: 0
+        },
+        effects: {
+          structure: { scope: 'topics', topicIds: ['t1'] }
         }
       })
     ).not.toThrow()
@@ -2585,7 +2651,15 @@ describe('validateChatDbResult — valid success envelopes', () => {
       lastMessageId: null,
       messageCount: 0
     }
-    expect(() => validateChatDbResult('chatdb:upsert-segment', { ok: true, value: emptyWire })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:upsert-segment', {
+        ok: true,
+        value: emptyWire,
+        effects: {
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
+      })
+    ).not.toThrow()
     expect('color' in emptyWire).toBe(false)
     expect(JSON.parse(JSON.stringify(emptyWire))).toEqual(emptyWire)
   })
@@ -2683,7 +2757,17 @@ describe('validateChatDbResult — valid success envelopes', () => {
 
   // Phase 5.1A: message reorder
   it('reorder-messages: null value', () => {
-    expect(() => validateChatDbResult('chatdb:reorder-messages', { ok: true, value: null })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:reorder-messages', {
+        ok: true,
+        value: null,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
+      })
+    ).not.toThrow()
   })
 
   // Answer-group authority reorder (additive semantic command)
@@ -2691,7 +2775,12 @@ describe('validateChatDbResult — valid success envelopes', () => {
     expect(() =>
       validateChatDbResult('chatdb:reorder-answer-group', {
         ok: true,
-        value: { topicId: 't1', askId: 'ask-1', anchorMessageId: 'a-1', orderedMessageIds: ['a-2', 'a-1'] }
+        value: { topicId: 't1', askId: 'ask-1', anchorMessageId: 'a-1', orderedMessageIds: ['a-2', 'a-1'] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
       })
     ).not.toThrow()
   })
@@ -2792,12 +2881,32 @@ describe('validateChatDbResult — valid success envelopes', () => {
   })
 
   it('soft-delete-topic: void result', () => {
-    expect(() => validateChatDbResult('chatdb:soft-delete-topic', { ok: true, value: null })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:soft-delete-topic', {
+        ok: true,
+        value: null,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
+      })
+    ).not.toThrow()
   })
 
   // LOCK-532: restore returns the atomically restored TopicWire or null.
   it('restore-topic: null result (no deleted row restored)', () => {
-    expect(() => validateChatDbResult('chatdb:restore-topic', { ok: true, value: null })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:restore-topic', {
+        ok: true,
+        value: null,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
+      })
+    ).not.toThrow()
   })
 
   it('restore-topic: returns restored topic wire', () => {
@@ -2812,6 +2921,11 @@ describe('validateChatDbResult — valid success envelopes', () => {
           prompt: 'p',
           isNameManuallyEdited: true,
           deletedAt: null
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
         }
       })
     ).not.toThrow()
@@ -2963,7 +3077,17 @@ describe('validateChatDbResult — valid success envelopes', () => {
 
   // Phase 5.1B: compound mutation result validation
   it('clone-messages-to-topic: void result', () => {
-    expect(() => validateChatDbResult('chatdb:clone-messages-to-topic', { ok: true, value: null })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:clone-messages-to-topic', {
+        ok: true,
+        value: null,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
+      })
+    ).not.toThrow()
   })
 
   it('reset-messages-for-resend: returns file cleanup result plus the strictly-closed attempt mapping', () => {
@@ -2974,6 +3098,10 @@ describe('validateChatDbResult — valid success envelopes', () => {
           affectedFileIds: ['f1'],
           remainingReferenceCounts: { f1: 0 },
           attempts: [{ messageId: 'm-1', attemptId: 'attempt-1' }]
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] }
         }
       })
     ).not.toThrow()
@@ -2990,7 +3118,12 @@ describe('validateChatDbResult — valid success envelopes', () => {
     expect(() =>
       validateChatDbResult('chatdb:delete-messages-with-segments', {
         ok: true,
-        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] }
+        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
       })
     ).not.toThrow()
   })
@@ -2999,7 +3132,12 @@ describe('validateChatDbResult — valid success envelopes', () => {
     expect(() =>
       validateChatDbResult('chatdb:paste-messages-to-topic', {
         ok: true,
-        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] }
+        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t1'] },
+          navigation: { scope: 'topics', topicIds: ['t1'] },
+          structure: { scope: 'topics', topicIds: ['t1'] }
+        }
       })
     ).not.toThrow()
   })
@@ -3615,7 +3753,12 @@ describe('branch-messages-to-topic contract (S6.2c-1)', () => {
     expect(() =>
       validateChatDbResult('chatdb:branch-messages-to-topic', {
         ok: true,
-        value: { messages: [], blocks: [] }
+        value: { messages: [], blocks: [] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
+        }
       })
     ).not.toThrow()
   })
@@ -3697,6 +3840,9 @@ describe('create-branch contract (topic-internal branches)', () => {
           messages: [],
           blocks: [],
           branches: [branchWire]
+        },
+        effects: {
+          structure: { scope: 'topics', topicIds: ['t-1'] }
         }
       })
     ).not.toThrow()
@@ -3845,7 +3991,10 @@ describe('rename-branch contract (topic-internal branches)', () => {
     expect(() =>
       validateChatDbResult('chatdb:rename-branch', {
         ok: true,
-        value: { branch: branchWire }
+        value: { branch: branchWire },
+        effects: {
+          structure: { scope: 'topics', topicIds: ['t-1'] }
+        }
       })
     ).not.toThrow()
   })
@@ -3914,6 +4063,11 @@ describe('delete-branch contract (topic-internal branches)', () => {
             segmentOrder: [],
             boundaries: []
           }
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
         }
       })
     ).not.toThrow()
@@ -3962,7 +4116,12 @@ describe('delete-branch contract (topic-internal branches)', () => {
     expect(() =>
       validateChatDbResult('chatdb:delete-branch', {
         ok: true,
-        value: { ...base, topicId: 't-1', branches: [deletedBranchWire] }
+        value: { ...base, topicId: 't-1', branches: [deletedBranchWire] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
+        }
       })
     ).not.toThrow()
     // Missing topic echo or catalog never validates (no silent clear downstream).
@@ -4102,6 +4261,11 @@ describe('insert-messages-after-anchor contract (S6.2c-2)', () => {
           beforeMessageId: 'm-anchor',
           nextMessageId: 'm-next',
           mutableMessageIds: ['m-n1']
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
         }
       })
     ).not.toThrow()
@@ -4124,6 +4288,11 @@ describe('insert-messages-after-anchor contract (S6.2c-2)', () => {
           beforeMessageId: null,
           nextMessageId: null,
           mutableMessageIds: []
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] },
+          structure: { scope: 'topics', topicIds: ['t-1'] }
         }
       })
     ).not.toThrow()
@@ -4835,6 +5004,11 @@ describe('topic-data JSON exchange contracts (whole-logical-topic export/import)
           branchCount: 1,
           segmentCount: 0,
           fileReferenceCount: 0
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-new'] },
+          navigation: { scope: 'topics', topicIds: ['t-new'] },
+          structure: { scope: 'topics', topicIds: ['t-new'] }
         }
       })
     ).not.toThrow()
@@ -5886,7 +6060,12 @@ describe('create-referenced-topic contract', () => {
     expect(() =>
       validateChatDbResult('chatdb:create-referenced-topic', {
         ok: true,
-        value: { topicId: 't-dst', reference: validReference, messages: [], blocks: [] }
+        value: { topicId: 't-dst', reference: validReference, messages: [], blocks: [] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-dst'] },
+          navigation: { scope: 'topics', topicIds: ['t-dst'] },
+          structure: { scope: 'topics', topicIds: ['t-dst'] }
+        }
       })
     ).not.toThrow()
   })
@@ -5900,6 +6079,11 @@ describe('create-referenced-topic contract', () => {
           reference: { ...validReference, sourceBranchId: 'br-1', sourceName: null },
           messages: [],
           blocks: []
+        },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-dst'] },
+          navigation: { scope: 'topics', topicIds: ['t-dst'] },
+          structure: { scope: 'topics', topicIds: ['t-dst'] }
         }
       })
     ).not.toThrow()
@@ -6374,7 +6558,17 @@ describe('tree-preserving clipboard contracts', () => {
         target: { topicId: 't2', branchId: null, intent: { kind: 'topic-tail', messageId: 'x' } }
       })
     ).toThrow(ValidationError)
-    expect(() => validateChatDbResult('chatdb:paste-clipboard-tree', { ok: true, value: fileCleanup })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:paste-clipboard-tree', {
+        ok: true,
+        value: fileCleanup,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t2'] },
+          navigation: { scope: 'topics', topicIds: ['t2'] },
+          structure: { scope: 'topics', topicIds: ['t2'] }
+        }
+      })
+    ).not.toThrow()
   })
 
   it('replay accepts both directions and rejects an inconsistent snapshot', () => {
@@ -6410,7 +6604,17 @@ describe('tree-preserving clipboard contracts', () => {
         }
       })
     ).toThrow(ValidationError)
-    expect(() => validateChatDbResult('chatdb:replay-clipboard-tree', { ok: true, value: fileCleanup })).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:replay-clipboard-tree', {
+        ok: true,
+        value: fileCleanup,
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t2'] },
+          navigation: { scope: 'topics', topicIds: ['t2'] },
+          structure: { scope: 'topics', topicIds: ['t2'] }
+        }
+      })
+    ).not.toThrow()
   })
 })
 
@@ -6425,42 +6629,50 @@ describe('tree-preserving clipboard contracts', () => {
 // Every other FileCleanup-family channel rejects the field while keeping its
 // original shape acceptance (no global family widening, no drift).
 // ===========================================================================
+// Authority-mutation ack effects (envelope-only model)
+// ---------------------------------------------------------------------------
+// Every covered mutation stamps typed consumer sets on the success envelope:
+// `effects: { closure?, navigation?, structure? }`, each a non-empty unique
+// topic set with scope 'topics'. The legacy `value.contextInvalidation` field
+// is rejected everywhere (unknown key in the success value). Rollback /
+// conflict / failure carry no metadata. Channels without a matrix entry
+// (reads, related writes, deletion-broadcast channels) accept absent effects.
+// ===========================================================================
 
 describe('authority-mutation ack effects', () => {
-  const appendAck = (effect: unknown) => ({
+  const topics = (...ids: string[]) => ({ scope: 'topics', topicIds: ids })
+  const cns = (...ids: string[]) => ({
+    closure: topics(...ids),
+    navigation: topics(...ids),
+    structure: topics(...ids)
+  })
+  const cn = (...ids: string[]) => ({ closure: topics(...ids), navigation: topics(...ids) })
+
+  const appendAck = (effects: unknown) => ({
     ok: true,
     value: {
       topicId: 't-1',
       branchId: null,
       messageId: 'm-1',
       createdMessageIds: ['m-1'],
-      mutableMessageIds: ['m-1'],
-      contextInvalidation: effect
-    }
+      mutableMessageIds: ['m-1']
+    },
+    effects
   })
 
-  const updateAck = (effect: unknown) => ({
+  const updateAck = (effects: unknown) => ({
     ok: true,
-    value: {
-      affectedFileIds: [],
-      remainingReferenceCounts: {},
-      contextInvalidation: effect
-    }
+    value: { affectedFileIds: [], remainingReferenceCounts: {} },
+    effects
   })
 
   it('accepts a non-empty unique topic set on both migrated channels', () => {
-    expect(() =>
-      validateChatDbResult('chatdb:append-message', appendAck({ scope: 'topics', topicIds: ['t-1', 't-2'] }))
-    ).not.toThrow()
-    expect(() =>
-      validateChatDbResult('chatdb:update-message-and-blocks', updateAck({ scope: 'topics', topicIds: ['t-1', 't-2'] }))
-    ).not.toThrow()
+    expect(() => validateChatDbResult('chatdb:append-message', appendAck(cns('t-1', 't-2')))).not.toThrow()
+    expect(() => validateChatDbResult('chatdb:update-message-and-blocks', updateAck(cn('t-1', 't-2')))).not.toThrow()
   })
 
   it('append-message: rejects a topic set that omits the echoed source', () => {
-    expect(() =>
-      validateChatDbResult('chatdb:append-message', appendAck({ scope: 'topics', topicIds: ['t-2'] }))
-    ).toThrow(ValidationError)
+    expect(() => validateChatDbResult('chatdb:append-message', appendAck(cns('t-2')))).toThrow(ValidationError)
   })
 
   it('append-message: rejects a missing effect', () => {
@@ -6478,34 +6690,50 @@ describe('authority-mutation ack effects', () => {
     ).toThrow(ValidationError)
   })
 
-  it('append-message: rejects malformed, empty, duplicate, and legacy all-scope effects', () => {
-    for (const effect of [
+  it('append-message: rejects malformed, empty, duplicate, and unknown-consumer effects', () => {
+    const partial = { navigation: topics('t-1'), structure: topics('t-1') }
+    for (const effects of [
       null,
       'all',
       ['all'],
-      { scope: 'all' },
-      { scope: 'partial', topicIds: ['t-1'] },
       {},
-      { scope: 'topics' },
-      { scope: 'topics', topicIds: [] },
-      { scope: 'topics', topicIds: 't-1' },
-      { scope: 'topics', topicIds: [''] },
-      { scope: 'topics', topicIds: ['   '] },
-      { scope: 'topics', topicIds: ['t-1', 42] },
-      { scope: 'topics', topicIds: ['t-1', 't-1'] },
-      { revision: 3 }
+      { revision: 3 },
+      { closure: topics('t-1') },
+      { closure: { scope: 'topics', topicIds: [] as string[] }, navigation: topics('t-1'), structure: topics('t-1') },
+      { closure: topics(''), navigation: topics('t-1'), structure: topics('t-1') },
+      { closure: topics('t-1', 't-1'), navigation: topics('t-1'), structure: topics('t-1') },
+      {
+        closure: { scope: 'topics', topicIds: ['t-1', 42 as unknown as string] },
+        navigation: topics('t-1'),
+        structure: topics('t-1')
+      },
+      { closure: { scope: 'topics' }, navigation: topics('t-1'), structure: topics('t-1') },
+      {
+        closure: { scope: 'all', topicIds: ['t-1'] },
+        navigation: topics('t-1'),
+        structure: topics('t-1')
+      },
+      {
+        closure: { scope: 'topics', topicIds: ['t-1'], revision: 3 },
+        navigation: topics('t-1'),
+        structure: topics('t-1')
+      },
+      { ...partial }
     ]) {
-      expect(() => validateChatDbResult('chatdb:append-message', appendAck(effect))).toThrow(ValidationError)
+      expect(() => validateChatDbResult('chatdb:append-message', appendAck(effects))).toThrow(ValidationError)
     }
   })
 
-  it('append-message: rejects unknown keys inside the effect', () => {
+  it('append-message: rejects unknown keys inside an effect set', () => {
     expect(() =>
-      validateChatDbResult('chatdb:append-message', appendAck({ scope: 'topics', topicIds: ['t-1'], revision: 3 }))
+      validateChatDbResult(
+        'chatdb:append-message',
+        appendAck({ ...cns('t-1'), closure: { scope: 'topics', topicIds: ['t-1'], revision: 3 } })
+      )
     ).toThrow(ValidationError)
   })
 
-  it('append-message: rejects unknown top-level keys', () => {
+  it('append-message: rejects unknown top-level value keys', () => {
     expect(() =>
       validateChatDbResult('chatdb:append-message', {
         ok: true,
@@ -6515,9 +6743,9 @@ describe('authority-mutation ack effects', () => {
           messageId: 'm-1',
           createdMessageIds: ['m-1'],
           mutableMessageIds: ['m-1'],
-          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] },
           revision: 3
-        }
+        },
+        effects: cns('t-1')
       })
     ).toThrow(ValidationError)
   })
@@ -6531,52 +6759,51 @@ describe('authority-mutation ack effects', () => {
     ).toThrow(ValidationError)
   })
 
-  it('update-message-and-blocks: rejects malformed, empty, duplicate, and legacy all-scope effects', () => {
-    for (const effect of [
+  it('update-message-and-blocks: rejects malformed, empty, duplicate, and unknown-consumer effects', () => {
+    for (const effects of [
       null,
       'all',
-      ['all'],
-      { scope: 'all' },
-      { scope: 'partial', topicIds: ['t-1'] },
       {},
-      { scope: 'topics' },
-      { scope: 'topics', topicIds: [] },
-      { scope: 'topics', topicIds: 't-1' },
-      { scope: 'topics', topicIds: ['   '] },
-      { scope: 'topics', topicIds: [''] },
-      { scope: 'topics', topicIds: ['t-1', 42] },
-      { scope: 'topics', topicIds: ['t-1', 't-1'] },
-      { revision: 3 }
+      { revision: 3 },
+      { closure: topics('t-1') },
+      { closure: { scope: 'topics', topicIds: [] as string[] }, navigation: topics('t-1') },
+      { closure: topics('   '), navigation: topics('t-1') },
+      { closure: { scope: 'topics', topicIds: ['t-1', 42 as unknown as string] }, navigation: topics('t-1') },
+      { closure: topics('t-1', 't-1'), navigation: topics('t-1') },
+      { closure: { scope: 'topics' }, navigation: topics('t-1') },
+      { navigation: topics('t-1') }
     ]) {
-      expect(() => validateChatDbResult('chatdb:update-message-and-blocks', updateAck(effect))).toThrow(ValidationError)
+      expect(() => validateChatDbResult('chatdb:update-message-and-blocks', updateAck(effects))).toThrow(
+        ValidationError
+      )
     }
   })
 
-  it('update-message-and-blocks: rejects unknown keys inside the effect', () => {
+  it('update-message-and-blocks: rejects unknown keys inside an effect set', () => {
     expect(() =>
       validateChatDbResult(
         'chatdb:update-message-and-blocks',
-        updateAck({ scope: 'topics', topicIds: ['t-1'], revision: 3 })
+        updateAck({ ...cn('t-1'), closure: { scope: 'topics', topicIds: ['t-1'], revision: 3 } })
       )
     ).toThrow(ValidationError)
   })
 
-  it('update-message-and-blocks: rejects unknown top-level keys', () => {
+  it('update-message-and-blocks: rejects unknown top-level value keys', () => {
     expect(() =>
       validateChatDbResult('chatdb:update-message-and-blocks', {
         ok: true,
         value: {
           affectedFileIds: [],
           remainingReferenceCounts: {},
-          contextInvalidation: { scope: 'topics', topicIds: ['t-1'] },
           deletedTopicIds: []
-        }
+        },
+        effects: cn('t-1')
       })
     ).toThrow(ValidationError)
   })
 
-  it('unmigrated FileCleanup channels reject the new field but keep their shapes', () => {
-    const withEffect = (extra: Record<string, unknown> = {}) => ({
+  it('FileCleanup channels reject the legacy value field and enforce envelope effects', () => {
+    const withLegacy = (extra: Record<string, unknown> = {}) => ({
       ok: true,
       value: {
         affectedFileIds: [],
@@ -6585,19 +6812,53 @@ describe('authority-mutation ack effects', () => {
         contextInvalidation: { scope: 'topics', topicIds: ['t-1'] }
       }
     })
-    expect(() => validateChatDbResult('chatdb:delete-blocks', withEffect())).toThrow(ValidationError)
-    expect(() => validateChatDbResult('chatdb:delete-messages-with-segments', withEffect())).toThrow(ValidationError)
-    expect(() => validateChatDbResult('chatdb:paste-messages-to-topic', withEffect())).toThrow(ValidationError)
-    expect(() => validateChatDbResult('chatdb:hard-delete-topic', withEffect({ deletedTopicIds: [] }))).toThrow(
+    expect(() => validateChatDbResult('chatdb:delete-blocks', withLegacy())).toThrow(ValidationError)
+    expect(() => validateChatDbResult('chatdb:delete-messages-with-segments', withLegacy())).toThrow(ValidationError)
+    expect(() => validateChatDbResult('chatdb:paste-messages-to-topic', withLegacy())).toThrow(ValidationError)
+    expect(() => validateChatDbResult('chatdb:hard-delete-topic', withLegacy({ deletedTopicIds: [] }))).toThrow(
       ValidationError
     )
-    // Original wider shapes still pass without the new field.
+    // Optional-sets delete-blocks and broadcast-only hard-delete-topic omit effects.
+    expect(() =>
+      validateChatDbResult('chatdb:delete-blocks', {
+        ok: true,
+        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] }
+      })
+    ).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:hard-delete-topic', {
+        ok: true,
+        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] }
+      })
+    ).not.toThrow()
+    // Required FileCleanup channels need their envelope sets; the source
+    // topic is echoed in the value here only where the shape carries one.
+    expect(() =>
+      validateChatDbResult('chatdb:delete-messages-with-segments', {
+        ok: true,
+        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] },
+        effects: cns('t-1')
+      })
+    ).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:paste-messages-to-topic', {
+        ok: true,
+        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] },
+        effects: cns('t-1')
+      })
+    ).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:delete-messages-with-segments', {
+        ok: true,
+        value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] }
+      })
+    ).toThrow(ValidationError)
     expect(() =>
       validateChatDbResult('chatdb:paste-messages-to-topic', {
         ok: true,
         value: { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] }
       })
-    ).not.toThrow()
+    ).toThrow(ValidationError)
   })
 
   it('failure envelopes carry no success metadata', () => {
