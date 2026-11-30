@@ -31,6 +31,53 @@ const logger = loggerService.withContext('useTopicSegments')
 /** Stable empty id list: avoids a fresh `[]` per selector call while unloaded. */
 const EMPTY_MESSAGE_IDS: string[] = []
 
+/**
+ * Shared per-topic membership index: `messageId -> owning segment id`.
+ *
+ * It projects the SAME two slices `selectTopicSegmentsForIds` reads (the
+ * entity map plus the addressed topic's authority-ordered id list) and
+ * resolves overlap exactly like `isMessageInSegment`: the first segment in
+ * authority catalog order that contains the id owns it.
+ *
+ * Sharing is the point. One derivation is memoized on the two input
+ * references, so every per-message consumer of the topic pays one `Map.get`
+ * instead of its own index build plus its own catalog sort — and a store
+ * change that leaves the catalog untouched rebuilds nothing: an ordinary tail
+ * append only rewrites `messages.messageIdsByTopic` (which this selector never
+ * reads) and the id list plus entity map keep their references. Reselect keeps
+ * the last inputs only, so alternating topics across one store change cost a
+ * rebuild, never correctness.
+ */
+export const selectSegmentMembershipIndex = createSelector(
+  [
+    (state: RootState) => state.topicSegments.segments.entities,
+    (state: RootState, topicId: string) => state.topicSegments.segmentsByTopic[topicId]
+  ],
+  (entities, ids): ReadonlyMap<string, string> => {
+    const index = new Map<string, string>()
+    if (!ids || ids.length === 0) return index
+    for (const id of ids) {
+      const segment = entities?.[id]
+      if (!segment) continue
+      for (const messageId of segment.messageIds) {
+        // First segment in authority catalog order wins; a later overlapping
+        // group never re-owns a message an earlier one already holds.
+        if (!index.has(messageId)) index.set(messageId, segment.id)
+      }
+    }
+    return index
+  }
+)
+
+/**
+ * Owning segment id of ONE message (`null` when it belongs to no group).
+ * The narrow, per-message read for headers: no loaded-window index, no per-call
+ * sort, no subscription of its own (callers subscribe to the result).
+ */
+export function selectMessageSegmentId(state: RootState, topicId: string, messageId: string): string | null {
+  return selectSegmentMembershipIndex(state, topicId).get(messageId) ?? null
+}
+
 export function useTopicSegments(topicId: string) {
   const dispatch = useAppDispatch()
   const appStore = useAppStore()

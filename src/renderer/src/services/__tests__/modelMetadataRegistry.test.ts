@@ -150,6 +150,101 @@ describe('resolveMetadataSource — connection logos only', () => {
   })
 })
 
+/**
+ * Observable proxy for "the snapshot's provider sources are normalized once":
+ * `normalizeApiUrl` parses through the URL constructor, so counting successful
+ * constructions during the call window measures per-render re-normalization
+ * work without reaching into private helpers.
+ */
+function countUrlParses<T>(run: () => T): { result: T; parses: number } {
+  const RealURL = globalThis.URL
+  let parses = 0
+  class CountingURL extends RealURL {
+    constructor(url: string | URL, base?: string | URL) {
+      super(url, base)
+      parses += 1
+    }
+  }
+  vi.stubGlobal('URL', CountingURL)
+  try {
+    return { result: run(), parses }
+  } finally {
+    vi.stubGlobal('URL', RealURL)
+  }
+}
+
+describe('resolveMetadataSource — snapshot-scoped source index, same semantics', () => {
+  const snapshotWithUniqueUrls = (): ModelMetadataSnapshot => ({
+    ...SNAPSHOT,
+    providers: { ...SNAPSHOT.providers, 'party-c': { api: 'https://api.party-c.example/v1/', name: 'Party C' } }
+  })
+
+  it('normalizes each provider source once per snapshot and reuses it across queries', () => {
+    const snapshot = snapshotWithUniqueUrls()
+    const sourceCount = Object.keys(snapshot.providers).length
+    const partyB = makeProvider({ id: 'conn-b', type: 'openai', apiHost: 'https://api.party-b.example/v1' })
+
+    // The first query pays exactly one pass over the source list plus its own host.
+    const first = countUrlParses(() => resolveMetadataSource(partyB, snapshot))
+    expect(first.result).toBe('party-b')
+    expect(first.parses).toBeLessThanOrEqual(sourceCount + 1)
+
+    // A different target on the same snapshot: only that host is normalized —
+    // the source list is reused, never re-scanned.
+    const partyC = makeProvider({ id: 'conn-c', type: 'openai', apiHost: 'https://api.party-c.example/v1' })
+    const second = countUrlParses(() => resolveMetadataSource(partyC, snapshot))
+    expect(second.result).toBe('party-c')
+    expect(second.parses).toBe(1)
+
+    // The same connection re-queried (every mounted avatar) never re-normalizes
+    // the snapshot's sources.
+    const third = countUrlParses(() => resolveMetadataSource(partyB, snapshot))
+    expect(third.result).toBe('party-b')
+    expect(third.parses).toBeLessThanOrEqual(1)
+
+    // Unknown hosts stay unknown at the same cost (no negative rescan).
+    const unknown = makeProvider({ id: 'conn-u', type: 'openai', apiHost: 'https://unknown.example/v9' })
+    const fourth = countUrlParses(() => resolveMetadataSource(unknown, snapshot))
+    expect(fourth.result).toBeNull()
+    expect(fourth.parses).toBe(1)
+  })
+
+  it('rebuilds attribution per snapshot object: unknown, unique, ambiguous never leak', () => {
+    const url = 'https://api.rotating.example/v1'
+    const query = makeProvider({ id: 'conn-r', type: 'openai', apiHost: url })
+    expect(resolveMetadataSource(query, SNAPSHOT)).toBeNull()
+
+    const single: ModelMetadataSnapshot = {
+      ...SNAPSHOT,
+      providers: { ...SNAPSHOT.providers, 'rot-a': { api: url, name: 'Rotating A' } }
+    }
+    expect(resolveMetadataSource(query, single)).toBe('rot-a')
+
+    // A replaced snapshot declaring the same normalized URL twice is ambiguous.
+    const duplicated: ModelMetadataSnapshot = {
+      ...SNAPSHOT,
+      providers: { ...single.providers, 'rot-b': { api: `${url}/`, name: 'Rotating B' } }
+    }
+    expect(resolveMetadataSource(query, duplicated)).toBeNull()
+
+    // Earlier snapshots keep their own verdict: no cross-snapshot staleness in
+    // either direction.
+    expect(resolveMetadataSource(query, single)).toBe('rot-a')
+    expect(resolveMetadataSource(query, SNAPSHOT)).toBeNull()
+  })
+
+  it('keeps protocol mapping and the empty-host guard free of source scanning', () => {
+    const snapshot = snapshotWithUniqueUrls()
+    const anthropic = makeProvider({ id: 'a', type: 'anthropic', apiHost: 'https://proxy.example/v1' })
+    const gemini = makeProvider({ id: 'g', type: 'gemini' })
+    expect(resolveMetadataSource(anthropic, snapshot)).toBe('anthropic')
+    expect(resolveMetadataSource(gemini, snapshot)).toBe('google')
+    expect(countUrlParses(() => resolveMetadataSource(anthropic, snapshot)).parses).toBe(0)
+    expect(countUrlParses(() => resolveMetadataSource(gemini, snapshot)).parses).toBe(0)
+    expect(resolveMetadataSource(makeProvider({ id: 'no-host', type: 'openai', apiHost: '' }), snapshot)).toBeNull()
+  })
+})
+
 describe('resolveCanonicalModelEntry — canonical identity, no provider attribution', () => {
   it('resolves exact ids, bare basenames, and proxy-qualified aliases to the canonical entry', () => {
     expect(resolveCanonicalModelEntry('moonshotai/kimi-k3', SNAPSHOT)?.id).toBe('moonshotai/kimi-k3')

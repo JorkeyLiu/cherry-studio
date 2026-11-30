@@ -169,6 +169,9 @@ vi.mock('@renderer/hooks/useTimer', () => ({
 }))
 vi.mock('@renderer/hooks/useTopic', () => ({ autoRenameTopic: vi.fn() }))
 vi.mock('@renderer/hooks/useTopicSegments', () => ({
+  // Flow chrome only: no group membership in this suite, so the per-message
+  // header eligibility read fails closed without touching the store.
+  selectMessageSegmentId: () => null,
   useTopicSegments: () => ({
     isMessageFirstInSegment: vi.fn(() => false),
     isMessageLastInSegment: vi.fn(() => false),

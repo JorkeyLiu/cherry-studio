@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render as renderWithoutApp, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 if (!window.matchMedia) {
@@ -79,21 +79,15 @@ vi.mock('react-i18next', async (importOriginal) => {
   }
 })
 
-const { isMessageInSegmentMock } = vi.hoisted(() => ({
-  isMessageInSegmentMock: vi.fn()
-}))
-
-// The hook's store chain (redux + catalog convergence) is not this
-// component's contract: the header only reads group membership for the
-// indent, so tests drive that one function directly.
-vi.mock('@renderer/hooks/useTopicSegments', () => ({
-  useTopicSegments: () => ({ isMessageInSegment: isMessageInSegmentMock })
-}))
-
+import { configureStore } from '@reduxjs/toolkit'
 import { UserAvatar } from '@renderer/config/env'
+import { rootReducer } from '@renderer/store'
+import { replaceSegmentsForTopic } from '@renderer/store/topicSegment'
 import type { Assistant, Topic } from '@renderer/types'
 import type { Message } from '@renderer/types/newMessage'
-import { useLayoutEffect, useRef } from 'react'
+import type { TopicSegment } from '@renderer/types/topicSegment'
+import { type ReactElement, useLayoutEffect, useRef } from 'react'
+import { Provider } from 'react-redux'
 
 import MessageHeader from '../MessageHeader'
 import { SegmentGroupPresentationProvider, useSegmentGroupLayoutManager } from '../SegmentGroupPresentation'
@@ -114,10 +108,46 @@ function makeMessage(role: Message['role'], overrides?: Partial<Message>): Messa
   } as unknown as Message
 }
 
+let store: ReturnType<typeof configureStore>
+
+/**
+ * Real store + real group presentation provider: eligibility now joins the
+ * segment catalog (store) with the mounted flow's slot-first mapping (manager),
+ * so membership is dispatched as real authority rows instead of a mocked
+ * lookup — the same composition the header uses in production.
+ */
+function render(ui: ReactElement) {
+  return renderWithoutApp(
+    <Provider store={store}>
+      <SegmentGroupPresentationProvider>{ui}</SegmentGroupPresentationProvider>
+    </Provider>
+  )
+}
+
+function segmentOf(messageIds: string[]): TopicSegment {
+  return {
+    id: 'seg-1',
+    topicId: 't1',
+    name: 'seg-1',
+    messageIds: [...messageIds],
+    color: 'color-seg-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    sortOrder: 0,
+    firstMessageId: messageIds[0] ?? null,
+    lastMessageId: messageIds[messageIds.length - 1] ?? null,
+    messageCount: messageIds.length
+  }
+}
+
+function mountGroup(messageIds: string[]) {
+  store.dispatch(replaceSegmentsForTopic({ topicId: 't1', segments: [segmentOf(messageIds)] }))
+}
+
 describe('MessageHeader', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    isMessageInSegmentMock.mockReset().mockReturnValue(null)
+    store = configureStore({ reducer: rootReducer })
     bubbleStyleState.isBubbleStyle = false
   })
 
@@ -222,14 +252,14 @@ describe('MessageHeader', () => {
   })
 
   it('indents the headed-first message by the pill width with an ellipsis name (the group shares its band)', () => {
-    isMessageInSegmentMock.mockReturnValue({ id: 'seg-1' })
+    mountGroup(['m1'])
     const model = { id: 'gpt-4o', name: 'GPT-4o', provider: 'openai' } as any
     const message = makeMessage('assistant', { model } as any)
     const { container } = render(
-      <SegmentGroupPresentationProvider>
+      <>
         <SlotRegistrar groupId="seg-1" messageId="m1" />
         <MessageHeader assistant={assistant} model={model} message={message} topic={topic} />
-      </SegmentGroupPresentationProvider>
+      </>
     )
     // The header starts past the pill's own measured box (a CSS variable the
     // run host publishes); every other header keeps a zero margin.
@@ -244,13 +274,13 @@ describe('MessageHeader', () => {
   })
   it('leaves a headed-first USER bubble header untouched (absolute avatar reserves nothing; the label clamps instead)', () => {
     bubbleStyleState.isBubbleStyle = true
-    isMessageInSegmentMock.mockReturnValue({ id: 'seg-1' })
+    mountGroup(['m1'])
     const message = makeMessage('user', { id: 'm1' } as any)
     const { container } = render(
-      <SegmentGroupPresentationProvider>
+      <>
         <SlotRegistrar groupId="seg-1" messageId="m1" />
         <MessageHeader assistant={assistant} message={message} topic={topic} />
-      </SegmentGroupPresentationProvider>
+      </>
     )
     // Even as the slot run's first message, a user bubble header keeps a zero
     // indent: its avatar is absolutely positioned and reserves no room — the
@@ -262,15 +292,15 @@ describe('MessageHeader', () => {
   })
 
   it('leaves a non-headed message untouched (no indent, no ellipsis rules)', () => {
-    isMessageInSegmentMock.mockReturnValue({ id: 'seg-1' })
+    mountGroup(['m1', 'm2'])
     // The slot run's first rendered message is m1; this message is m2, so it
     // is not the pill's band partner even inside the same headed group.
     const message = makeMessage('user', { id: 'm2' } as any)
     const { container } = render(
-      <SegmentGroupPresentationProvider>
+      <>
         <SlotRegistrar groupId="seg-1" messageId="m1" />
         <MessageHeader assistant={assistant} message={message} topic={topic} />
-      </SegmentGroupPresentationProvider>
+      </>
     )
     const header = container.querySelector('.message-header') as HTMLElement
     expect(ownRules(header).some((rule) => rule.includes('var(--seg-head-pill-w'))).toBe(false)

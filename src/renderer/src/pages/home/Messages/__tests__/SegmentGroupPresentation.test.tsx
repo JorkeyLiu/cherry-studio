@@ -658,4 +658,50 @@ describe('segment group slot first message', () => {
     expect(manager.getSlotFirstMessageId('seg-tail')).toBeNull()
     manager.suspend()
   })
+
+  it('notifies activation-wide subscribers on a publication, keeps them silent otherwise, and drops them with the activation', () => {
+    const manager = createSegmentGroupLayoutManager()
+    const listener = vi.fn()
+    const control = vi.fn()
+    manager.subscribeAll(listener)
+    const releaseControl = manager.subscribeAll(control)
+
+    const header = makeHost()
+    header.appendChild(messageChild('m-head'))
+    stubRect(header, { top: 100, bottom: 132 })
+    manager.registerRun('seg-all', header, { runId: 'run-header', isHeader: true, endsGroup: true })
+    manager.measure()
+    expect(listener).toHaveBeenCalled()
+    expect(control).toHaveBeenCalled()
+
+    // A pass that publishes nothing (same geometry, same slot first) notifies nobody.
+    listener.mockClear()
+    control.mockClear()
+    manager.measure()
+    expect(listener).not.toHaveBeenCalled()
+    expect(control).not.toHaveBeenCalled()
+
+    // Releasing one subscription silences only that one; the other still hears
+    // the next real publication.
+    releaseControl()
+    control.mockClear()
+    const lower = makeHost()
+    stubRect(lower, { top: 200, bottom: 400 })
+    manager.registerRun('seg-all', lower, { runId: 'run-carrier', isHeader: false, endsGroup: true })
+    manager.measure()
+    expect(listener).toHaveBeenCalled()
+    expect(control).not.toHaveBeenCalled()
+
+    // Teardown drops activation-wide subscribers too: a returning flow
+    // re-subscribes in its own effects, and the dropped one stays silent while
+    // the resumed activation publishes again.
+    manager.suspend()
+    expect(manager.getSlotFirstMessageId('seg-all')).toBeNull()
+    listener.mockClear()
+    manager.resume()
+    manager.registerRun('seg-all', header, { runId: 'run-header', isHeader: true, endsGroup: true })
+    manager.measure()
+    expect(listener).not.toHaveBeenCalled()
+    manager.suspend()
+  })
 })

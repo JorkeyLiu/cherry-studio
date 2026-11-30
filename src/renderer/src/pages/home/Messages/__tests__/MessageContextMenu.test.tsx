@@ -45,6 +45,9 @@ vi.mock('@renderer/context/EditModeContext', () => ({
 }))
 
 vi.mock('@renderer/hooks/useTopicSegments', () => ({
+  // Menu mutation surface only: no group membership in this suite, so the
+  // per-message header eligibility read fails closed without touching the store.
+  selectMessageSegmentId: () => null,
   useTopicSegments: () => ({
     createSegment: mocks.createSegment,
     getSegmentsForTopic: mocks.getSegmentsForTopic,

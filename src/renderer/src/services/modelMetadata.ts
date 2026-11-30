@@ -153,6 +153,81 @@ export function normalizeApiUrl(url: string | undefined | null): string {
 }
 
 /**
+ * The official OpenAI base normalized once: it is a pure function of a module
+ * constant, so it never needs re-parsing per connection.
+ */
+const OPENAI_OFFICIAL_NORMALIZED_API_URL = normalizeApiUrl(OPENAI_OFFICIAL_API_URL)
+
+/**
+ * Per-connection memo for the normalized API host.
+ *
+ * Keyed by the connection object itself, so an entry lives exactly as long as
+ * the connection it describes (WeakMap: no manual invalidation, no TTL, no
+ * clock) and is revalidated against the current `apiHost` value on every read,
+ * so an in-place edit can never serve a stale key.
+ */
+interface NormalizedProviderApiHost {
+  raw: string | undefined
+  normalized: string
+}
+
+const providerApiHostCache = new WeakMap<object, NormalizedProviderApiHost>()
+
+function normalizeProviderApiHost(provider: unknown): string {
+  // Only a connection object can carry an `apiHost`; anything else reads as
+  // the empty target the direct property read would have produced.
+  if (!provider || typeof provider !== 'object') return ''
+  const raw = (provider as Provider).apiHost
+  const cached = providerApiHostCache.get(provider)
+  if (cached && cached.raw === raw) return cached.normalized
+  const normalized = normalizeApiUrl(raw)
+  providerApiHostCache.set(provider, { raw, normalized })
+  return normalized
+}
+
+/**
+ * Reverse index for connection attribution: normalized provider `api` ->
+ * the source ids declaring exactly that base URL.
+ *
+ * Built once per snapshot object (WeakMap-keyed, so each snapshot owns its
+ * own index: a replaced snapshot rebuilds naturally and nothing outlives the
+ * snapshot it describes). The existing ambiguity rule is preserved verbatim:
+ * more than one source declaring the same normalized URL stays unknown.
+ */
+interface ProviderApiIndex {
+  byNormalizedApi: Map<string, string[]>
+}
+
+function buildProviderApiIndex(providers: Record<string, unknown>): ProviderApiIndex {
+  const byNormalizedApi = new Map<string, string[]>()
+  for (const [sourceId, entry] of Object.entries(providers)) {
+    if (!entry || typeof entry !== 'object') continue
+    const api = (entry as { api?: string }).api
+    if (!api || api.trim().length === 0) continue
+    const normalized = normalizeApiUrl(api)
+    // An empty normalization can never equal a non-empty query target.
+    if (!normalized) continue
+    const bucket = byNormalizedApi.get(normalized)
+    if (bucket) bucket.push(sourceId)
+    else byNormalizedApi.set(normalized, [sourceId])
+  }
+  return { byNormalizedApi }
+}
+
+const providerApiIndexCache = new WeakMap<object, ProviderApiIndex>()
+
+function getProviderApiIndex(snapshot: ModelMetadataSnapshot | null): ProviderApiIndex | null {
+  if (!snapshot || typeof snapshot !== 'object') return null
+  const providers = (snapshot as { providers?: unknown }).providers
+  if (!providers || typeof providers !== 'object') return null
+  const cached = providerApiIndexCache.get(snapshot)
+  if (cached) return cached
+  const built = buildProviderApiIndex(providers as Record<string, unknown>)
+  providerApiIndexCache.set(snapshot, built)
+  return built
+}
+
+/**
  * Map a configured connection to its models.dev provider-source id for
  * CONNECTION logos only.
  *
@@ -163,6 +238,8 @@ export function normalizeApiUrl(url: string | undefined | null): string {
  *   snapshot provider-source list's `api`; only when exactly one source
  *   matches. Zero or multiple matches -> unknown (null). A miss never falls
  *   back to another source.
+ * - Provider sources are indexed once per snapshot object, so the exact URL
+ *   comparison is never re-normalized per render pass or per avatar.
  *
  * Model capability facts and model logos never use this function.
  */
@@ -173,21 +250,19 @@ export function resolveMetadataSource(
   if (!provider || !current) return null
   if (provider.type === 'anthropic') return 'anthropic'
   if (provider.type === 'gemini') return 'google'
+  // One normalization per connection (memoized on the connection object), not
+  // one per render pass.
+  const target = normalizeProviderApiHost(provider)
   if (provider.type === 'openai' || provider.type === 'openai-response') {
-    if (normalizeApiUrl(provider.apiHost) === normalizeApiUrl(OPENAI_OFFICIAL_API_URL)) {
-      return 'openai'
-    }
+    if (target === OPENAI_OFFICIAL_NORMALIZED_API_URL) return 'openai'
   }
-  const target = normalizeApiUrl(provider.apiHost)
   if (!target) return null
-  const providers = current.providers
-  if (!providers || typeof providers !== 'object') return null
-  const matches = Object.entries(providers).filter(([, entry]) => {
-    if (!entry || typeof entry !== 'object') return false
-    if (!entry.api || entry.api.trim().length === 0) return false
-    return normalizeApiUrl(entry.api) === target
-  })
-  return matches.length === 1 ? matches[0][0] : null
+  // One normalization per snapshot provider source (indexed once per snapshot
+  // object), not one per mounted avatar.
+  const index = getProviderApiIndex(current)
+  if (!index) return null
+  const matches = index.byNormalizedApi.get(target)
+  return matches && matches.length === 1 ? matches[0] : null
 }
 
 /**

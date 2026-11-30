@@ -1,6 +1,16 @@
-import { useTopicSegments } from '@renderer/hooks/useTopicSegments'
+import { selectMessageSegmentId } from '@renderer/hooks/useTopicSegments'
+import { useAppStore } from '@renderer/store'
 import type { TopicSegment } from '@renderer/types/topicSegment'
-import { createContext, type ReactNode, use, useLayoutEffect, useRef, useState } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  use,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
 import styled from 'styled-components'
 
 import { INTERACTION_RAIL_LINE_WIDTH_PX, INTERACTION_RAIL_OUTSET_PX, InteractionRailLine } from './GroupInteractionRail'
@@ -169,6 +179,14 @@ export interface SegmentGroupLayoutManager {
    */
   registerRangeMember(groupId: string, element: HTMLElement): () => void
   subscribe(groupId: string, listener: () => void): () => void
+  /**
+   * Subscribe to EVERY publication in this activation. The coarse notification
+   * source for consumers whose answer is a per-message boolean over a group
+   * they may only join LATER (a per-group subscription would have to be
+   * re-armed on every membership change). Listeners re-read a cheap snapshot,
+   * so a publication that does not change their answer renders nothing.
+   */
+  subscribeAll(listener: () => void): () => void
   getGeometry(groupId: string): SegmentGroupGeometry | null
   /**
    * First rendered message id of the group's header-registered slot run, or
@@ -209,6 +227,8 @@ export function createSegmentGroupLayoutManager(): SegmentGroupLayoutManager {
   /** Slot run first rendered message per group (see `getSlotFirstMessageId`). */
   const slotFirstByGroup = new Map<string, string>()
   const listeners = new Map<string, Set<() => void>>()
+  /** Activation-wide subscribers: see `subscribeAll`. */
+  const anyListeners = new Set<() => void>()
   let resizeObserver: ResizeObserver | null = null
   let frame: number | null = null
   /**
@@ -224,8 +244,10 @@ export function createSegmentGroupLayoutManager(): SegmentGroupLayoutManager {
 
   const notify = (groupId: string) => {
     const set = listeners.get(groupId)
-    if (!set) return
-    for (const listener of set) listener()
+    if (set) {
+      for (const listener of set) listener()
+    }
+    for (const listener of anyListeners) listener()
   }
 
   const connect = () => {
@@ -460,6 +482,12 @@ export function createSegmentGroupLayoutManager(): SegmentGroupLayoutManager {
         if (current.size === 0) listeners.delete(groupId)
       }
     },
+    subscribeAll(listener) {
+      anyListeners.add(listener)
+      return () => {
+        anyListeners.delete(listener)
+      }
+    },
     getGeometry(groupId) {
       return geometries.get(groupId) ?? null
     },
@@ -494,14 +522,18 @@ export function createSegmentGroupLayoutManager(): SegmentGroupLayoutManager {
       }
       resizeObserver = null
       // Registrations, geometry and subscribers all belong to the effect tree
-      // being torn down: a revealed flow re-registers and re-subscribes in its
-      // own layout effects, while a hidden one holds no DOM node, listener or
-      // pending frame.
+      // being torn down: a revealed flow re-registers and re-arms its
+      // subscriptions — geometry in a layout effect, the per-message
+      // eligibility answer in the passive subscription of
+      // `useSyncExternalStore` — while a hidden one holds no DOM node, listener
+      // or pending frame. A passive re-arm misses nothing: the reveal render
+      // and the subscribe step both re-read that snapshot.
       runs.clear()
       rangeMembers.clear()
       geometries.clear()
       slotFirstByGroup.clear()
       listeners.clear()
+      anyListeners.clear()
     }
   }
 }
@@ -543,48 +575,82 @@ export const SegmentGroupPresentationProvider: React.FC<{ children: ReactNode }>
 
 export const useSegmentGroupLayoutManager = (): SegmentGroupLayoutManager | null => use(SegmentGroupLayoutContext)
 /**
- * The slot run's first RENDERED message: the expanded label pill sits flush
- * with exactly this message's content top, so only its content reserves room.
- * This is the DOM-first message of the header-registered run — not the
- * authority presentation start: a segment may validly start mid-turn
- * (edit-mode selection groups arbitrary subsets), and then the pill still
- * sits at the run's top while the presentation start belongs to a later
- * message. Reading the run's own first `[data-message-id]` keeps the mapping
- * honest in both cases without duplicating the slot-election rule. Published
- * by the same coalesced measurement pass as the rail geometry (no per-message
- * observers, no render side-effects); a collapsed browse block has no rendered
- * messages, so it publishes `null` and no message reserves room.
+ * Whether `messageId` is the slot run's first RENDERED message of `groupId`:
+ * the expanded label pill sits flush with exactly this message's content top,
+ * so only its content reserves room.
+ *
+ * Read straight from the manager's coalesced publication — the DOM-first
+ * `[data-message-id]` of the header-registered run, not the authority
+ * presentation start: a segment may validly start mid-turn (edit-mode
+ * selection groups arbitrary subsets), and then the pill still sits at the
+ * run's top while the presentation start belongs to a later message. Reading
+ * the run's own first message keeps the mapping honest in both cases without
+ * duplicating the slot-election rule. A collapsed browse block has no rendered
+ * messages and an unmounted window has no header run, so both publish `null`
+ * and no message claims the band.
+ *
+ * Kept a pure READ: the subscription below re-reads it on every publication
+ * instead of caching the id, so only the message whose answer flips re-renders.
  */
-export const useSegmentSlotFirstMessageId = (groupId: string | undefined): string | null => {
-  const manager = useSegmentGroupLayoutManager()
-  const [firstId, setFirstId] = useState<string | null>(() =>
-    manager && groupId ? manager.getSlotFirstMessageId(groupId) : null
-  )
-
-  useLayoutEffect(() => {
-    if (!manager || !groupId) {
-      setFirstId(null)
-      return
-    }
-    setFirstId(manager.getSlotFirstMessageId(groupId))
-    return manager.subscribe(groupId, () => setFirstId(manager.getSlotFirstMessageId(groupId)))
-  }, [manager, groupId])
-
-  return firstId
+const isSlotFirstMessage = (
+  manager: SegmentGroupLayoutManager | null,
+  groupId: string | null,
+  messageId: string
+): boolean => {
+  if (!manager || groupId === null) return false
+  return manager.getSlotFirstMessageId(groupId) === messageId
 }
 /**
- * Whether this message carries the group's expanded label pill: true exactly
- * for the slot run's first rendered message while bodies are shown. One
- * shared composition (segment membership + slot-first mapping) so the
- * message container (which reserves room against the bubble body for user
- * messages, whose header is absolutely positioned and reserves nothing) and
- * the header (which indents the in-flow avatar/name row) can never disagree
- * about which message is headed.
+ * Whether this message carries the group's expanded label pill (see the slot
+ * mapping above). ONE shared composition of the two sources the presentation
+ * already joins — segment membership (store) and the manager's slot-first
+ * mapping (live layout) — published as ONE per-message boolean.
+ *
+ * The shape is the point. Every mounted message header asks this question, and
+ * answering it by subscribing each header to the topic's whole loaded id list
+ * meant: a loaded-window index plus a catalog sort per header instance, and a
+ * re-render of every header whenever the topic appended a row. Here instead:
+ * - membership is one shared derivation per topic (`selectMessageSegmentId`),
+ *   so no header re-indexes the loaded window or re-sorts the catalog, and a
+ *   store change that leaves the catalog untouched (an ordinary tail append)
+ *   rebuilds nothing;
+ * - both sources notify through one external subscription while the SNAPSHOT
+ *   is the resulting boolean, so a membership, slot or route change that does
+ *   not flip this message's answer re-reads two lookups and renders nothing.
+ *   Only messages whose eligibility truly changes re-render — never a
+ *   broadcast value that every header has to compare itself.
+ *
+ * Every existing semantic is preserved: membership stays the authority
+ * catalog's own (the first group in catalog order owns an overlapping message,
+ * a message in no group fails closed to `false`), the slot run stays the
+ * header-registered run's DOM-first message, and collapsed heading, segment
+ * heading and the route-local slot layout are untouched.
  */
 export const useIsHeadedFirstMessage = (topicId: string, messageId: string): boolean => {
-  const { isMessageInSegment } = useTopicSegments(topicId)
-  const slotFirstId = useSegmentSlotFirstMessageId(isMessageInSegment(messageId)?.id)
-  return slotFirstId !== null && slotFirstId === messageId
+  const manager = useSegmentGroupLayoutManager()
+  const appStore = useAppStore()
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      // Without a mounted flow there is no slot mapping to publish: nothing can
+      // become headed, so no subscription is held and the answer stays `false`.
+      if (!manager) return () => {}
+      const unsubscribeStore = appStore.subscribe(onStoreChange)
+      const unsubscribeManager = manager.subscribeAll(onStoreChange)
+      return () => {
+        unsubscribeStore()
+        unsubscribeManager()
+      }
+    },
+    [appStore, manager]
+  )
+
+  const getSnapshot = useCallback(
+    () => isSlotFirstMessage(manager, selectMessageSegmentId(appStore.getState(), topicId, messageId), messageId),
+    [appStore, manager, topicId, messageId]
+  )
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 /**
  * Live geometry subscription for the group's rail overlay. A group with no
