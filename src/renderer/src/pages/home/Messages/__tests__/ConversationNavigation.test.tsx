@@ -1,4 +1,5 @@
 import { bumpAndInvalidate, resetAllClosureStateForTests } from '@renderer/services/contextClosure'
+import { notifyNavigationTopics, resetProjectionTokensForTests } from '@renderer/services/db/projectionTokens'
 import type { TopicBranchWire } from '@renderer/services/db/types'
 import { MessageBlockType } from '@renderer/types/newMessage'
 import type { RouteScopedSegment } from '@renderer/utils/topicSegmentRoute'
@@ -679,14 +680,16 @@ describe('ConversationNavigation whole-route user list', () => {
       })
     })
 
-    const { rerender } = render(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    render(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
     await screen.findByTestId('conversation-nav-item-u1')
 
-    // Same-route authority mutation triggers a debounced refetch with the SAME
-    // route key: the current list must stay visible while pending (no
-    // route-boundary invalidation for same-route reloads).
-    mocks.setUpdatedAt('t1')
-    rerender(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    // Same-route authority mutation (navigation-effect token) triggers a
+    // debounced refetch with the SAME route key: the current list must stay
+    // visible while pending (no route-boundary invalidation for same-route
+    // reloads).
+    await act(async () => {
+      notifyNavigationTopics(['topic-1'])
+    })
     // Debounce window (250ms) + fetch pending: the loaded list stays coherent.
     await waitFor(() => expect(refetchStarted).toBe(true), { timeout: 5000 })
     expect(screen.getByTestId('conversation-nav-item-u1')).toBeTruthy()
@@ -702,6 +705,7 @@ describe('ConversationNavigation whole-route user list', () => {
 
   it('excludes folded user turns and restores them when they unfold', async () => {
     resetAllClosureStateForTests()
+    resetProjectionTokensForTests()
     const blocks = [
       textBlock('b1', 'u1', 'First question about rivers'),
       textBlock('b2', 'u2', 'Second question about mountains'),
@@ -737,12 +741,12 @@ describe('ConversationNavigation whole-route user list', () => {
     ])
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(1)
 
-    // Unfold: the authority snapshot clears the flag and the turn-fold
-    // thunk's `bumpAndInvalidate` drives the same-route refetch — the topic
-    // timestamp never moves, so only the semantic token can observe it.
+    // Unfold: the authority snapshot clears the flag and the fold mutation's
+    // success-envelope navigation effect (this topic's narrow token) drives
+    // the same-route refetch — no timestamp or closure-total read involved.
     unfolded = true
     await act(async () => {
-      bumpAndInvalidate('topic-1', null)
+      notifyNavigationTopics(['topic-1'])
     })
     expect(await screen.findByTestId('conversation-nav-item-u2', {}, { timeout: 5000 })).toBeTruthy()
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(2)
@@ -779,7 +783,7 @@ describe('ConversationNavigation whole-route user list', () => {
     expect(screen.getByTestId('conversation-nav-item-u1')).toBeTruthy()
   })
 
-  it('refetches on the first real updatedAt when the topic mounted without one', async () => {
+  it('refetches on the first navigation-effect invalidation after mount', async () => {
     const blocks1 = [textBlock('b1', 'u1', 'First question')]
     const blocks2 = [textBlock('b1', 'u1', 'First question'), textBlock('b2', 'u2', 'Inserted question')]
     let calls = 0
@@ -800,23 +804,23 @@ describe('ConversationNavigation whole-route user list', () => {
       ) as never
     })
 
-    // First mount of this route: the persisted topic carries NO updatedAt yet.
-    mocks.setUpdatedAt(undefined)
-    const { rerender } = render(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    // The route's first load establishes the navigation-token baseline: a
+    // later token change is an authority mutation, never a re-baseline, so
+    // the message inserted now must reach the outline.
+    render(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
     await screen.findByTestId('conversation-nav-item-u1')
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(1)
 
-    // The first REAL timestamp is an authority mutation, not a baseline: the
-    // message inserted now must reach the outline.
-    mocks.setUpdatedAt('t1')
-    rerender(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    await act(async () => {
+      notifyNavigationTopics(['topic-1'])
+    })
     expect(await screen.findByTestId('conversation-nav-item-u2', {}, { timeout: 5000 })).toBeTruthy()
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(2)
     // The existing row is still there: the refetch is additive, not a reset.
     expect(screen.getByTestId('conversation-nav-item-u1')).toBeTruthy()
   })
 
-  it('ignores frozen legacy topic.updatedAt writes and refetches on activity-clock bumps', async () => {
+  it('ignores frozen legacy topic.updatedAt writes and refetches on navigation-effect invalidations', async () => {
     const blocks = [textBlock('b1', 'u1', 'First question')]
     mocks.loadWholeTopicSnapshot.mockResolvedValue({
       messages: [userMsg('u1', ['b1'])],
@@ -835,15 +839,16 @@ describe('ConversationNavigation whole-route user list', () => {
     await new Promise((r) => setTimeout(r, 500))
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(1)
 
-    // The activity-clock bump is the sole authority signal: same-route
-    // debounced refetch.
-    mocks.setUpdatedAt('t1')
-    rerender(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    // The navigation-effect token advance is the sole authority signal:
+    // same-route debounced refetch.
+    await act(async () => {
+      notifyNavigationTopics(['topic-1'])
+    })
     await waitFor(() => expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(2), { timeout: 5000 })
     expect(screen.getByTestId('conversation-nav-item-u1')).toBeTruthy()
   })
 
-  it('keeps the updatedAt baseline synchronised across a branch switch so the first post-switch deletion refetches', async () => {
+  it('keeps the navigation baseline synchronised across a branch switch so the first post-switch deletion refetches', async () => {
     // Route A (main) holds one user turn; route B (b1) inherits that turn plus
     // the fork anchor answer and owns a tail user turn. The outline is then
     // A, the fork divider, B at the tail.
@@ -881,7 +886,7 @@ describe('ConversationNavigation whole-route user list', () => {
     await screen.findByTestId('conversation-nav-item-u1')
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(1)
 
-    // Route switch A -> B with an unchanged authority timestamp: the switch is
+    // Route switch A -> B with an unchanged authority token: the switch is
     // not a mutation, so the list follows the new route from its own load only.
     mocks.setActiveBranchId('b1')
     rerender(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
@@ -891,12 +896,13 @@ describe('ConversationNavigation whole-route user list', () => {
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenLastCalledWith('topic-1', 'b1')
 
     // FIRST authority mutation after the switch: the tail user turn is deleted
-    // (its assistant answer with it). The topic timestamp bump is the only
-    // signal — nothing else invalidates this route, so the baseline captured
-    // for the switch must not swallow it.
+    // (its assistant answer with it). The navigation-effect token advance is
+    // the only signal — nothing else invalidates this route, so the baseline
+    // captured for the switch must not swallow it.
     tailDeleted = true
-    mocks.setUpdatedAt('t1')
-    rerender(<ConversationNavigation topicId="topic-1" onNavigate={mocks.onNavigate} />)
+    await act(async () => {
+      notifyNavigationTopics(['topic-1'])
+    })
     await waitFor(() => expect(screen.queryByTestId('conversation-nav-item-u2')).toBeNull(), { timeout: 5000 })
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenCalledTimes(3)
     expect(mocks.loadWholeTopicSnapshot).toHaveBeenLastCalledWith('topic-1', 'b1')

@@ -2,6 +2,11 @@ import { requestTopicBranches, useChatBranchCatalogTopic } from '@renderer/pages
 import type { TopicBranchWire } from '@renderer/services/db/types'
 import type { RootState } from '@renderer/store'
 import { useAppDispatch, useAppSelector } from '@renderer/store'
+import {
+  groupRouteChildrenByAnchor,
+  resolveBranchPath,
+  selectFlatBranchChildren
+} from '@renderer/store/branchTreeRules'
 import { selectRouteGeneration, selectTopicBranches } from '@renderer/store/topicBranch'
 import { useEffect, useMemo } from 'react'
 
@@ -63,46 +68,10 @@ export function useBranchTree(
 
   return useMemo(() => {
     const byId = new Map(branches.map((b) => [b.id, b]))
-    // Breadcrumb path (cycle-safe).
-    const leafFirst: TopicBranchWire[] = []
-    if (branchId !== null) {
-      const seen = new Set<string>()
-      let current: string | null = branchId
-      for (let depth = 0; depth < 64 && current !== null; depth++) {
-        if (seen.has(current)) break
-        seen.add(current)
-        const node = byId.get(current)
-        if (!node) break
-        leafFirst.push(node)
-        current = node.parentBranchId ?? null
-      }
-    }
-    const path = leafFirst.reverse()
+    const path = resolveBranchPath(branches, branchId)
     const activeNode = branchId !== null ? byId.get(branchId) : undefined
-    // Children of the active level + every ancestor level, by anchor.
-    const byParent = new Map<string | null, TopicBranchWire[]>()
-    for (const b of branches) {
-      const key = b.parentBranchId ?? null
-      const list = byParent.get(key) ?? []
-      list.push(b)
-      byParent.set(key, list)
-    }
-    const childrenByAnchor = new Map<string, TopicBranchWire[]>()
-    const push = (b: TopicBranchWire): void => {
-      const list = childrenByAnchor.get(b.anchorMessageId) ?? []
-      list.push(b)
-      childrenByAnchor.set(b.anchorMessageId, list)
-    }
-    const levels: (string | null)[] = [null, ...path.map((b) => b.id)]
-    for (const level of levels) {
-      for (const b of byParent.get(level) ?? []) push(b)
-    }
-    for (const list of childrenByAnchor.values()) {
-      list.sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id))
-    }
-    const children = [...(byParent.get(branchId) ?? [])].sort(
-      (a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id)
-    )
+    const childrenByAnchor = groupRouteChildrenByAnchor(branches, path)
+    const children = selectFlatBranchChildren(branches, branchId)
     return {
       branches,
       activeNode,

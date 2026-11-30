@@ -334,12 +334,13 @@ describe('replayBranchOperation', () => {
     )
     expect(segment.id).toBe('seg-1')
 
-    const result = okValue(agg.deleteBranch('t1', deleted.id))
+    const deleteResult = agg.deleteBranch('t1', deleted.id)
+    const result = okValue(deleteResult)
     // The renderer only ever sees this payload through the IPC layer, which
     // validates the exact wire field set: a snapshot row carrying extra inline
     // keys (the repository mapper spreads decoded `extra` inline too) would be
     // rejected there and never reach history.
-    expect(() => validateChatDbResult('chatdb:delete-branch', { ok: true, value: result })).not.toThrow()
+    expect(() => validateChatDbResult('chatdb:delete-branch', deleteResult)).not.toThrow()
     const snapshot = result.historySnapshot
     expect(snapshot.kind).toBe('delete')
     expect(snapshot.rootBranchId).toBe(deleted.id)

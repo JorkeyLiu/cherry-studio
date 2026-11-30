@@ -6,7 +6,7 @@ vi.mock('@renderer/store/assistants', () => ({
   updateTopicUpdatedAt: vi.fn((p: any) => ({ type: 'updateTopicUpdatedAt', payload: p }))
 }))
 
-import { ok } from '@shared/chatDb'
+import { ok, withMutationEffects } from '@shared/chatDb'
 
 import { ChatDbResultError, SqliteMessageDataSource } from '../SqliteMessageDataSource'
 
@@ -21,20 +21,27 @@ describe('SqliteMessageDataSource.createReferencedTopic', () => {
   })
 
   it('calls api.createReferencedTopic with source route + anchor and returns the live prefix', async () => {
-    const mockResult = ok({
-      topicId: 'dst-1',
-      reference: {
-        targetTopicId: 'dst-1',
-        sourceTopicId: 'src-1',
-        sourceBranchId: null,
-        anchorMessageId: 'm-a',
-        sourceName: 'Source',
-        createdAt: 't',
-        updatedAt: 't'
-      },
-      messages: [{ id: 'm-a', topicId: 'src-1', blocks: [] }],
-      blocks: []
-    })
+    const mockResult = withMutationEffects(
+      ok({
+        topicId: 'dst-1',
+        reference: {
+          targetTopicId: 'dst-1',
+          sourceTopicId: 'src-1',
+          sourceBranchId: null,
+          anchorMessageId: 'm-a',
+          sourceName: 'Source',
+          createdAt: 't',
+          updatedAt: 't'
+        },
+        messages: [{ id: 'm-a', topicId: 'src-1', blocks: [] }],
+        blocks: []
+      }),
+      {
+        closure: { scope: 'topics', topicIds: ['dst-1', 'src-1'] },
+        navigation: { scope: 'topics', topicIds: ['dst-1', 'src-1'] },
+        structure: { scope: 'topics', topicIds: ['dst-1', 'src-1'] }
+      }
+    )
     api.createReferencedTopic.mockResolvedValue(mockResult)
 
     const res = await ds.createReferencedTopic('src-1', null, 'dst-1', 'm-a', 'assistant-1', 'Target')

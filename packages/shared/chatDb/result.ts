@@ -9,7 +9,14 @@
  * - No dependencies on Electron, Node, Drizzle, or SQLite.
  */
 
-import type { ChatDbError, ChatDbFailure, ChatDbResult, ChatDbSuccess, JsonObject } from './types'
+import type {
+  ChatDbError,
+  ChatDbFailure,
+  ChatDbMutationEffects,
+  ChatDbResult,
+  ChatDbSuccess,
+  JsonObject
+} from './types'
 
 // ---------------------------------------------------------------------------
 // Error code constants
@@ -63,6 +70,19 @@ export function fail(code: string, message: string, retryable = false, details?:
     error.details = details
   }
   return { ok: false, error }
+}
+
+/**
+ * Stamp typed mutation effects onto a success result.
+ *
+ * Main-side helper: attaches the authority-resolved `effects` to an already
+ * constructed success envelope. Failures pass through untouched (failure
+ * never carries effects). The stamped envelope still passes through the
+ * channel validator, which enforces the per-channel required sets.
+ */
+export function withMutationEffects<T>(result: ChatDbResult<T>, effects: ChatDbMutationEffects): ChatDbResult<T> {
+  if (result.ok !== true) return result
+  return { ok: true, value: result.value, effects }
 }
 
 // ---------------------------------------------------------------------------

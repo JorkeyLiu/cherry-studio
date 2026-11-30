@@ -13,7 +13,7 @@ import {
 import { orderBranchTreeIndexByAnchorRanks } from '@renderer/pages/home/Messages/branchSelector/branchTreeOrdering'
 import { BranchTreePanel } from '@renderer/pages/home/Messages/branchSelector/BranchTreePanel'
 import { useBranchAnchorRanks } from '@renderer/pages/home/Messages/branchSelector/useBranchAnchorRanks'
-import { useRouteViewport } from '@renderer/pages/home/Messages/routeViewportContext'
+import { useRouteViewportCommands } from '@renderer/pages/home/Messages/routeViewportContext'
 import { useBranchTree } from '@renderer/pages/home/Messages/useBranchTree'
 import { useAppSelector } from '@renderer/store'
 import { selectActiveBranchId } from '@renderer/store/topicBranch'
@@ -69,7 +69,10 @@ const UNMEASURED_POPOVER_FIT: BranchPopoverFit = { leftShift: 0, maxWidth: BRANC
  */
 const TopicContent = ({ activeTopic }: TopicContentProps) => {
   const { t } = useTranslation()
-  const viewport = useRouteViewport()
+  // Commands-only: this row only needs the stable `requestTopRoute` command.
+  // It never renders phase/version/connection, so version broadcasts must not
+  // re-render it. Messages keeps observing phase/connection for its own lane.
+  const viewportCommands = useRouteViewportCommands()
   const activeBranchId = useAppSelector((state) => selectActiveBranchId(state, activeTopic.id))
   const branchTree = useBranchTree(activeTopic.id, activeBranchId)
   const [open, setOpen] = useState(false)
@@ -180,7 +183,7 @@ const TopicContent = ({ activeTopic }: TopicContentProps) => {
     // geometry. The message list adopts this session (same epoch) for
     // fetch/position/reveal/commit — no second request, no second epoch.
     try {
-      viewport.requestTopRoute(activeTopic.id, branchId)
+      viewportCommands.requestTopRoute(activeTopic.id, branchId)
     } catch {
       // fail-closed: the route switch proceeds; target falls back to its default
     }

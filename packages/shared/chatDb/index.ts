@@ -36,6 +36,7 @@ export type {
   ChatDbCommands,
   ChatDbError,
   ChatDbFailure,
+  ChatDbMutationEffects,
   ChatDbRequest,
   ChatDbResponse,
   ChatDbResult,
@@ -214,6 +215,7 @@ export type {
   SetTurnFoldsTurn,
   SoftDeleteTopicRequest,
   StreamWriteDiagnostics,
+  TopicAffectedSet,
   TopicBranchWire,
   TopicDataExportBlock,
   TopicDataExportBranch,
@@ -260,7 +262,8 @@ export {
   fail,
   isFailure,
   isSuccess,
-  ok
+  ok,
+  withMutationEffects
 } from './result'
 
 // Runtime validation
@@ -283,12 +286,14 @@ export {
   validateJsonObjectBlock,
   validateJsonValue,
   validateMessageIdField,
+  validateMutationEffectsShape,
   validateNoIdentityFields,
   validateNonEmptyString,
   validateNonNegativeInteger,
   validateRequest,
   validateResultEnvelope,
   validateStringArray,
+  validateTopicAffectedSetShape,
   validateTopicDeletionEvent,
   ValidationError
 } from './validation'
@@ -315,5 +320,21 @@ export {
 } from './logicalPayload'
 
 // Command contracts
-export type { ChatDbContract } from './contracts'
-export { chatDbContracts, getContract, validateChatDbRequest, validateChatDbResult } from './contracts'
+export type { ChatDbContract, MutationEffectConsumer, MutationEffectsRequirement } from './contracts'
+export {
+  chatDbContracts,
+  getContract,
+  MUTATION_EFFECT_REQUIREMENTS,
+  validateChatDbRequest,
+  validateChatDbResult,
+  validateContentMirrorPatch,
+  validateMutationEffectsForChannel
+} from './contracts'
+
+// Trusted streaming content-mirror boundary (single rule source: renderer election + Main gate)
+export {
+  CONTENT_MIRROR_ELIGIBLE_BLOCK_TYPES,
+  CONTENT_MIRROR_PATCH_KEYS,
+  CONTENT_MIRROR_TERMINAL_STATUSES,
+  isTrustedContentMirrorPatch
+} from './contentMirror'

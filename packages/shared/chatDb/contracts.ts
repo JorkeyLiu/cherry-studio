@@ -13,6 +13,7 @@
  * - No Electron, Node, Drizzle, or SQLite imports.
  */
 
+import { CONTENT_MIRROR_PATCH_KEYS, CONTENT_MIRROR_TERMINAL_STATUSES } from './contentMirror'
 import type {
   AppendMessageRequest,
   BranchMessagesToTopicRequest,
@@ -97,6 +98,7 @@ import {
   validateJsonObjectArray,
   validateJsonObjectArrayBlock,
   validateMessageIdField,
+  validateMutationEffectsShape,
   validateNoIdentityFields,
   validateNonEmptyString,
   validateNonNegativeInteger,
@@ -354,70 +356,8 @@ const APPEND_MESSAGE_VALUE_KEYS = new Set([
   'branchId',
   'messageId',
   'createdMessageIds',
-  'mutableMessageIds',
-  'contextInvalidation'
+  'mutableMessageIds'
 ])
-
-const CONTEXT_INVALIDATION_EFFECT_KEYS = new Set(['scope', 'topicIds'])
-
-/**
- * Topic-scoped context-invalidation effect validation (shared by the two
- * authority-mutation ack channels only).
- *
- * Closed-set: exactly `{ scope: 'topics', topicIds }`, with a non-empty,
- * duplicate-free list of non-empty topic IDs. When the enclosing ack echoes
- * its source topic, the list must include it. Missing, malformed, unknown-
- * scope, or unknown-key payloads reject. Request shape is unchanged.
- */
-function validateContextInvalidationEffect(
-  value: unknown,
-  path: string,
-  channel: string,
-  sourceTopicId?: string
-): void {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new ValidationError(path, `[${channel}] Expected ContextInvalidationEffect object`)
-  }
-  const proto = Object.getPrototypeOf(value)
-  if (proto !== Object.prototype && proto !== null) {
-    throw new ValidationError(path, `[${channel}] ContextInvalidationEffect must be a plain object`)
-  }
-  const v = value as Record<string, unknown>
-  for (const key of Object.keys(v)) {
-    if (!CONTEXT_INVALIDATION_EFFECT_KEYS.has(key)) {
-      throw new ValidationError(`${path}.${key}`, `[${channel}] Unknown key in ContextInvalidationEffect: "${key}"`)
-    }
-  }
-  if (!('scope' in v)) {
-    throw new ValidationError(`${path}.scope`, `[${channel}] Missing required field "scope"`)
-  }
-  if (v.scope !== 'topics') {
-    throw new ValidationError(
-      `${path}.scope`,
-      `[${channel}] Unknown contextInvalidation scope: ${JSON.stringify(v.scope)}`
-    )
-  }
-  if (!('topicIds' in v)) {
-    throw new ValidationError(`${path}.topicIds`, `[${channel}] Missing required field "topicIds"`)
-  }
-  if (!Array.isArray(v.topicIds) || v.topicIds.length === 0) {
-    throw new ValidationError(`${path}.topicIds`, `[${channel}] Expected a non-empty topic ID array`)
-  }
-  const seen = new Set<string>()
-  for (let i = 0; i < v.topicIds.length; i++) {
-    const id = v.topicIds[i]
-    if (typeof id !== 'string' || id.trim().length === 0) {
-      throw new ValidationError(`${path}.topicIds[${i}]`, `[${channel}] Expected a non-empty topic ID`)
-    }
-    if (seen.has(id)) {
-      throw new ValidationError(`${path}.topicIds[${i}]`, `[${channel}] Duplicate topic ID`)
-    }
-    seen.add(id)
-  }
-  if (sourceTopicId !== undefined && !seen.has(sourceTopicId)) {
-    throw new ValidationError(`${path}.topicIds`, `[${channel}] Topic IDs must include the source topic`)
-  }
-}
 
 /**
  * Main-issued creation acknowledgment result validation
@@ -426,9 +366,9 @@ function validateContextInvalidationEffect(
  * The addressed route echoes normalized (null = main route); the delta is
  * limited to actual new owned row(s): at most one created id, equal to
  * `messageId` when present, with the capability delta a subset of created.
- * `contextInvalidation` is required on every success (including the
- * patch-existing no-op): a conservative notification, not an exactly-once
- * proof of a true change.
+ * The topic-scoped notification moved to envelope `effects` (closure /
+ * navigation / structure, required by the channel matrix): the success value
+ * carries no invalidation payload, only the creation acknowledgment.
  */
 function validateAppendMessageResult(result: unknown): void {
   const channel = 'chatdb:append-message'
@@ -472,18 +412,6 @@ function validateAppendMessageResult(result: unknown): void {
         throw new ValidationError('result.value.mutableMessageIds', `[${channel}] mutable id must be a created id`)
       }
     }
-    if (!('contextInvalidation' in v)) {
-      throw new ValidationError(
-        'result.value.contextInvalidation',
-        `[${channel}] Missing required field "contextInvalidation"`
-      )
-    }
-    validateContextInvalidationEffect(
-      v.contextInvalidation,
-      'result.value.contextInvalidation',
-      channel,
-      v.topicId as string
-    )
   }
 }
 
@@ -1022,13 +950,43 @@ function validateStreamWriteDiagnostics(diagnostics: unknown, at = 'request.diag
   }
 }
 
+/**
+ * Validate a trusted content-mirror block patch (request boundary).
+ *
+ * Closed key set + non-terminal status + no `type` transition, using the
+ * single rule source in `./contentMirror`. Attachment or membership structure
+ * can never ride the exempt path: `type` is rejected here, and Main
+ * additionally verifies the resolved row is a mirror-eligible content block
+ * (shared allowlist) and that its type is unchanged in-transaction.
+ * Ordinary (non-mirror) patches skip this gate entirely.
+ */
+export function validateContentMirrorPatch(updates: JsonObject, at = 'request.updates'): void {
+  for (const key of Object.keys(updates)) {
+    if (!CONTENT_MIRROR_PATCH_KEYS.has(key)) {
+      throw new ValidationError(`${at}.${key}`, `Content-mirror patch must not carry "${key}"`)
+    }
+  }
+  if ('type' in updates) {
+    throw new ValidationError(`${at}.type`, 'Content-mirror patch must not change block type')
+  }
+  const status = (updates as Record<string, unknown>).status
+  if (status !== undefined && status !== null) {
+    if (typeof status !== 'string' || CONTENT_MIRROR_TERMINAL_STATUSES.has(status)) {
+      throw new ValidationError(`${at}.status`, 'Content-mirror patch must not carry terminal status')
+    }
+  }
+}
+
 const updateBlocksContract: ChatDbContract = {
-  allowedKeys: keySet('blocks', 'diagnostics', 'resendAttemptId', 'topicId', 'branchId'),
+  allowedKeys: keySet('blocks', 'contentMirror', 'diagnostics', 'resendAttemptId', 'topicId', 'branchId'),
   validate(value: unknown): void {
     validateRequest(value, updateBlocksContract.allowedKeys)
     const req = value as UpdateBlocksRequest
     validateResendAttemptId(req.resendAttemptId)
     validateStreamWriteDiagnostics(req.diagnostics)
+    if (req.contentMirror !== undefined && typeof req.contentMirror !== 'boolean') {
+      throw new ValidationError('request.contentMirror', '[chatdb:update-blocks] Expected a boolean')
+    }
     if (req.topicId !== undefined) validateNonEmptyString(req.topicId, 'request.topicId')
     validateOptionalBranchId(req.branchId, 'request.branchId')
     // Validate blocks is a proper array before iteration
@@ -1043,19 +1001,28 @@ const updateBlocksContract: ChatDbContract = {
 }
 
 const updateSingleBlockContract: ChatDbContract = {
-  allowedKeys: keySet('blockId', 'updates', 'diagnostics', 'resendAttemptId', 'topicId', 'branchId'),
+  allowedKeys: keySet('blockId', 'contentMirror', 'updates', 'diagnostics', 'resendAttemptId', 'topicId', 'branchId'),
   validate(value: unknown): void {
     validateRequest(value, updateSingleBlockContract.allowedKeys)
     const req = value as UpdateSingleBlockRequest
     validateNonEmptyString(req.blockId, 'request.blockId')
     validateResendAttemptId(req.resendAttemptId)
     validateStreamWriteDiagnostics(req.diagnostics)
+    if (req.contentMirror !== undefined && typeof req.contentMirror !== 'boolean') {
+      throw new ValidationError('request.contentMirror', '[chatdb:update-single-block] Expected a boolean')
+    }
     if (req.topicId !== undefined) validateNonEmptyString(req.topicId, 'request.topicId')
     validateOptionalBranchId(req.branchId, 'request.branchId')
     // updates is a partial patch, not a full block — no messageId required
     validateJsonObject(req.updates, 'request.updates')
     // Reject identity/reparenting fields at the shared request boundary
     validateNoIdentityFields(req.updates, new Set(['id', 'messageId', 'sortOrder']), 'request.updates')
+    // Trusted content-mirror patch gate: only content-only, non-terminal
+    // fields may ride the exempt path; anything else fails closed here so a
+    // mirror marker can never authorize terminal status or structure.
+    if (req.contentMirror === true) {
+      validateContentMirrorPatch(req.updates)
+    }
   },
   validateResult: voidResult('chatdb:update-single-block')
 }
@@ -1881,21 +1848,16 @@ function fileCleanupResultValidator(channel: string): (result: unknown) => void 
   }
 }
 
-/** Closed-set keys for the update-message-and-blocks ack (cleanup + effect). */
-const UPDATE_MESSAGE_AND_BLOCKS_VALUE_KEYS = new Set([
-  'affectedFileIds',
-  'remainingReferenceCounts',
-  'contextInvalidation'
-])
+/** Closed-set keys for the update-message-and-blocks ack (cleanup only; notification is envelope `effects`). */
+const UPDATE_MESSAGE_AND_BLOCKS_VALUE_KEYS = new Set(['affectedFileIds', 'remainingReferenceCounts'])
 
 /**
  * Result validator for `chatdb:update-message-and-blocks` ONLY.
  *
- * Same file-cleanup payload as the shared family plus a required
- * `contextInvalidation: { scope: 'topics', topicIds }`. Unknown top-level
- * keys, missing/malformed effects, and unknown scopes reject. Other
- * FileCleanup channels keep the shared validator (unchanged behavior, new
- * field rejected there).
+ * Same file-cleanup payload as the shared family. The topic-scoped
+ * notification moved to envelope `effects` (closure + navigation, required
+ * by the channel matrix): `contextInvalidation` in the success value is
+ * rejected, like every other FileCleanup channel.
  */
 function validateUpdateMessageAndBlocksResult(result: unknown): void {
   const channel = 'chatdb:update-message-and-blocks'
@@ -1928,13 +1890,6 @@ function validateUpdateMessageAndBlocksResult(result: unknown): void {
       }
       validateNonNegativeInteger(counts[key], `result.value.remainingReferenceCounts.${key}`)
     }
-    if (!('contextInvalidation' in v)) {
-      throw new ValidationError(
-        'result.value.contextInvalidation',
-        `[${channel}] Missing required field "contextInvalidation"`
-      )
-    }
-    validateContextInvalidationEffect(v.contextInvalidation, 'result.value.contextInvalidation', channel)
   }
 }
 
@@ -7453,6 +7408,193 @@ export function getContract(channel: ChatDbChannel): ChatDbContract {
 }
 
 /**
+ * Projection-consumer keys for envelope mutation effects.
+ */
+export type MutationEffectConsumer = 'closure' | 'navigation' | 'structure'
+
+/**
+ * Per-channel envelope-effects requirement.
+ *
+ * - `required`: consumer sets that MUST be present on every success.
+ * - `allowed`: consumer sets that MAY be present (defaults to `required`).
+ * - `mode: 'required'`: success without `effects` rejects.
+ * - `mode: 'optional-sets'`: success without `effects` is legal (exempt
+ *   sub-modes: usage-conditional writes, empty-patch no-ops, trusted
+ *   streaming content-mirror writes, read-only hydration); when `effects`
+ *   ARE present they must carry at least the `required` sets within `allowed`.
+ *
+ * Request-dependent exemptions cannot be seen by a result-only validator, so
+ * `optional-sets` channels rely on Main unit tests to prove the ordinary
+ * (non-exempt) path stamps effects. Reads and unrelated writes use no entry:
+ * `effects` must simply be absent-or-valid (enforced by the envelope shape).
+ */
+export interface MutationEffectsRequirement {
+  readonly mode: 'required' | 'optional-sets'
+  readonly required: readonly MutationEffectConsumer[]
+  readonly allowed?: readonly MutationEffectConsumer[]
+}
+
+/**
+ * Mutation×consumer coverage matrix (authoritative contract).
+ *
+ * Row = channel, columns = closure / navigation / structure consumers.
+ * Semantics per consumer (see `ChatDbMutationEffects`):
+ * - closure: content/cache participation (context closure per-route cache).
+ * - navigation: user rows, folds, preview attachments, ordering.
+ * - structure: route/segment membership, segment catalog, branch fields.
+ * Plain block content deltas never imply structure; usage-only background
+ * writes and pure topic metadata never imply content (closure).
+ *
+ * Deletion/reference-relation channels union before+after reference targets;
+ * hard-deletion channels rely on the retained topic-deletion broadcast and
+ * carry no envelope effects. Sidebar ordering policy is unchanged.
+ */
+export const MUTATION_EFFECT_REQUIREMENTS: Readonly<Record<string, MutationEffectsRequirement>> = Object.freeze({
+  'chatdb:append-message': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:update-message-and-blocks': { mode: 'required', required: ['closure', 'navigation'] },
+  // Unconditional patch: closure+navigation. usageCondition / empty-patch
+  // no-op sub-modes are exempt (no content invalidation); enforced by Main
+  // unit tests, so the channel stays optional-sets.
+  'chatdb:update-message': {
+    mode: 'optional-sets',
+    required: ['closure', 'navigation'],
+    allowed: ['closure', 'navigation']
+  },
+  // Ordinary block writes: closure always; navigation only when file/image
+  // attachment state moves (preview). Trusted content-mirror sub-mode is
+  // exempt; enforced by Main unit tests.
+  'chatdb:update-blocks': {
+    mode: 'optional-sets',
+    required: ['closure'],
+    allowed: ['closure', 'navigation']
+  },
+  'chatdb:update-single-block': {
+    mode: 'optional-sets',
+    required: ['closure'],
+    allowed: ['closure', 'navigation']
+  },
+  'chatdb:bulk-add-blocks': {
+    mode: 'optional-sets',
+    required: ['closure'],
+    allowed: ['closure', 'navigation']
+  },
+  'chatdb:delete-blocks': {
+    mode: 'optional-sets',
+    required: ['closure'],
+    allowed: ['closure', 'navigation']
+  },
+  'chatdb:select-answer-message': { mode: 'required', required: ['closure', 'navigation'] },
+  'chatdb:select-useful-answer': { mode: 'required', required: ['closure', 'navigation'] },
+  'chatdb:set-turn-folds': { mode: 'required', required: ['closure', 'navigation'] },
+  'chatdb:delete-message': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:delete-messages': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:delete-messages-with-segments': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:delete-messages-with-dependents': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:reorder-messages': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:reorder-answer-group': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:upsert-segment': { mode: 'required', required: ['structure'] },
+  'chatdb:update-segment-metadata': { mode: 'required', required: ['structure'] },
+  // Row-addressed deletes: a real delete always stamps structure, but the
+  // missing-row no-op cannot resolve a topic (the request carries only the
+  // segment id + route), so absent effects are permitted exactly there.
+  // Main unit tests pin both sub-modes.
+  'chatdb:delete-segment': { mode: 'optional-sets', required: ['structure'], allowed: ['structure'] },
+  'chatdb:replace-segment-membership': {
+    mode: 'optional-sets',
+    required: ['structure'],
+    allowed: ['structure']
+  },
+  'chatdb:branch-messages-to-topic': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:create-branch': { mode: 'required', required: ['structure'] },
+  'chatdb:rename-branch': { mode: 'required', required: ['structure'] },
+  'chatdb:delete-branch': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:move-selected-turns-to-new-branch': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:replay-branch-operation': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:create-referenced-topic': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  // Soft-delete marks trash state (deletedAt; rows intact) AND flips
+  // reference-target reads (trashed source resolves to 'missing', so live
+  // targets lose their foreign prefix). Affected = source + transitive
+  // targets. The source entry is a conservative superset (its own route is
+  // untouched); sidebar listing policy is unchanged.
+  'chatdb:soft-delete-topic': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:restore-topic': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:insert-messages-after-anchor': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:insert-message-groups': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:clone-messages-to-topic': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:paste-messages-to-topic': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:reset-messages-for-resend': { mode: 'required', required: ['closure', 'navigation'] },
+  'chatdb:resend-user-messages': { mode: 'required', required: ['closure', 'navigation'] },
+  'chatdb:regenerate-assistant-message': { mode: 'required', required: ['closure', 'navigation'] },
+  'chatdb:paste-clipboard-tree': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:replay-clipboard-tree': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:delete-clipboard-tree': { mode: 'required', required: ['closure', 'navigation', 'structure'] },
+  'chatdb:import-topic-data': { mode: 'required', required: ['closure', 'navigation', 'structure'] }
+})
+
+/**
+ * Validate envelope `effects` against the channel's requirement entry.
+ *
+ * Runs after the command-specific value validation: the value shape is
+ * already known good. Channels without an entry accept absent-or-valid
+ * effects (reads/unrelated writes omit them; Main never sends them there).
+ * For covered channels the source topic (when the value echoes `topicId`)
+ * must be included in every present set. Throws ValidationError on any
+ * violation, so a malformed effect can never cross IPC as success.
+ */
+export function validateMutationEffectsForChannel(channel: ChatDbChannel, result: unknown): void {
+  const obj = result as Record<string, unknown>
+  if (obj.ok !== true) return
+  const requirement = MUTATION_EFFECT_REQUIREMENTS[channel as string]
+  const effects = (obj as { effects?: unknown }).effects
+  if (!requirement) {
+    // Reads / unrelated writes: absent-or-valid (shape already enforced by
+    // the envelope validator when present).
+    return
+  }
+  if (effects === undefined) {
+    if (requirement.mode === 'required') {
+      throw new ValidationError('result.effects', `[${channel}] Missing required mutation effects`)
+    }
+    return
+  }
+  // Shape is already enforced by the envelope validator; re-check closed
+  // shape here so this function stays total when called standalone.
+  validateMutationEffectsShape(effects, 'result.effects', channel as string)
+  const present = effects as Record<string, unknown>
+  const allowed = new Set<string>(requirement.allowed ?? requirement.required)
+  for (const key of Object.keys(present)) {
+    if (!allowed.has(key)) {
+      throw new ValidationError(`result.effects.${key}`, `[${channel}] Effect "${key}" is not allowed for this channel`)
+    }
+  }
+  for (const key of requirement.required) {
+    if (!(key in present)) {
+      throw new ValidationError(`result.effects.${key}`, `[${channel}] Missing required "${key}" mutation effect`)
+    }
+  }
+  // Source-topic inclusion: when the success value echoes its source topic,
+  // every present set must include it (reference targets are a superset).
+  const value = obj.value
+  let sourceTopicId: string | undefined
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const maybeTopicId = (value as Record<string, unknown>).topicId
+    if (typeof maybeTopicId === 'string' && maybeTopicId.length > 0) sourceTopicId = maybeTopicId
+  }
+  if (sourceTopicId !== undefined) {
+    for (const key of Object.keys(present)) {
+      const set = present[key] as { topicIds?: unknown }
+      const ids = Array.isArray(set?.topicIds) ? (set.topicIds as unknown[]) : []
+      if (!ids.includes(sourceTopicId)) {
+        throw new ValidationError(
+          `result.effects.${key}.topicIds`,
+          `[${channel}] Effect "${key}" must include the source topic`
+        )
+      }
+    }
+  }
+}
+
+/**
  * Validate a request payload for a given ChatDb channel.
  * Convenience wrapper around getContract(channel).validate(request).
  *
@@ -7477,4 +7619,5 @@ export function validateChatDbRequest(channel: ChatDbChannel, request: unknown):
  */
 export function validateChatDbResult(channel: ChatDbChannel, result: unknown): void {
   getContract(channel).validateResult(result)
+  validateMutationEffectsForChannel(channel, result)
 }

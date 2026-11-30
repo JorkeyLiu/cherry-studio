@@ -141,14 +141,46 @@ describe('SqliteMessageDataSource deletion invalidation integration', () => {
     expect(getDeletionGeneration(topicId)).toBe(0)
   })
 
-  it('soft-delete preservation: softDelete does not invalidate', async () => {
+  it('soft-delete keeps the resident window and deletion generation while the affected closure consumer refreshes', async () => {
     const topicId = 't-soft'
+    const unrelatedTopicId = 't-soft-unrelated'
+    primeWindowBoundary(topicId, { hasMoreBefore: true, hasMoreAfter: false })
+    primeWindowBoundary(unrelatedTopicId, { hasMoreBefore: false, hasMoreAfter: true })
+    setCachedContextClosureWithFingerprint(topicId, makeClosure(topicId), 'fp')
+    setCachedContextClosureWithFingerprint(unrelatedTopicId, makeClosure(unrelatedTopicId), 'fp')
+    // Main's soft-delete effect matrix: required closure + navigation +
+    // structure for the source topic and its transitive reference targets. The
+    // source entry is a conservative superset; trashed rows stay intact, so the
+    // loaded projection is retained and no authoritative deletion broadcast
+    // happens (that is hard-delete/trash-empty territory).
+    api.softDeleteTopic.mockResolvedValue({
+      ok: true,
+      value: null,
+      effects: {
+        closure: { scope: 'topics', topicIds: [topicId] },
+        navigation: { scope: 'topics', topicIds: [topicId] },
+        structure: { scope: 'topics', topicIds: [topicId] }
+      }
+    })
+    await ds.softDeleteTopic(topicId)
+    // Resident (loaded) projection + its window boundary stay: soft delete is
+    // not a deletion capability.
+    expect(selectWindowBoundary(topicId)).toBeDefined()
+    expect(getDeletionGeneration(topicId)).toBe(0)
+    // The closure consumer does refresh, but only for the affected topic set:
+    // an unrelated topic keeps its cached closure (no fail-closed broadcast).
+    expect(getCachedContextClosure(topicId)).toBeNull()
+    expect(getCachedContextClosure(unrelatedTopicId)).not.toBeNull()
+    expect(selectWindowBoundary(unrelatedTopicId)).toBeDefined()
+  })
+
+  it('soft-delete failure publishes zero signal: closure cache and resident window retained', async () => {
+    const topicId = 't-soft-fail'
     primeWindowBoundary(topicId, { hasMoreBefore: true, hasMoreAfter: false })
     setCachedContextClosureWithFingerprint(topicId, makeClosure(topicId), 'fp')
-    api.softDeleteTopic.mockResolvedValue(successResult(null))
-    // Call via ds.softDeleteTopic if exists, otherwise directly check helper not called
-    // SqliteMessageDataSource softDeleteTopic exists
-    await ds.softDeleteTopic(topicId)
+    api.softDeleteTopic.mockResolvedValue(failResult())
+    await expect(ds.softDeleteTopic(topicId)).rejects.toBeInstanceOf(ChatDbResultError)
+    // A rejected mutation never reaches effect consumption.
     expect(selectWindowBoundary(topicId)).toBeDefined()
     expect(getCachedContextClosure(topicId)).not.toBeNull()
     expect(getDeletionGeneration(topicId)).toBe(0)

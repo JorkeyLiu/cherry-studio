@@ -35,6 +35,7 @@ const { mocks, loggerMocks, storeHolder } = vi.hoisted(() => ({
     computeContextInfo: vi.fn(),
     autoRenameTopic: vi.fn(),
     appendMessage: vi.fn(),
+    updateSingleBlock: vi.fn(),
     notificationSend: vi.fn()
   },
   loggerMocks: {
@@ -58,11 +59,10 @@ vi.mock('@renderer/services/db', () => ({
     updateMessage: vi.fn(),
     updateMessageAndBlocks: mocks.updateMessageAndBlocks,
     updateBlocks: vi.fn(),
-    updateSingleBlock: vi.fn(),
+    updateSingleBlock: mocks.updateSingleBlock,
     appendMessage: mocks.appendMessage
   }
 }))
-
 vi.mock('@renderer/services/db/topicTrashLifecycle', () => ({
   consumeFileCleanupResult: mocks.consumeFileCleanupResult
 }))
@@ -223,7 +223,8 @@ async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Pro
     topicId: TOPIC_ID,
     barrier,
     executionState,
-    throttledBlockUpdate: (id: string, blockUpdate: any) => scheduler.schedule(id, blockUpdate),
+    throttledBlockUpdate: (id: string, blockUpdate: any, mirrorEligible?: boolean) =>
+      scheduler.schedule(id, blockUpdate, mirrorEligible === true),
     flushAllThrottledUpdates: () => scheduler.flushAll(),
     cancelThrottledBlockUpdate: (id: string) => scheduler.cancel(id),
     drainMirrors: () => scheduler.drainMirrors()
@@ -535,4 +536,68 @@ describe('Terminal join: owner waits for the triggered terminal before dispose',
     expect(call.length).toBe(7)
     expect(call[7]).toBeUndefined()
   })
+
+  it(
+    'an intermediate channel delta persists through the trusted content-mirror seam',
+    { timeout: 60_000 },
+    async () => {
+      const { setupChannelStream } = await import('../../../store/thunk/messageThunk')
+      const { AiSdkToChunkAdapter } = await import('@renderer/aiCore/chunk/AiSdkToChunkAdapter')
+      const store = createTestStore()
+      storeHolder.current = store
+
+      // Emulate the real adapter for text parts: the channel controller feeds a
+      // readable stream, so the mock translates parts into the same chunk
+      // sequence the callbacks/scheduler see in production.
+      vi.mocked(AiSdkToChunkAdapter).mockImplementationOnce(((emitChunk: (chunk: any) => void) => ({
+        processStream: async ({ fullStream }: { fullStream: ReadableStream<any> }) => {
+          const reader = fullStream.getReader()
+          let text = ''
+          let started = false
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (!started) {
+              started = true
+              emitChunk({ type: ChunkType.TEXT_START })
+            }
+            if (value?.type === 'text-delta') {
+              text += value.textDelta ?? ''
+              emitChunk({ type: ChunkType.TEXT_DELTA, text })
+            }
+          }
+        }
+      })) as never)
+
+      const controller = setupChannelStream(store.dispatch as any, store.getState as any, TOPIC_ID, 'agent-1')
+      // Project the channel assistant row so the scheduler's isLoaded() admits
+      // intermediate persistence (the channel append ack is left pending here).
+      store.dispatch(
+        messagesSlice.actions.addMessage({
+          topicId: TOPIC_ID,
+          message: {
+            id: controller.assistantMessageId,
+            assistantId: 'agent-1',
+            role: 'assistant',
+            topicId: TOPIC_ID,
+            blocks: [],
+            status: AssistantMessageStatus.PENDING,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            askId: 'user-1'
+          } as never
+        })
+      )
+
+      controller.pushChunk({ type: 'text-delta', textDelta: 'channel-delta' } as never)
+      await vi.waitFor(() => expect(mocks.updateSingleBlock).toHaveBeenCalled(), { timeout: 5_000 })
+
+      // The production channel scheduler's intermediate write reaches Main with
+      // the explicit trusted marker, addressed to the pinned main route (null).
+      const mirrorWrite = mocks.updateSingleBlock.mock.calls.find((call) => call[5]?.contentMirror === true)
+      expect(mirrorWrite).toBeDefined()
+      expect(mirrorWrite?.[4]).toEqual({ topicId: TOPIC_ID, branchId: null })
+      expect(mirrorWrite?.[5]).toEqual({ contentMirror: true })
+    }
+  )
 })

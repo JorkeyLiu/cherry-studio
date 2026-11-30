@@ -144,6 +144,31 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('forwards the caller-elected content-mirror flag and never infers it', () => {
+    const h = own(createScheduler({}))
+    // Ordinary write: the election is absent, so the target must say `false`
+    // (persist and publish effects) even though the patch looks content-only.
+    h.scheduler.schedule('b-text', { content: 'delta' })
+    expect(h.writes[0]?.target.contentMirror).toBe(false)
+
+    // Explicit election from the block-type-aware caller (BlockManager).
+    h.scheduler.schedule('b-thinking', { content: 'delta', status: 'streaming' }, true)
+    expect(h.writes[1]?.target.contentMirror).toBe(true)
+  })
+
+  it('trailing write carries the eligibility of the latest update (latest-wins)', () => {
+    const h = own(createScheduler({}))
+    // Eligible leading content delta, then a non-eligible (tool-like) update
+    // inside the window: the trailing write must fall back to the ordinary
+    // persisting path, never keep the earlier exemption.
+    h.scheduler.schedule('b-1', { content: 'content-delta' }, true)
+    h.scheduler.schedule('b-1', { status: 'pending', metadata: { rawMcpToolResponse: {} } }, false)
+    vi.advanceTimersByTime(THROTTLE_MS)
+    expect(h.writes).toHaveLength(2)
+    expect(h.writes[0]?.target.contentMirror).toBe(true)
+    expect(h.writes[1]?.target.contentMirror).toBe(false)
+  })
+
   it('window updates are latest-wins: single trailing write with the last state', async () => {
     const h = own(createScheduler({}))
     h.scheduler.schedule('b-1', { content: 'first' })
@@ -533,7 +558,12 @@ describe('StreamWriteScheduler per-execution ownership', () => {
     // withheld RAF before scheduling its own.
     expect(h.writes).toHaveLength(2)
     for (const write of h.writes) {
-      expect(write.target).toEqual({ resendAttemptId: 'attempt-exec', topicId: 't-exec', branchId: 'br-exec' })
+      expect(write.target).toEqual({
+        resendAttemptId: 'attempt-exec',
+        topicId: 't-exec',
+        branchId: 'br-exec',
+        contentMirror: false
+      })
     }
     expect(mirrorGate).toHaveBeenCalled()
     expect(h.mirrors).toHaveLength(1)

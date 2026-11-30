@@ -21,13 +21,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { mocks } = vi.hoisted(() => {
   const emptyCleanup = {
     affectedFileIds: [],
-    remainingReferenceCounts: {},
-    contextInvalidation: { scope: 'topics', topicIds: ['topic-123'] }
+    remainingReferenceCounts: {}
+  }
+  const emptyAck = {
+    ok: true as const,
+    value: emptyCleanup,
+    effects: {
+      closure: { scope: 'topics' as const, topicIds: ['topic-123'] },
+      navigation: { scope: 'topics' as const, topicIds: ['topic-123'] }
+    }
   }
   return {
     mocks: {
       emptyCleanup,
-      dbUpdateMessageAndBlocks: vi.fn().mockResolvedValue(emptyCleanup),
+      emptyAck,
+      dbUpdateMessageAndBlocks: vi.fn(),
       dispatch: vi.fn(),
       updateMessageAction: vi.fn((p: unknown) => ({ type: 'updateMessage', payload: p })),
       upsertManyBlocksAction: vi.fn((p: unknown) => ({ type: 'upsertManyBlocks', payload: p })),
@@ -152,7 +160,7 @@ import {
   getGlobalBlockGeneration,
   resetAllClosureStateForTests
 } from '@renderer/services/contextClosure'
-import { consumeUpdateAckInvalidation } from '@renderer/services/db/authorityInvalidation'
+import { consumeMutationEffects } from '@renderer/services/db/authorityInvalidation'
 import { CLOSURE_AUTHORITY_HANDLED_META_KEY } from '@renderer/store/closureOwnership'
 import { updateMessageAndBlocksThunk } from '@renderer/store/thunk/messageThunk'
 
@@ -178,21 +186,24 @@ describe('updateMessageAndBlocksThunk — LOCK-001 atomic persistence', () => {
   /**
    * The dbService mock stands in for SqliteMessageDataSource, so it models that
    * contract explicitly: a committed ack runs the caller's synchronous
-   * post-persist hook and is then consumed exactly once (success only).
+   * post-persist hook with the unwrapped business value, consumes the success
+   * envelope's mutation effects exactly once (success only), and hands the
+   * caller only the business value — never the envelope.
    */
   const simulatedDataSourceAck =
     (ack: unknown) =>
     async (...args: unknown[]) => {
+      const envelope = ack as { value?: unknown }
       const onAckPersisted = args[6] as ((a: unknown) => void) | undefined
-      onAckPersisted?.(ack)
-      consumeUpdateAckInvalidation(ack as never)
-      return ack
+      onAckPersisted?.(envelope.value)
+      consumeMutationEffects(ack as never, 'chatdb:update-message-and-blocks')
+      return envelope.value
     }
 
   beforeEach(() => {
     vi.clearAllMocks()
     // Re-set default mock after clearAllMocks
-    mocks.dbUpdateMessageAndBlocks.mockImplementation(simulatedDataSourceAck(mocks.emptyCleanup))
+    mocks.dbUpdateMessageAndBlocks.mockImplementation(simulatedDataSourceAck(mocks.emptyAck))
   })
 
   it('uses SINGLE atomic dbService.updateMessageAndBlocks (not separate updateMessage + updateBlocks)', async () => {
@@ -382,10 +393,18 @@ describe('updateMessageAndBlocksThunk — LOCK-001 atomic persistence', () => {
   it('returns FileCleanupResult to callers', async () => {
     const cleanupResult = {
       affectedFileIds: ['file-1'],
-      remainingReferenceCounts: { 'file-1': 0 },
-      contextInvalidation: { scope: 'topics', topicIds: [topicId] }
+      remainingReferenceCounts: { 'file-1': 0 }
     }
-    mocks.dbUpdateMessageAndBlocks.mockResolvedValue(cleanupResult)
+    mocks.dbUpdateMessageAndBlocks.mockImplementation(
+      simulatedDataSourceAck({
+        ok: true,
+        value: cleanupResult,
+        effects: {
+          closure: { scope: 'topics', topicIds: [topicId] },
+          navigation: { scope: 'topics', topicIds: [topicId] }
+        }
+      })
+    )
 
     const result = await updateMessageAndBlocksThunk(
       topicId,
@@ -425,10 +444,18 @@ describe('updateMessageAndBlocksThunk — LOCK-001 atomic persistence', () => {
   it('sends combined message patch + block upserts + blockIdsToDelete in single atomic call', async () => {
     const cleanupResult = {
       affectedFileIds: ['file-1'],
-      remainingReferenceCounts: { 'file-1': 0 },
-      contextInvalidation: { scope: 'topics', topicIds: [topicId] }
+      remainingReferenceCounts: { 'file-1': 0 }
     }
-    mocks.dbUpdateMessageAndBlocks.mockResolvedValue(cleanupResult)
+    mocks.dbUpdateMessageAndBlocks.mockImplementation(
+      simulatedDataSourceAck({
+        ok: true,
+        value: cleanupResult,
+        effects: {
+          closure: { scope: 'topics', topicIds: [topicId] },
+          navigation: { scope: 'topics', topicIds: [topicId] }
+        }
+      })
+    )
 
     const messageUpdates = {
       id: messageId,
@@ -486,8 +513,14 @@ describe('updateMessageAndBlocksThunk — LOCK-001 atomic persistence', () => {
 
     const result = await updateMessageAndBlocksThunk(topicId, messageUpdates, blocks, ['gone-1'])(dispatch)
 
-    // Full ack (cleanup + effect) is returned; the effect is consumed once.
-    expect((result as any).contextInvalidation).toEqual({ scope: 'topics', topicIds: [topicId] })
+    // The caller gets only the business value (no invalidation on it); the
+    // success envelope's effects were consumed exactly once, bumping closure.
+    expect(result).toEqual(mocks.emptyCleanup)
+    expect((result as unknown as Record<string, unknown>).contextInvalidation).toBeUndefined()
+    expect(mocks.emptyAck.effects).toEqual({
+      closure: { scope: 'topics', topicIds: [topicId] },
+      navigation: { scope: 'topics', topicIds: [topicId] }
+    })
     expect(getClosureLoadGeneration(topicId)).toBe(before + 1)
     // Same-ack DB-first commits carry the handled marker; the timestamp
     // touch is outside the handled family and stays unmarked.

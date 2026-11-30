@@ -30,7 +30,7 @@ vi.mock('@renderer/utils/topicSegmentColor', () => ({
   getSegmentColor: (id: string) => `color-${id}`
 }))
 
-import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
+import { notifyStructureTopics } from '@renderer/services/db/projectionTokens'
 import { rootReducer } from '@renderer/store'
 import { newMessagesActions } from '@renderer/store/newMessage'
 import { projectCommittedChromeFromStructure } from '@renderer/utils/routeCommittedChrome'
@@ -290,8 +290,10 @@ describe('useRouteScopedSegments bundled-structure scope and guards', () => {
     // Stale/other-route structure under the requested address: ignored.
     const stale = structure(TOPIC, 'other-branch', [group('s-evil', ['x'])])
     mockFetchWindow.mockResolvedValueOnce(stale)
+    // Structure-effect invalidation for this topic (same-transaction bundled
+    // re-read arrives stale): fail-closed, last good projection kept.
     act(() => {
-      void EventEmitter.emit(EVENT_NAMES.MESSAGE_COMPLETE, { topicId: TOPIC })
+      notifyStructureTopics([TOPIC])
     })
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(2), WAIT)
     await new Promise((r) => setTimeout(r, 50))
@@ -309,8 +311,10 @@ describe('useRouteScopedSegments bundled-structure scope and guards', () => {
     await waitFor(() => expect(result.current.segments.map((s) => s.id)).toEqual(['s-old']), WAIT)
 
     mockFetchWindow.mockResolvedValueOnce({ messages: [], blocks: [], window: {}, mutableMessageIds: [] } as Any)
+    // Structure-effect invalidation whose bundled re-read carries no
+    // structure: fail-closed, no backfill.
     act(() => {
-      void EventEmitter.emit(EVENT_NAMES.MESSAGE_COMPLETE, { topicId: TOPIC })
+      notifyStructureTopics([TOPIC])
     })
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(2), WAIT)
     await new Promise((r) => setTimeout(r, 50))
@@ -363,7 +367,7 @@ describe('useRouteScopedSegments bundled-structure scope and guards', () => {
     expect(result.current.segments.map((s) => s.id)).toEqual(['s-child'])
   })
 
-  it('refetches the same route when MESSAGE_COMPLETE reports for the topic', async () => {
+  it('refetches the same route when the structure effect invalidates the topic', async () => {
     const store = makeStore()
     seedCatalog(store, TOPIC, [seg('s-prefix', 0, ['m5'])])
     mockFetchWindow.mockResolvedValue(structure(TOPIC, null, [group('s-prefix', ['m5'])]))
@@ -372,8 +376,10 @@ describe('useRouteScopedSegments bundled-structure scope and guards', () => {
     renderHook(() => useRouteScopedSegments(TOPIC), { wrapper: wrapperFor(store) })
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(1), WAIT)
 
+    // Terminal streaming persistence advances the same structure token
+    // through the success envelope — no MESSAGE_COMPLETE subscription.
     act(() => {
-      void EventEmitter.emit(EVENT_NAMES.MESSAGE_COMPLETE, { topicId: TOPIC })
+      notifyStructureTopics([TOPIC])
     })
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(2), WAIT)
   })
@@ -478,7 +484,7 @@ describe('useRouteScopedSegments bundled-structure scope and guards', () => {
     // of lingering the previous entries.
     mockFetchWindow.mockResolvedValue(structure(TOPIC, null, [group('s-old', [])]))
     act(() => {
-      void EventEmitter.emit(EVENT_NAMES.MESSAGE_COMPLETE, { topicId: TOPIC })
+      notifyStructureTopics([TOPIC])
     })
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(2), WAIT)
     await waitFor(() => expect(result.current.segments).toEqual([]), WAIT)
@@ -562,10 +568,10 @@ describe('useRouteScopedSegments committed-structure acceptance', () => {
     expect(mockFetchWindow).toHaveBeenCalledTimes(1)
     expect(result.current.segments.map((s) => s.id)).toEqual(['s-new'])
 
-    // Real terminal refresh is NOT swallowed by the rebaseline.
+    // A real structure-token refresh is NOT swallowed by the rebaseline.
     mockFetchWindow.mockResolvedValue(nextStructure)
     act(() => {
-      void EventEmitter.emit(EVENT_NAMES.MESSAGE_COMPLETE, { topicId: TOPIC })
+      notifyStructureTopics([TOPIC])
     })
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(2), WAIT)
 
@@ -575,14 +581,12 @@ describe('useRouteScopedSegments committed-structure acceptance', () => {
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(3), WAIT)
     await waitFor(() => expect(result.current.segments.map((s) => s.id)).toEqual(['s-new']), WAIT)
 
-    // The topic's own activity clock is likewise a real same-route signal, even
-    // though the acceptance already rebaselined catalog and reference.
-    act(() =>
-      store.dispatch({
-        type: 'topicActivity/updateTopicUpdatedAt',
-        payload: { topicId: TOPIC, updatedAt: '2026-02-02T00:00:00.000Z' }
-      })
-    )
+    // A later structure-effect invalidation is likewise a real same-route
+    // signal, even though the acceptance already rebaselined catalog and
+    // reference.
+    act(() => {
+      notifyStructureTopics([TOPIC])
+    })
     await waitFor(() => expect(mockFetchWindow).toHaveBeenCalledTimes(4), WAIT)
     await waitFor(() => expect(result.current.segments.map((s) => s.id)).toEqual(['s-new']), WAIT)
   })

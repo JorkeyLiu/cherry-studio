@@ -7,7 +7,7 @@
  * anchor converge from the response deltas only after DB success; DB failure
  * leaves Redux/anchor untouched and yields no undo parts.
  */
-
+import { CLOSURE_AUTHORITY_HANDLED_META_KEY } from '@renderer/store/closureOwnership'
 import type { Message } from '@renderer/types/newMessage'
 import { AssistantMessageStatus, MessageBlockType, UserMessageStatus } from '@renderer/types/newMessage'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -240,6 +240,36 @@ describe('deleteSingleMessageThunk (thin plural wrapper)', () => {
         [],
         null
       )
+    })
+
+    it('the delete acknowledgment projection commits never infer a second closure bump', async () => {
+      const userMsg = createMessage()
+      const asstMsg = createAssistantMessage()
+      storeState.messages.entities = { 'msg-1': userMsg, 'asst-1': asstMsg }
+      storeState.messages.messageIdsByTopic = { 'topic-1': ['msg-1', 'asst-1'] }
+      storeState.messages.mutableMessageIdsByTopic = { 'topic-1': ['msg-1', 'asst-1'] }
+      storeState.messages.mutableRouteByTopic = { 'topic-1': null }
+      mocks.deleteMessagesWithDependents.mockResolvedValue(semanticResponse)
+
+      const { deleteMessagesWithDependentsThunk } = await import('../messageThunk')
+      const dispatch = vi.fn()
+
+      await deleteMessagesWithDependentsThunk('topic-1', ['msg-1'])(dispatch, () => storeState as any)
+
+      // The ack's envelope effects already invalidated the source/reference
+      // targets, so every same-ack projection removal carries the marker.
+      const actions = dispatch.mock.calls.map(([action]) => action)
+      const rowRemoval = actions.find((action) => action?.type === 'removeMessages')
+      expect(rowRemoval?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY]).toBe(true)
+      const blockRemoval = actions.find((action) => action?.type === 'removeManyBlocks')
+      expect(blockRemoval?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY]).toBe(true)
+      expect(blockRemoval?.meta?.closureTopicIds).toEqual(['topic-1'])
+      const unmarkedProjections = actions.filter(
+        (action) =>
+          ['removeMessages', 'removeManyBlocks'].includes(action?.type) &&
+          action?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY] !== true
+      )
+      expect(unmarkedProjections).toEqual([])
     })
 
     it('Redux mutations happen AFTER successful DB commit', async () => {

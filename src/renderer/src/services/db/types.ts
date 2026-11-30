@@ -57,6 +57,19 @@ export type { TopicBranchWire, TopicReferenceWire }
 export type BranchRoute = string | null | undefined
 
 /**
+ * Renderer-local trusted content-mirror marker for intermediate streaming writes.
+ *
+ * Only the trusted `StreamWriteScheduler` intermediate (non-terminal) path may
+ * set `contentMirror: true`; the data source forwards it on the wire, where Main
+ * persists normally but publishes no effects. Ordinary writes, stream wrappers,
+ * and terminal checkpoints never set it. Trailing optional parameter, so all
+ * existing positional call sites stay source-compatible.
+ */
+export interface BlockWriteMirrorOptions {
+  contentMirror?: true
+}
+
+/**
  * Optional addressed route context for block-only writes. When supplied, Main
  * enforces each block's parent ownership against this route so a cross-topic
  * foreign-prefix row (a history-reference prefix) cannot be written through a
@@ -332,7 +345,8 @@ export interface MessageDataSource {
     blocks: MessageBlock[],
     streamDiag?: StreamWriteDiagnostics,
     resendAttemptId?: string,
-    route?: BlockWriteRouteContext
+    route?: BlockWriteRouteContext,
+    mirror?: BlockWriteMirrorOptions
   ): Promise<void>
 
   /**
@@ -346,7 +360,8 @@ export interface MessageDataSource {
     updates: Partial<MessageBlock>,
     streamDiag?: StreamWriteDiagnostics,
     resendAttemptId?: string,
-    route?: BlockWriteRouteContext
+    route?: BlockWriteRouteContext,
+    mirror?: BlockWriteMirrorOptions
   ): Promise<void>
 
   /**

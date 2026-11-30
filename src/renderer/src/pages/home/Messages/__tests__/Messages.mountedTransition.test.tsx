@@ -2734,6 +2734,9 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
         }
       )
     mocks.fetchMessagesWindow.mockImplementation(async (req: any) => responseFor(req, chronological, reference))
+    // File-local spies keep calls from earlier tests; this proof counts only
+    // this mounted handoff's own reads.
+    mocks.fetchMessagesWindow.mockClear()
 
     const previousApi = (window as any).api
     const previousCapture = mocks.captureSnapshot.getMockImplementation()
@@ -2760,6 +2763,7 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
         .filter(
           (action: any) => action?.type === 'newMessages/rebaseRouteMessages' && action?.payload?.topicId === target.id
         )
+    const SETTLE = { timeout: 10000 }
 
     try {
       const { rerender } = render(view(source))
@@ -2774,6 +2778,22 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
         isAtBottom: true
       } as any)
       ;(window as any).toast = { error: mocks.toastErrorMock, success: vi.fn(), warning: vi.fn(), loading: vi.fn() }
+      // The outgoing route's own bootstrap must settle before the switch: this
+      // suite drives Messages directly, so the production switch-entry intent
+      // (which refuses stale completions) is absent. A still-in-flight outgoing
+      // read would terminate the controller AFTER the topic reset, and the
+      // terminal no-retry guard would then suppress the incoming read (the
+      // sibling "read pending across a topic switch" proof owns that race; this
+      // test owns the mixed-reference receipt protocol).
+      await waitFor(() => expect(mocks.fetchMessagesWindow).toHaveBeenCalledTimes(1), SETTLE)
+      await act(async () => {
+        await mocks.deferredReadImpl.mock.results[0].value
+      })
+      await act(async () => {})
+      await waitFor(
+        () => expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('revealed'),
+        SETTLE
+      )
       mocks.fetchMessagesWindow.mockClear()
       mocks.dispatchMock.mockClear()
       mocks.commitStableViewport.mockClear()
@@ -2781,9 +2801,10 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
         rerender(view(target))
       })
       mocks.simulatePassiveKeyUpdate(`topic-${target.id}`)
-      await waitFor(() => expect(rebasesForTarget()).toHaveLength(1))
-      await waitFor(() =>
-        expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('positioning')
+      await waitFor(() => expect(rebasesForTarget()).toHaveLength(1), SETTLE)
+      await waitFor(
+        () => expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('positioning'),
+        SETTLE
       )
       // The exact mixed window is attached but still hidden until its typed
       // Main reference receipt authorizes the foreign prefix.
@@ -2796,10 +2817,11 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       await act(async () => {
         rerender(view(target))
       })
-      await waitFor(() =>
-        expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('revealed')
+      await waitFor(
+        () => expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('revealed'),
+        SETTLE
       )
-      await waitFor(() => expect(mocks.commitStableViewport).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(mocks.commitStableViewport).toHaveBeenCalledTimes(1), SETTLE)
 
       // A source rename invalidates the active target. The same-route re-read
       // republishes the reference and an inserted target-owned suffix.
@@ -2810,11 +2832,12 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
         expect(invalidate).toBeTypeOf('function')
         invalidate?.({ targetTopicIds: [target.id] })
       })
-      await waitFor(() => expect(mocks.fetchMessagesWindow).toHaveBeenCalledTimes(2))
-      await waitFor(() => expect(rebasesForTarget()).toHaveLength(2))
-      await waitFor(() => expect(document.getElementById('message-target-inserted')).not.toBeNull())
-      await waitFor(() =>
-        expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('revealed')
+      await waitFor(() => expect(mocks.fetchMessagesWindow).toHaveBeenCalledTimes(2), SETTLE)
+      await waitFor(() => expect(rebasesForTarget()).toHaveLength(2), SETTLE)
+      await waitFor(() => expect(document.getElementById('message-target-inserted')).not.toBeNull(), SETTLE)
+      await waitFor(
+        () => expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('revealed'),
+        SETTLE
       )
       const secondPayload = rebasesForTarget()[1].payload
       expect(secondPayload.reference).toEqual(renamedReference)

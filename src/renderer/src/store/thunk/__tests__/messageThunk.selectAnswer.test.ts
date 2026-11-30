@@ -169,6 +169,7 @@ vi.mock('@renderer/store/thunk/topicSegmentThunk', () => ({
 }))
 
 // Import AFTER mocks
+import { CLOSURE_AUTHORITY_HANDLED_META_KEY } from '@renderer/store/closureOwnership'
 import { appendAssistantResponseThunk, selectAnswerMessageThunk } from '@renderer/store/thunk/messageThunk'
 
 // --- Test data ------------------------------------------------------------
@@ -274,6 +275,17 @@ describe('selectAnswerMessageThunk — cross-process authority selection', () =>
       { messageId: 'a-1', updates: { foldSelected: false } },
       { messageId: 'a-2', updates: { foldSelected: true } }
     ])
+  })
+
+  it('the single same-ack projection commit carries the authority-handled marker', async () => {
+    await selectAnswerMessageThunk(topicId, selectedMessageId)(dispatch, getState)
+
+    const actions = (dispatch.mock.calls as Array<[any]>).map(([action]) => action)
+    const projection = actions.find((action) => action?.type === 'updateManyMessages')
+    // The ack's envelope effect was already consumed exactly once, so the
+    // projection commit must never infer a second closure invalidation.
+    expect(projection?.meta?.[CLOSURE_AUTHORITY_HANDLED_META_KEY]).toBe(true)
+    expect(actions.map((action) => action?.type)).toEqual(['updateManyMessages'])
   })
 
   it('does NOT touch Redux when the DB command fails (no divergent state)', async () => {

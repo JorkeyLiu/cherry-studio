@@ -4,7 +4,7 @@ import { dbService } from '@renderer/services/db'
 import { consumeFileCleanupResult } from '@renderer/services/db/topicTrashLifecycle'
 import { publishInsertMessageGroupsAck } from '@renderer/services/insertGroupsAck'
 import type { AppDispatch, RootState } from '@renderer/store'
-import { withClosureTopics } from '@renderer/store/closureOwnership'
+import { withAuthorityHandled, withClosureTopics } from '@renderer/store/closureOwnership'
 import { removeManyBlocks } from '@renderer/store/messageBlock'
 import { newMessagesActions } from '@renderer/store/newMessage'
 import { requireMutableForActiveRoute } from '@renderer/store/routeAnswerGroup'
@@ -623,12 +623,17 @@ async function undoPaste(
   // Consume file cleanup exactly once after commit
   await consumeFileCleanupResult(cleanup)
 
-  // Remove messages from Redux only after DB delete succeeds
-  dispatch(newMessagesActions.removeMessages({ topicId: targetTopicId, messageIds: insertedMessageIds }))
+  // Remove messages from Redux only after DB delete succeeds. The delete ack's
+  // envelope effects were consumed by the data source (the delete is the
+  // authority for source/reference invalidation), so these projection commits
+  // are same-ack convergence and never infer a second closure invalidation.
+  dispatch(
+    withAuthorityHandled(newMessagesActions.removeMessages({ topicId: targetTopicId, messageIds: insertedMessageIds }))
+  )
 
   // Remove blocks from Redux
   if (blockIdsToRemove.length > 0) {
-    dispatch(withClosureTopics(removeManyBlocks(blockIdsToRemove), targetTopicId))
+    dispatch(withAuthorityHandled(withClosureTopics(removeManyBlocks(blockIdsToRemove), targetTopicId)))
   }
 
   // Removing the copies was a Main delete in this topic, and a Main delete

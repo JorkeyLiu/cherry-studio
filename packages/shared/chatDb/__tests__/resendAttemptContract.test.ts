@@ -132,14 +132,25 @@ describe('resend attempt mapping — reset success response roundtrip', () => {
     expect(() =>
       validateChatDbResult('chatdb:reset-messages-for-resend', {
         ok: true,
-        value: { ...cleanup, attempts: [{ messageId: 'm-1', attemptId: ATTEMPT }] }
+        value: { ...cleanup, attempts: [{ messageId: 'm-1', attemptId: ATTEMPT }] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] }
+        }
       })
     ).not.toThrow()
   })
 
   it('accepts an empty mapping (no messages reset)', () => {
     expect(() =>
-      validateChatDbResult('chatdb:reset-messages-for-resend', { ok: true, value: { ...cleanup, attempts: [] } })
+      validateChatDbResult('chatdb:reset-messages-for-resend', {
+        ok: true,
+        value: { ...cleanup, attempts: [] },
+        effects: {
+          closure: { scope: 'topics', topicIds: ['t-1'] },
+          navigation: { scope: 'topics', topicIds: ['t-1'] }
+        }
+      })
     ).not.toThrow()
   })
 

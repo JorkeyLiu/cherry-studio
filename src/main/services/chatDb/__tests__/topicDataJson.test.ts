@@ -252,12 +252,13 @@ describe('topic-data JSON exchange (whole-logical-topic export/import)', () => {
     expect(payload.fileReferences).toEqual([])
 
     const targetAssistant = `assistant-target-${uid('a')}`
-    const imported = okValue(agg.importTopicData({ payload, assistantId: targetAssistant }))
+    const importResult = agg.importTopicData({ payload, assistantId: targetAssistant })
+    const imported = okValue(importResult)
     expect(imported.topic.id).not.toBe(topicId)
     expect(imported.topic.assistantId).toBe(targetAssistant)
     expect(imported.messageCount).toBe(0)
     expect(imported.branchCount).toBe(0)
-    expect(() => validateChatDbResult('chatdb:import-topic-data', { ok: true, value: imported })).not.toThrow()
+    expect(() => validateChatDbResult('chatdb:import-topic-data', importResult)).not.toThrow()
   })
 
   it('round-trips all branches, segments, file refs, and blocks with remapped relationships', () => {

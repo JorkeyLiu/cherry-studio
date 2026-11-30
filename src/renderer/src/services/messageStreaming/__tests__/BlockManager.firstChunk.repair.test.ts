@@ -95,7 +95,9 @@ describe('BlockManager first-frame immediate vs throttled repair', () => {
 
     expect(dispatch).not.toHaveBeenCalled()
     expect(throttledBlockUpdate).toHaveBeenCalledTimes(1)
-    expect(throttledBlockUpdate).toHaveBeenCalledWith('b-think', { content: 'hello world' })
+    // The type-aware caller elects the trusted content-mirror path for a
+    // non-terminal, content-only THINKING delta.
+    expect(throttledBlockUpdate).toHaveBeenCalledWith('b-think', { content: 'hello world' }, true)
     // local executionState still updated immediately despite throttled mirror
     expect((exec.getBlock('b-think') as any).content).toBe('hello world')
   })

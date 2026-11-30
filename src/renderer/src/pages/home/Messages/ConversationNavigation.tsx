@@ -1,6 +1,5 @@
 import { loggerService } from '@logger'
-import { getClosureSemanticToken, subscribeClosureInvalidations } from '@renderer/services/contextClosure'
-import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
+import { getNavigationToken, subscribeNavigationInvalidations } from '@renderer/services/db/projectionTokens'
 import type { RootState } from '@renderer/store'
 import type { RouteScopedSegment } from '@renderer/utils/topicSegmentRoute'
 import { loadConversationNavigationSnapshot } from '@renderer/utils/topicSnapshot'
@@ -171,17 +170,15 @@ const ConversationNavigation: FC<ConversationNavigationProps> = ({
   // and the list derives empty — no post-effect flash of old IDs under the
   // new route. Same-route refetches keep the key, so the list stays coherent.
   const activeRouteKey = `${topicId}::${activeBranchId ?? 'main'}`
-  // Fold/context-participation signal for the viewed route. `setTurnFolds`
-  // advances this route's semantic token through `bumpAndInvalidate` without
-  // touching `topic.updatedAt` or emitting MESSAGE_COMPLETE, so neither
-  // existing trigger observes a fold. The token is per-route (`routeGen` for
-  // this route plus the global epoch): unrelated topics/routes keep their
-  // token and bail out without refetch. Same pattern as
-  // `useClosureSemanticSignal`, read directly so this module stays a
-  // caller-local data controller.
-  const closureSignal = useSyncExternalStore(subscribeClosureInvalidations, () =>
-    getClosureSemanticToken(topicId, activeBranchId)
-  )
+  // Navigation-effect signal for the viewed route. The Main success envelope
+  // carries one conservative affected-topic set per consumer; the data source
+  // consumes it and advances THIS topic's narrow navigation token (never the
+  // closure total token, never read by another consumer). Unrelated topics
+  // keep their token and bail out without refetch. The first observed token
+  // after a route load is whatever the snapshot already represents, so it
+  // becomes the baseline without a refetch; the first CHANGED token after
+  // that is a genuine authority mutation. Presence and value stay separate.
+  const navigationSignal = useSyncExternalStore(subscribeNavigationInvalidations, () => getNavigationToken(topicId))
   const [messages, setMessages] = useState<ConversationNavigationSnapshotMessage[]>([])
   const [blocksById, setBlocksById] = useState<ReadonlyMap<string, ConversationNavigationSnapshotBlock>>(new Map())
   const [snapshotKey, setSnapshotKey] = useState<string>('')
@@ -192,19 +189,13 @@ const ConversationNavigation: FC<ConversationNavigationProps> = ({
   const branchRef = useRef<string | null>(activeBranchId)
   const mountedRef = useRef(true)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  // Authority metadata baseline for the loaded route. The baseline's PRESENCE
-  // is tracked apart from its VALUE because a missing `updatedAt` is itself a
-  // legitimate baseline: a topic may mount with no persisted timestamp, and
-  // the first real timestamp that follows is a genuine update, not a baseline.
-  const lastUpdatedAtRef = useRef<string | undefined>(undefined)
-  const hasUpdatedAtBaselineRef = useRef(false)
-  // Semantic-token baseline for the loaded route, mirroring the updatedAt
-  // baseline above: the first observed token after a route load is whatever
-  // the snapshot already represents, so it becomes the baseline without a
-  // refetch; the first CHANGED token after that is a genuine fold/context
-  // mutation. Presence and value stay separate for the same reason.
-  const lastClosureSignalRef = useRef<string | undefined>(undefined)
-  const hasClosureBaselineRef = useRef(false)
+  // Navigation-token baseline for the loaded route: the first observed token
+  // after a route load is whatever the snapshot already represents, so it
+  // becomes the baseline without a refetch; the first CHANGED token after
+  // that is a genuine authority mutation. Presence and value stay separate
+  // for the same reason as before (a topic may mount before any mutation).
+  const lastNavigationSignalRef = useRef<string | undefined>(undefined)
+  const hasNavigationBaselineRef = useRef(false)
   topicRef.current = topicId
   branchRef.current = activeBranchId
 
@@ -269,10 +260,8 @@ const ConversationNavigation: FC<ConversationNavigationProps> = ({
   useEffect(() => {
     const targetRouteKey = `${topicId}::${activeBranchId ?? 'main'}`
     routeRef.current = targetRouteKey
-    lastUpdatedAtRef.current = undefined
-    lastClosureSignalRef.current = undefined
-    hasClosureBaselineRef.current = false
-    hasUpdatedAtBaselineRef.current = false
+    lastNavigationSignalRef.current = undefined
+    hasNavigationBaselineRef.current = false
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current)
       debounceTimerRef.current = undefined
@@ -291,54 +280,32 @@ const ConversationNavigation: FC<ConversationNavigationProps> = ({
     void fetchSnapshot(topicId, activeBranchId, targetRouteKey, gen)
   }, [topicId, activeBranchId, fetchSnapshot])
 
-  const topicUpdatedAt = useSelector((state: RootState) =>
-    topicId ? state.topicActivity.updatedAtByTopic[topicId] : undefined
-  )
-
-  // 2) authority mutation metadata: refetch when the current topic's
-  // updatedAt changes (baseline established on route load above).
+  // 2) navigation-effect invalidation: refetch when THIS topic's narrow
+  // navigation token changes (baseline established on route load above).
   //
   // The route identity is part of this effect's dependencies on purpose: (1)
-  // above drops the baseline on every topic/branch switch, and a switch is not
-  // itself an authority mutation, so no refetch may follow it. Adding the
-  // route lets the very same commit re-capture the baseline from the snapshot
-  // the switch just loaded — a timestamp that merely stayed unchanged across
-  // the switch must never be mistaken for the baseline of the first real
-  // mutation that follows (which would swallow that mutation's refetch and
-  // leave the outline holding rows the authoritative route no longer has).
-  // Effect (1) only re-runs when topicId or activeBranchId changes, so this
-  // effect always re-runs with it: the two can never drift apart.
+  // above drops the baseline on every topic/branch switch, and a switch is
+  // not itself an authority mutation, so no refetch may follow it. Adding
+  // the route lets the very same commit re-capture the baseline from the
+  // snapshot the switch just loaded — a token that merely stayed unchanged
+  // across the switch must never be mistaken for the baseline of the first
+  // real mutation that follows (which would swallow that mutation's refetch
+  // and leave the outline holding rows the authoritative route no longer
+  // has). Effect (1) only re-runs when topicId or activeBranchId changes,
+  // so this effect always re-runs with it: the two can never drift apart.
+  // Terminal streaming persistence advances the same token through the same
+  // success envelope, so no MESSAGE_COMPLETE subscription is needed.
   useEffect(() => {
     if (!topicId) return
-    if (!hasUpdatedAtBaselineRef.current) {
-      // First observation of this route's authority metadata after the
-      // immediate load above: whatever it is — including a missing
-      // `updatedAt` — is what the loaded snapshot represents, so it becomes
-      // the baseline without a refetch. The presence of a baseline is tracked
-      // separately from its value; that is what lets a topic that mounts with
-      // NO `updatedAt` still refetch on its first real timestamp.
-      hasUpdatedAtBaselineRef.current = true
-      lastUpdatedAtRef.current = topicUpdatedAt
+    if (!hasNavigationBaselineRef.current) {
+      hasNavigationBaselineRef.current = true
+      lastNavigationSignalRef.current = navigationSignal
       return
     }
-    if (topicUpdatedAt === lastUpdatedAtRef.current) return
-    lastUpdatedAtRef.current = topicUpdatedAt
+    if (navigationSignal === lastNavigationSignalRef.current) return
+    lastNavigationSignalRef.current = navigationSignal
     scheduleDebouncedRefetch()
-  }, [topicId, activeBranchId, topicUpdatedAt, scheduleDebouncedRefetch])
-
-  // 3) terminal streaming: MESSAGE_COMPLETE (filtered by topicId) schedules
-  // the same coalesced refetch for user-message changes from streaming.
-  useEffect(() => {
-    if (!topicId) return
-    const handler = (payload: { topicId?: string } | undefined) => {
-      if (!payload || payload.topicId !== topicId) return
-      scheduleDebouncedRefetch()
-    }
-    const unsubscribe = EventEmitter.on(EVENT_NAMES.MESSAGE_COMPLETE, handler)
-    return () => {
-      unsubscribe()
-    }
-  }, [topicId, scheduleDebouncedRefetch])
+  }, [topicId, activeBranchId, navigationSignal, scheduleDebouncedRefetch])
   // 3b) cross-topic reference invalidation: Main broadcasts
   // `{ sourceTopicId, targetTopicIds }` when a source topic this target
   // references changes. Only a target match for THIS topicId schedules the
@@ -363,28 +330,6 @@ const ConversationNavigation: FC<ConversationNavigationProps> = ({
     })
     return unsubscribe
   }, [topicId, scheduleDebouncedRefetch])
-
-  // 4) fold/context-participation mutation: the semantic token changes only
-  // when THIS route's generation (or the global epoch) advances — the same
-  // `bumpAndInvalidate` the turn-fold thunk already performs — so the same
-  // coalesced refetch re-reads the authoritative snapshot and the folded row
-  // leaves (or rejoins) the list without relying on unrelated activity.
-  // The baseline discipline mirrors (2): the route identity is a dependency
-  // on purpose so the switch commit re-captures the baseline from the newly
-  // loaded snapshot instead of refetching for the switch itself, and the
-  // shared debounce plus the fetch guards keep a stale bump from writing
-  // under a newer route.
-  useEffect(() => {
-    if (!topicId) return
-    if (!hasClosureBaselineRef.current) {
-      hasClosureBaselineRef.current = true
-      lastClosureSignalRef.current = closureSignal
-      return
-    }
-    if (closureSignal === lastClosureSignalRef.current) return
-    lastClosureSignalRef.current = closureSignal
-    scheduleDebouncedRefetch()
-  }, [topicId, activeBranchId, closureSignal, scheduleDebouncedRefetch])
 
   // Caller-local only: derived per snapshot, never a per-token full scan.
   // Route-boundary provenance: whenever the loaded snapshot key differs from

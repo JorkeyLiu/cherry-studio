@@ -5,6 +5,7 @@ import { updateOneBlock, upsertOneBlock } from '@renderer/store/messageBlock'
 import { newMessagesActions } from '@renderer/store/newMessage'
 import type { MessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockType } from '@renderer/types/newMessage'
+import { isTrustedContentMirrorPatch } from '@shared/chatDb/contentMirror'
 
 import type { AssistantExecutionState } from './executionState'
 import type { WriteBarrier } from './writeBarrier'
@@ -54,7 +55,13 @@ interface BlockManagerDependencies {
    */
   executionState: AssistantExecutionState
   // 节流器管理从外部传入
-  throttledBlockUpdate: (id: string, blockUpdate: any) => void
+  /**
+   * Third argument is the trusted content-mirror election for this delta: the
+   * caller knows the block type, so only it may claim an exempt (no-effects)
+   * write. Omitted/false keeps the ordinary persisting path (which publishes
+   * its Main effects).
+   */
+  throttledBlockUpdate: (id: string, blockUpdate: any, mirrorEligible?: boolean) => void
   /**
    * Flush (never drop) every pending throttled trailing write, preserving
    * the last state of each block. Always wired to the execution scheduler's
@@ -240,7 +247,13 @@ export class BlockManager {
       this._lastBlockType = blockType
     } else {
       this._activeBlockInfo = { id: blockId, type: blockType } // 更新活跃块信息
-      this.deps.throttledBlockUpdate(blockId, changes)
+      // Trust boundary: only a delta this call site can prove is a
+      // content-only, non-terminal patch of a mirror-eligible content block
+      // may ride the exempt (effect-free) path. Tool/citation/image/file
+      // argument or attachment streaming, terminal statuses and unknown block
+      // types stay ordinary writes that persist and publish their effects.
+      const mirrorEligible = isTrustedContentMirrorPatch(blockType, changes)
+      this.deps.throttledBlockUpdate(blockId, changes, mirrorEligible)
       // Throttled streaming chunks also advance the local execution fact
       // immediately; the throttler only mirrors to Redux/DB on its cadence.
       void localAfter

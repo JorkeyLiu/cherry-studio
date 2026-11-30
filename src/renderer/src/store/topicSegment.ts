@@ -36,6 +36,30 @@ function resortTopic(state: TopicSegmentsState, topicId: string): void {
   state.segmentsByTopic[topicId] = ids
 }
 
+/**
+ * Local projection of one topic's authority catalog. The result is rebuilt
+ * from the addressed ids and their current entity references; callers pair it
+ * with a shallow-equal subscription so an unchanged entity reference keeps
+ * the prior array identity. No cross-topic or cross-consumer cache is held.
+ *
+ * Entity order is the authority catalog order; authority sortOrder/id ordering
+ * remains a separate consumer concern.
+ */
+export const EMPTY_TOPIC_SEGMENTS: TopicSegment[] = []
+
+export function selectTopicSegmentsForIds(
+  entities: Record<string, TopicSegment | undefined> | undefined,
+  ids: readonly string[] | undefined
+): TopicSegment[] {
+  if (!ids || ids.length === 0) return EMPTY_TOPIC_SEGMENTS
+  const segments: TopicSegment[] = []
+  for (const id of ids) {
+    const segment = entities?.[id]
+    if (segment) segments.push(segment)
+  }
+  return segments.length === 0 ? EMPTY_TOPIC_SEGMENTS : segments
+}
+
 const topicSegmentSlice = createSlice({
   name: 'topicSegments',
   initialState,

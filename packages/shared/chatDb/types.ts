@@ -40,12 +40,57 @@ export type JsonObject = { [key: string]: JsonValue }
 // ---------------------------------------------------------------------------
 
 /**
+ * One consumer's conservative affected-topic set.
+ *
+ * Reuses the established topic-effect shape (same closed set as
+ * `ContextInvalidationEffect`): topic-scoped, non-empty, unique, always
+ * including the mutated source topic plus its transitive outgoing reference
+ * targets where applicable. It is a conservative notification superset, not
+ * a revision and never a proof of a true content change: a no-op success may
+ * still notify, and rollback/conflict/failure never carry it.
+ */
+export interface TopicAffectedSet {
+  /** Topic-scoped invalidation. No global scope is defined on this contract. */
+  scope: 'topics'
+  /** Non-empty, unique topic IDs; always includes the mutated source topic. */
+  topicIds: string[]
+}
+
+/**
+ * Typed mutation effects carried as success-envelope metadata.
+ *
+ * One optional entry per projection consumer. Absence of a key means that
+ * consumer is not invalidated by this mutation (not "unknown"). All present
+ * sets are conservative supersets resolved by Main (never inferred by the
+ * renderer): Main identifies the mutated source topic(s) and unions the
+ * transitive outgoing reference targets (before+after for deletions and
+ * reference-relation changes). Failure/rollback/transport carries no effects.
+ *
+ * - `closure`: content/cache participation (context closure per-route cache).
+ * - `navigation`: outline navigation (user rows, folds, preview attachments,
+ *   ordering) — `ConversationNavigation`.
+ * - `structure`: route structure (route/segment membership, segment catalog,
+ *   branch fields) — `useRouteScopedSegments`.
+ */
+export interface ChatDbMutationEffects {
+  closure?: TopicAffectedSet
+  navigation?: TopicAffectedSet
+  structure?: TopicAffectedSet
+}
+
+/**
  * Successful result. `value` is the command return value.
  * For void commands (no return data), value is `null`.
+ *
+ * `effects` is optional success-envelope metadata. Reads and unrelated
+ * writes omit it. Covered mutation channels are REQUIRED by the channel
+ * validator to carry the specified consumer sets; the renderer consumes
+ * them after `unwrap` and publishes nothing on failure/rollback/transport.
  */
 export interface ChatDbSuccess<T> {
   ok: true
   value: T
+  effects?: ChatDbMutationEffects
 }
 
 /**
@@ -207,9 +252,11 @@ export interface ContextInvalidationEffect {
  * same-route row; `mutableMessageIds` is the authoritative capability delta
  * (always a subset of `createdMessageIds`). A failure publishes nothing.
  *
- * `contextInvalidation` is required on every success (including the
- * patch-existing no-op): a topic-scoped notification, not an exactly-once
- * proof of a true change. Rollback/conflict/failure never carry it.
+ * Projection invalidation rides the success envelope `effects`
+ * (closure/navigation/structure per the channel matrix), never this value:
+ * it is stamped on every success (including the patch-existing no-op), a
+ * topic-scoped notification rather than an exactly-once proof of a true
+ * change. Rollback/conflict/failure never carry it.
  */
 export interface AppendMessageResponse {
   /** Echo of the request topic. */
@@ -222,12 +269,11 @@ export interface AppendMessageResponse {
   createdMessageIds: string[]
   /**
    * Main-authoritative mutability delta for this command: the created owned
-   * IDs mutable through the addressed route. Renderer unions same-route only;
+   * IDs mutable through the addressed route (always a subset of
+   * `createdMessageIds`). Renderer unions same-route only;
    * never infers from branchId.
    */
   mutableMessageIds: string[]
-  /** Required conservative context-cache invalidation notification. */
-  contextInvalidation: ContextInvalidationEffect
 }
 
 /**
@@ -316,18 +362,15 @@ export interface UpdateMessageAndBlocksRequest extends ResendAttemptIdCarrier {
 /**
  * @see IpcChannel.ChatDb_UpdateMessageAndBlocks
  *
- * Success envelope for the single atomic message+blocks finalization shape.
- * Extends the shared file-cleanup payload with a required topic-scoped
- * context-cache invalidation notification. Only this channel carries the
- * extra field; the shared `FileCleanupResult` family is unchanged.
- * Rollback/conflict/failure never carry success metadata; the missing-target
- * no-op still succeeds with the source and its reference targets notified
- * (a notification, never an exactly-once proof of a true change).
+ * Success envelope for the single atomic message+blocks finalization shape:
+ * exactly the shared file-cleanup payload; the topic-scoped notification
+ * moved to envelope `effects` (closure + navigation, required by the channel
+ * matrix). Rollback/conflict/failure never carry success metadata; the
+ * missing-target no-op still succeeds with the source and its reference
+ * targets notified via `effects` (a notification, never an exactly-once
+ * proof of a true change).
  */
-export interface UpdateMessageAndBlocksResponse extends FileCleanupResult {
-  /** Required conservative context-cache invalidation notification. */
-  contextInvalidation: ContextInvalidationEffect
-}
+export interface UpdateMessageAndBlocksResponse extends FileCleanupResult {}
 
 /**
  * @see IpcChannel.ChatDb_SelectAnswerMessage
@@ -495,6 +538,21 @@ export interface UpdateBlocksRequest extends ResendAttemptIdCarrier {
    */
   diagnostics?: StreamWriteDiagnostics
   /**
+   * Explicit trusted streaming content-mirror marker.
+   *
+   * ONLY the renderer's per-execution `StreamWriteScheduler` trusted mirror
+   * path sets `contentMirror: true` (throttled intermediate content mirrors).
+   * It never means read-only: persistence applies normally, but the mutation
+   * publishes no projection effects (the mirror path converges through the
+   * terminal acknowledgment instead). Only `true` exempts; absent/false is
+   * the ordinary persistent write. Mirror writes are constrained to
+   * content-only, non-terminal fields (Main enforces in-transaction and the
+   * request validator enforces the patch key set): the marker itself can
+   * never authorize terminal status or membership/attachment structure
+   * changes — those fail closed as ordinary writes or rejections.
+   */
+  contentMirror?: boolean
+  /**
    * Optional addressed route context. When present, Main enforces each block's
    * parent ownership against this route: a cross-topic foreign-prefix row
    * written through a reference target fails closed. Absent = the route is
@@ -518,6 +576,13 @@ export interface UpdateSingleBlockRequest extends ResendAttemptIdCarrier {
    * carries only an opaque id + ordinal (LOCK-STREAM-ATTR-001).
    */
   diagnostics?: StreamWriteDiagnostics
+  /**
+   * Explicit trusted streaming content-mirror marker (see
+   * UpdateBlocksRequest.contentMirror). Only `true` exempts the write from
+   * projection effects; the patch itself is constrained to content-only,
+   * non-terminal fields.
+   */
+  contentMirror?: boolean
   /** Optional addressed route context (see UpdateBlocksRequest). */
   topicId?: string
   /** Route owner for `topicId`: absent/null = main route, else that branch. */

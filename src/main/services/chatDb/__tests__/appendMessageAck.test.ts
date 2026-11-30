@@ -14,7 +14,7 @@ import * as realFs from 'node:fs'
 import * as realOs from 'node:os'
 import * as realPath from 'node:path'
 
-import type { ChatDbFailure, ChatDbResult } from '@shared/chatDb'
+import type { ChatDbFailure, ChatDbResult, ChatDbSuccess } from '@shared/chatDb'
 import { isFailure, isSuccess, validateChatDbResult } from '@shared/chatDb'
 import Database from 'better-sqlite3'
 import { type BetterSQLite3Database, drizzle } from 'drizzle-orm/better-sqlite3'
@@ -73,7 +73,7 @@ function blockJson(id: string, messageId: string): Record<string, unknown> {
     updatedAt: '2026-01-01T00:00:00.000Z'
   }
 }
-function expectSuccess<T>(r: ChatDbResult<T>): asserts r is { ok: true; value: T } {
+function expectSuccess<T>(r: ChatDbResult<T>): asserts r is ChatDbSuccess<T> {
   expect(r.ok).toBe(true)
   if (r.ok !== true) throw new Error(`expected success, got: ${JSON.stringify(r.error)}`)
 }
@@ -158,8 +158,12 @@ describe('appendMessage creation acknowledgment', () => {
       branchId: null,
       messageId: 'm0',
       createdMessageIds: ['m0'],
-      mutableMessageIds: ['m0'],
-      contextInvalidation: { scope: 'topics', topicIds: ['t1'] }
+      mutableMessageIds: ['m0']
+    })
+    expect(res.effects).toEqual({
+      closure: { scope: 'topics', topicIds: ['t1'] },
+      navigation: { scope: 'topics', topicIds: ['t1'] },
+      structure: { scope: 'topics', topicIds: ['t1'] }
     })
     expect(branchOf(sqlite, 'm0')).toBeNull()
     expect(() => validateChatDbResult('chatdb:append-message', res)).not.toThrow()
@@ -190,8 +194,12 @@ describe('appendMessage creation acknowledgment', () => {
       branchId: b1,
       messageId: 'c0',
       createdMessageIds: ['c0'],
-      mutableMessageIds: ['c0'],
-      contextInvalidation: { scope: 'topics', topicIds: ['t1'] }
+      mutableMessageIds: ['c0']
+    })
+    expect(res.effects).toEqual({
+      closure: { scope: 'topics', topicIds: ['t1'] },
+      navigation: { scope: 'topics', topicIds: ['t1'] },
+      structure: { scope: 'topics', topicIds: ['t1'] }
     })
     expect(branchOf(sqlite, 'c0')).toBe(b1)
     expect(() => validateChatDbResult('chatdb:append-message', res)).not.toThrow()
@@ -208,8 +216,12 @@ describe('appendMessage creation acknowledgment', () => {
       branchId: null,
       messageId: 'm0',
       createdMessageIds: [],
-      mutableMessageIds: [],
-      contextInvalidation: { scope: 'topics', topicIds: ['t1'] }
+      mutableMessageIds: []
+    })
+    expect(res.effects).toEqual({
+      closure: { scope: 'topics', topicIds: ['t1'] },
+      navigation: { scope: 'topics', topicIds: ['t1'] },
+      structure: { scope: 'topics', topicIds: ['t1'] }
     })
     const row = sqlite.prepare('SELECT content AS c FROM messages WHERE id=?').get('m0') as { c: string }
     expect(row.c).toBe('patched')
@@ -252,7 +264,11 @@ describe('appendMessage creation acknowledgment', () => {
     expect(res.value.createdMessageIds).toEqual(['m2'])
     expect(res.value.mutableMessageIds).toEqual(['m2'])
     expect(res.value.branchId).toBeNull()
-    expect(res.value.contextInvalidation).toEqual({ scope: 'topics', topicIds: ['t1'] })
+    expect(res.effects).toEqual({
+      closure: { scope: 'topics', topicIds: ['t1'] },
+      navigation: { scope: 'topics', topicIds: ['t1'] },
+      structure: { scope: 'topics', topicIds: ['t1'] }
+    })
     expect(branchOf(sqlite, 'm2')).toBeNull()
     expect(() => validateChatDbResult('chatdb:append-message', res)).not.toThrow()
   })
@@ -388,9 +404,9 @@ describe('appendMessage creation acknowledgment', () => {
     const appended = agg.appendMessage(a, msgJson('a1', a) as never, [blockJson('b-a1', 'a1') as never])
     expectSuccess(appended)
     expect(appended.value.createdMessageIds).toEqual(['a1'])
-    expect(appended.value.contextInvalidation).toEqual(expected)
-    expect(appended.value.contextInvalidation.topicIds).not.toContain(d)
-    expect(appended.value.contextInvalidation.topicIds).not.toContain(incoming)
+    expect(appended.effects).toEqual({ closure: expected, navigation: expected, structure: expected })
+    expect(appended.effects?.closure?.topicIds).not.toContain(d)
+    expect(appended.effects?.closure?.topicIds).not.toContain(incoming)
     expect(() => validateChatDbResult('chatdb:append-message', appended)).not.toThrow()
 
     const patched = agg.appendMessage(a, msgJson('a0', a, { content: 'patched' }) as never, [
@@ -399,7 +415,7 @@ describe('appendMessage creation acknowledgment', () => {
     expectSuccess(patched)
     expect(patched.value.createdMessageIds).toEqual([])
     expect(patched.value.mutableMessageIds).toEqual([])
-    expect(patched.value.contextInvalidation).toEqual(expected)
+    expect(patched.effects).toEqual({ closure: expected, navigation: expected, structure: expected })
     expect(() => validateChatDbResult('chatdb:append-message', patched)).not.toThrow()
   })
 
@@ -411,27 +427,27 @@ describe('appendMessage creation acknowledgment', () => {
       blockJson('b-a1', 'a0') as never
     ])
     expectSuccess(upserted)
-    expect(upserted.value.contextInvalidation).toEqual(expected)
+    expect(upserted.effects).toEqual({ closure: expected, navigation: expected })
     expect(() => validateChatDbResult('chatdb:update-message-and-blocks', upserted)).not.toThrow()
 
     const deletedFile = agg.updateMessageAndBlocks(a, { id: 'a0' } as never, [], [fileBlock.id])
     expectSuccess(deletedFile)
     expect(deletedFile.value).toEqual({
       affectedFileIds: ['file-a0'],
-      remainingReferenceCounts: { 'file-a0': 0 },
-      contextInvalidation: expected
+      remainingReferenceCounts: { 'file-a0': 0 }
     })
+    expect(deletedFile.effects).toEqual({ closure: expected, navigation: expected })
     expect(() => validateChatDbResult('chatdb:update-message-and-blocks', deletedFile)).not.toThrow()
 
     const missing = agg.updateMessageAndBlocks(a, { id: 'missing' } as never, [])
     expectSuccess(missing)
     expect(missing.value).toEqual({
       affectedFileIds: [],
-      remainingReferenceCounts: {},
-      contextInvalidation: expected
+      remainingReferenceCounts: {}
     })
-    expect(missing.value.contextInvalidation.topicIds).not.toContain(d)
-    expect(missing.value.contextInvalidation.topicIds).not.toContain(incoming)
+    expect(missing.effects).toEqual({ closure: expected, navigation: expected })
+    expect(missing.effects?.closure?.topicIds).not.toContain(d)
+    expect(missing.effects?.closure?.topicIds).not.toContain(incoming)
     expect(() => validateChatDbResult('chatdb:update-message-and-blocks', missing)).not.toThrow()
   })
 })
