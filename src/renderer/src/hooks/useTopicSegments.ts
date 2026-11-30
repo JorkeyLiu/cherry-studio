@@ -1,13 +1,16 @@
 import { loggerService } from '@logger'
+import { createSelector } from '@reduxjs/toolkit'
 import { dbService } from '@renderer/services/db'
-import { useAppDispatch, useAppSelector, useAppStore } from '@renderer/store'
+import { type RootState, useAppDispatch, useAppSelector, useAppStore } from '@renderer/store'
 import { requireIdsMutableForRoute, selectRouteCapability } from '@renderer/store/routeAnswerGroup'
 import { selectActiveBranchId } from '@renderer/store/topicBranch'
+import { selectTopicSegmentsForIds } from '@renderer/store/topicSegment'
 import type { TopicSegment } from '@renderer/types/topicSegment'
 import { uuid } from '@renderer/utils'
 import { convergeTopicSegmentCatalog, mapSegmentWireToTopicSegment } from '@renderer/utils/topicSegmentCatalog'
 import { getSegmentColor } from '@renderer/utils/topicSegmentColor'
 import { useCallback, useMemo } from 'react'
+import { shallowEqual } from 'react-redux'
 
 /**
  * Compatibility helper: index of first messageId present in a loaded index map.
@@ -25,23 +28,37 @@ export function getSegmentFirstMessageIndex(messageIds: string[], indexMap: Map<
 
 const logger = loggerService.withContext('useTopicSegments')
 
+/** Stable empty id list: avoids a fresh `[]` per selector call while unloaded. */
+const EMPTY_MESSAGE_IDS: string[] = []
+
 export function useTopicSegments(topicId: string) {
   const dispatch = useAppDispatch()
   const appStore = useAppStore()
 
-  const segmentsEntities = useAppSelector((state) => state.topicSegments.segments.entities)
-  const segmentsByTopic = useAppSelector((state) => state.topicSegments.segmentsByTopic)
+  // Local structural sharing: per-hook-instance memoized projection over the
+  // entity map plus the addressed topic's id list. Same inputs return the same
+  // array (no dev-memoization warning, no global cache — the one-entry cache
+  // lives and dies with this hook call). Element-level comparison keeps the
+  // prior reference when an unrelated entity changes (B changes, A stable),
+  // while an addressed entity change yields a new array (A changes).
+  const selectSegmentsForTopic = useMemo(
+    () =>
+      createSelector(
+        [
+          (state: RootState) => state.topicSegments.segments.entities,
+          (state: RootState) => state.topicSegments.segmentsByTopic[topicId]
+        ],
+        (entities, ids) => selectTopicSegmentsForIds(entities, ids)
+      ),
+    [topicId]
+  )
+  const segmentsForTopic = useAppSelector(selectSegmentsForTopic, shallowEqual)
 
-  const messageIdsForTopic = useAppSelector((state) => state.messages.messageIdsByTopic[topicId] || [])
+  const messageIdsForTopic = useAppSelector((state) => state.messages.messageIdsByTopic[topicId] ?? EMPTY_MESSAGE_IDS)
   const activeBranchId = useAppSelector((state) => selectActiveBranchId(state, topicId))
   // BRANCH-12 capability snapshot from the same store the UI reads —
   // every member must be owned through the active route (zero IPC calls otherwise).
   const routeCapability = useAppSelector((state) => selectRouteCapability(state, topicId))
-
-  const segmentsForTopic = useMemo(() => {
-    const ids = segmentsByTopic[topicId] || []
-    return ids.map((id) => segmentsEntities[id]).filter(Boolean)
-  }, [segmentsEntities, segmentsByTopic, topicId])
 
   const messageIndexById = useMemo(() => {
     const map = new Map<string, number>()
@@ -62,10 +79,10 @@ export function useTopicSegments(topicId: string) {
 
   const getSegmentsForTopic = useCallback(
     (tid: string) => {
-      const ids = segmentsByTopic[tid] || []
-      return ids.map((id) => segmentsEntities[id]).filter(Boolean)
+      const state = appStore.getState()
+      return selectTopicSegmentsForIds(state.topicSegments.segments.entities, state.topicSegments.segmentsByTopic[tid])
     },
-    [segmentsEntities, segmentsByTopic]
+    [appStore]
   )
 
   const createSegment = useCallback(
@@ -162,14 +179,14 @@ export function useTopicSegments(topicId: string) {
   const getSegmentMessageRange = useCallback(
     (segmentId: string): { firstMessageId: string; lastMessageId: string } | undefined => {
       // Authority boundaries: never array endpoints/loaded indexes.
-      const segment = segmentsEntities[segmentId]
+      const segment = appStore.getState().topicSegments.segments.entities[segmentId]
       if (!segment || segment.firstMessageId === null || segment.lastMessageId === null) return undefined
       return {
         firstMessageId: segment.firstMessageId,
         lastMessageId: segment.lastMessageId
       }
     },
-    [segmentsEntities]
+    [appStore]
   )
 
   const isMessageFirstInSegment = useCallback(
