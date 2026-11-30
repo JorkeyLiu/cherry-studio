@@ -4,6 +4,12 @@ import { createSlice } from '@reduxjs/toolkit'
 import type { TopicBranchWire } from '@renderer/services/db/types'
 import { createTransform } from 'redux-persist'
 
+import {
+  groupBranchChildrenByAnchor,
+  groupRouteChildrenByAnchor,
+  resolveBranchPath,
+  selectFlatBranchChildren
+} from './branchTreeRules'
 import type { RootState } from './index'
 
 const logger = loggerService.withContext('topicBranch')
@@ -328,21 +334,7 @@ export const selectBranchNode = (
  */
 export const selectBranchPath = (state: RootState, topicId: string, branchId: string | null): TopicBranchWire[] => {
   if (branchId === null) return []
-  const branches = selectTopicBranches(state, topicId)
-  const byId = new Map(branches.map((b) => [b.id, b]))
-  const leafFirst: TopicBranchWire[] = []
-  const seen = new Set<string>()
-  let current: string | null = branchId
-  for (let depth = 0; depth < 64 && current !== null; depth++) {
-    if (seen.has(current)) break
-    seen.add(current)
-    const node = byId.get(current)
-    if (!node) break
-    leafFirst.push(node)
-    current = node.parentBranchId
-  }
-  // Unknown branch → []. A broken chain returns the resolvable suffix.
-  return leafFirst.reverse()
+  return resolveBranchPath(selectTopicBranches(state, topicId), branchId)
 }
 
 /**
@@ -355,17 +347,7 @@ export const selectChildrenByAnchor = (
   topicId: string,
   parentBranchId: string | null
 ): Map<string, TopicBranchWire[]> => {
-  const map = new Map<string, TopicBranchWire[]>()
-  for (const b of selectTopicBranches(state, topicId)) {
-    if ((b.parentBranchId ?? null) !== parentBranchId) continue
-    const list = map.get(b.anchorMessageId) ?? []
-    list.push(b)
-    map.set(b.anchorMessageId, list)
-  }
-  for (const list of map.values()) {
-    list.sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id))
-  }
-  return map
+  return groupBranchChildrenByAnchor(selectTopicBranches(state, topicId), parentBranchId)
 }
 
 /**
@@ -378,23 +360,8 @@ export const selectRouteChildrenByAnchor = (
   topicId: string,
   branchId: string | null
 ): Map<string, TopicBranchWire[]> => {
-  const map = new Map<string, TopicBranchWire[]>()
-  const push = (b: TopicBranchWire): void => {
-    const list = map.get(b.anchorMessageId) ?? []
-    list.push(b)
-    map.set(b.anchorMessageId, list)
-  }
-  const path = selectBranchPath(state, topicId, branchId)
-  const levels: (string | null)[] = [null, ...path.map((b) => b.id)]
-  for (const level of levels) {
-    for (const [, list] of selectChildrenByAnchor(state, topicId, level)) {
-      for (const b of list) push(b)
-    }
-  }
-  for (const list of map.values()) {
-    list.sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id))
-  }
-  return map
+  const branches = selectTopicBranches(state, topicId)
+  return groupRouteChildrenByAnchor(branches, resolveBranchPath(branches, branchId))
 }
 
 /** Direct child branches of one parent route (flat, deterministic order). */
@@ -403,10 +370,5 @@ export const selectBranchChildren = (
   topicId: string,
   parentBranchId: string | null
 ): TopicBranchWire[] => {
-  const out: TopicBranchWire[] = []
-  for (const [, list] of selectChildrenByAnchor(state, topicId, parentBranchId)) {
-    out.push(...list)
-  }
-  out.sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id))
-  return out
+  return selectFlatBranchChildren(selectTopicBranches(state, topicId), parentBranchId)
 }
