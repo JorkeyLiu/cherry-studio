@@ -21,7 +21,9 @@
  *   around read, publishes its structure, and never issues a latest read;
  * - resident return: the cache hit delivers no structure (no false handoff),
  *   so the surface's own per-route probe still runs exactly once per mount;
- * - same-ID metadata/catalog republication: no second bootstrap dispatch;
+ * - same-ID metadata / identical catalog republication: no second bootstrap
+ *   dispatch and no structural re-read; a real structure effect is the only
+ *   same-route re-read trigger;
  * - branch switch / A→B→A during the read: the old window and its structure are
  *   discarded (no projection, no acceptance);
  * - bootstrap failure: the gate is released, so a later catalog arrival still
@@ -115,6 +117,7 @@ import {
   ROUTE_SEGMENTS_REFRESH_DEBOUNCE_MS,
   ROUTE_STRUCTURE_WINDOW_LIMIT
 } from '@renderer/hooks/useRouteScopedSegments'
+import { notifyStructureTopics, resetProjectionTokensForTests } from '@renderer/services/db/projectionTokens'
 import { rootReducer } from '@renderer/store'
 import {
   bumpGeneration,
@@ -295,6 +298,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetProjectionTokensForTests()
   observed = { probe: [], current: '' }
 })
 
@@ -437,7 +441,7 @@ describe('topic activation read ownership (resident return)', () => {
 })
 
 describe('topic activation read ownership (republication and route currency)', () => {
-  it('does not re-dispatch the activation read for a same-ID metadata or identical catalog update', async () => {
+  it('never re-reads for pure metadata, and re-reads once for a real structure effect', async () => {
     const store = makeStore({ assistants: { assistants: [{ id: 'asst', topics: [{ id: TOPIC, updatedAt: 't0' }] }] } })
     const groups: GroupSpec[] = [{ id: 's-main', members: ['u1'] }]
     mocks.fetchMessagesWindow.mockImplementation(async (request: FetchMessagesWindowRequest) =>
@@ -452,14 +456,42 @@ describe('topic activation read ownership (republication and route currency)', (
     expect(readCount()).toBe(1)
     expect(activationDispatches()).toBe(1)
 
-    // Same-ID metadata update: the existing same-route authority refresh owns
-    // its debounced re-read; the activation read is never re-dispatched.
+    // Pure same-ID metadata (rename / pin / auto-name activity bump) is not a
+    // content or structure signal: its mutation stamps no closure/navigation/
+    // structure effect, so the previous topic-activity bridge is gone and the
+    // surface must neither re-read nor re-dispatch the activation read.
     act(() => {
       store.dispatch(updateTopicUpdatedAt({ topicId: TOPIC }))
     })
-    await waitFor(() => expect(readCount()).toBe(2), WAIT)
-    expect(requests()[1]).toMatchObject({ kind: 'latest', limit: ROUTE_STRUCTURE_WINDOW_LIMIT })
+    await act(() => new Promise((resolve) => setTimeout(resolve, ROUTE_SEGMENTS_REFRESH_DEBOUNCE_MS + 150)))
+    expect(readCount()).toBe(1)
     expect(activationDispatches()).toBe(1)
+    expect(screen.getByTestId('route-probe').textContent).toBe('T::main:true:s-main')
+
+    // The real protocol trigger is the Main success envelope's structure
+    // effect set, consumed once by the data source into this topic's narrow
+    // structure token: exactly one debounced caller-local structural read,
+    // still no activation re-dispatch.
+    act(() => {
+      notifyStructureTopics([TOPIC])
+    })
+    await waitFor(() => expect(readCount()).toBe(2), WAIT)
+    expect(requests()[1]).toMatchObject({
+      kind: 'latest',
+      topicId: TOPIC,
+      branchId: null,
+      limit: ROUTE_STRUCTURE_WINDOW_LIMIT,
+      includeStructure: true
+    })
+    expect(activationDispatches()).toBe(1)
+
+    // Narrow scope: another topic's structure effect advances only its own
+    // token and never re-reads this route.
+    act(() => {
+      notifyStructureTopics(['T-unrelated'])
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, ROUTE_SEGMENTS_REFRESH_DEBOUNCE_MS + 150)))
+    expect(readCount()).toBe(2)
 
     // Identical catalog republication is value-equal: no read at all.
     act(() => {
