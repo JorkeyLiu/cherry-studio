@@ -413,4 +413,67 @@ describe('mutation effects stamping (focused)', () => {
     expect(pinned.ok).toBe(true)
     expect(pinned).not.toHaveProperty('effects')
   })
+
+  // =========================================================================
+  // Mirror writes never depend on the pre-transaction reference read
+  // =========================================================================
+
+  it('mirror updateBlocks persists with no effects when the reference read fails', () => {
+    const topicId = `t-${uid()}`
+    const msg = makeMessageJson(topicId)
+    const blk = makeBlockJson(msg.id as string, 'main_text', { status: 'streaming', content: 'chunk-1' })
+    expect(agg.appendMessage(topicId, msg as any, [blk as any]).ok).toBe(true)
+    const committed = okValue<{ blocks: Record<string, unknown>[] }>(agg.fetchMessages(topicId) as any).blocks.find(
+      (b) => b.id === blk.id
+    )
+
+    // A mirror write carries no effects, so the affected-topic reference union
+    // (which fails closed) must not be read at all.
+    agg.listReferenceTargets = (() => ({ ok: false, error: new Error('ref read down') })) as never
+
+    const result = agg.updateBlocks([{ ...(committed as object), content: 'chunk-2' } as any], undefined, {
+      contentMirror: true
+    })
+    expect(result.ok).toBe(true)
+    expect(result).not.toHaveProperty('effects')
+    expect(blockContent(agg, topicId, blk.id as string)).toBe('chunk-2')
+  })
+
+  it('mirror updateSingleBlock persists with no effects when the reference read fails', () => {
+    const topicId = `t-${uid()}`
+    const msg = makeMessageJson(topicId)
+    const blk = makeBlockJson(msg.id as string, 'main_text', { status: 'streaming', content: 'chunk-1' })
+    expect(agg.appendMessage(topicId, msg as any, [blk as any]).ok).toBe(true)
+
+    agg.listReferenceTargets = (() => ({ ok: false, error: new Error('ref read down') })) as never
+
+    const result = agg.updateSingleBlock(blk.id as string, { content: 'chunk-2' } as any, undefined, {
+      contentMirror: true
+    })
+    expect(result.ok).toBe(true)
+    expect(result).not.toHaveProperty('effects')
+    expect(blockContent(agg, topicId, blk.id as string)).toBe('chunk-2')
+  })
+
+  it('ordinary block writes still fail closed with zero writes when the reference read fails', () => {
+    const topicId = `t-${uid()}`
+    const msg = makeMessageJson(topicId)
+    const blk = makeBlockJson(msg.id as string, 'main_text', { status: 'streaming', content: 'chunk-1' })
+    expect(agg.appendMessage(topicId, msg as any, [blk as any]).ok).toBe(true)
+    const committed = okValue<{ blocks: Record<string, unknown>[] }>(agg.fetchMessages(topicId) as any).blocks.find(
+      (b) => b.id === blk.id
+    )
+
+    agg.listReferenceTargets = (() => ({ ok: false, error: new Error('ref read down') })) as never
+
+    const blocksResult = agg.updateBlocks([{ ...(committed as object), content: 'chunk-2' } as any])
+    expect(blocksResult.ok).toBe(false)
+    expect(blocksResult).not.toHaveProperty('effects')
+    expect(blockContent(agg, topicId, blk.id as string)).toBe('chunk-1')
+
+    const singleResult = agg.updateSingleBlock(blk.id as string, { content: 'chunk-3' } as any)
+    expect(singleResult.ok).toBe(false)
+    expect(singleResult).not.toHaveProperty('effects')
+    expect(blockContent(agg, topicId, blk.id as string)).toBe('chunk-1')
+  })
 })

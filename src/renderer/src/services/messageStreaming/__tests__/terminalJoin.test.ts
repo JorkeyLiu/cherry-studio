@@ -223,7 +223,8 @@ async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Pro
     topicId: TOPIC_ID,
     barrier,
     executionState,
-    throttledBlockUpdate: (id: string, blockUpdate: any) => scheduler.schedule(id, blockUpdate),
+    throttledBlockUpdate: (id: string, blockUpdate: any, mirrorEligible?: boolean) =>
+      scheduler.schedule(id, blockUpdate, mirrorEligible === true),
     flushAllThrottledUpdates: () => scheduler.flushAll(),
     cancelThrottledBlockUpdate: (id: string) => scheduler.cancel(id),
     drainMirrors: () => scheduler.drainMirrors()

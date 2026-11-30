@@ -315,6 +315,32 @@ describe('closureInvalidationMiddleware authority-handled dedup (minimal slice)'
     expect(getFreshValidatedClosure('topicA', 'u1', fpA2)).toBeNull()
   })
 
+  it('a marked same-ack singular message commit does not infer; the unmarked twin still does', () => {
+    const fpA = seedFresh('topicA')
+    // The `updateMessage` helper publishes the row after the data source
+    // already consumed this write's Main effects.
+    runMiddleware(
+      withAuthorityHandled(
+        newMessagesActions.updateMessage({
+          topicId: 'topicA',
+          messageId: 'a1',
+          updates: { foldSelected: true }
+        } as any)
+      )
+    )
+    expect(getFreshValidatedClosure('topicA', 'u1', fpA)).not.toBeNull()
+
+    const fpA2 = seedFresh('topicA')
+    runMiddleware(
+      newMessagesActions.updateMessage({
+        topicId: 'topicA',
+        messageId: 'a1',
+        updates: { foldSelected: true }
+      } as any)
+    )
+    expect(getFreshValidatedClosure('topicA', 'u1', fpA2)).toBeNull()
+  })
+
   it('a marked same-ack block removal does not infer; the unmarked twin still does', () => {
     const fpA = seedFresh('topicA')
     runMiddleware(withAuthorityHandled(withClosureTopics(removeManyBlocks(['b1'] as any), 'topicA')))

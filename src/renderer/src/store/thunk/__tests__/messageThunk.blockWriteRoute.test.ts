@@ -297,17 +297,19 @@ describe('block-only write route threading', () => {
     )
   })
 
-  it('the trusted stream content-mirror seam is the only exempt block write', async () => {
-    const { updateBlocks, updateSingleBlock, writeStreamContentMirror } = await import('../messageThunk')
+  it('the streaming block-write seam forwards only the elected content-mirror flag', async () => {
+    const { updateBlocks, updateSingleBlock, writeStreamBlockWrite } = await import('../messageThunk')
     const route = { topicId: 'topic-1', branchId: 'br-1' }
 
-    // The scheduler-only seam marks a non-terminal content delta: Main persists
-    // it and publishes no mutation effects. Both production schedulers (ordinary
-    // execution and IM channel stream) wire their `performWrite` to this seam.
-    await writeStreamContentMirror('b-mirror', { content: 'delta' } as never, {
+    // Elected eligible delta (BlockManager proved content-only non-terminal):
+    // Main persists it and publishes no mutation effects. Both production
+    // schedulers (ordinary execution and IM channel stream) wire their
+    // `performWrite` to this seam.
+    await writeStreamBlockWrite('b-mirror', { content: 'delta' } as never, {
       resendAttemptId: 'attempt-1',
       topicId: 'topic-1',
-      branchId: 'br-1'
+      branchId: 'br-1',
+      contentMirror: true
     })
     expect(mocks.updateSingleBlock).toHaveBeenLastCalledWith(
       'b-mirror',
@@ -316,6 +318,28 @@ describe('block-only write route threading', () => {
       'attempt-1',
       route,
       { contentMirror: true }
+    )
+
+    // The seam never invents the exemption: an unelected delta through the
+    // same scheduler path is an ordinary write that persists and stamps
+    // effects (e.g. tool argument streaming, citations, attachments).
+    await writeStreamBlockWrite(
+      'b-tool',
+      { status: MessageBlockStatus.PENDING, metadata: { rawMcpToolResponse: {} } } as never,
+      {
+        resendAttemptId: 'attempt-1',
+        topicId: 'topic-1',
+        branchId: 'br-1',
+        contentMirror: false
+      }
+    )
+    expect(mocks.updateSingleBlock).toHaveBeenLastCalledWith(
+      'b-tool',
+      { status: MessageBlockStatus.PENDING, metadata: { rawMcpToolResponse: {} } },
+      undefined,
+      'attempt-1',
+      route,
+      undefined
     )
 
     // Ordinary block writes never carry the exemption (safe default: effects).
@@ -330,6 +354,97 @@ describe('block-only write route threading', () => {
     )
     await updateBlocks([block('b-bulk')], undefined, undefined, route)
     expect(mocks.updateBlocks).toHaveBeenLastCalledWith([block('b-bulk')], undefined, undefined, route, undefined)
+  })
+
+  it('BlockManager elects the exemption from block type and patch keys only', async () => {
+    const { BlockManager } = await import('@renderer/services/messageStreaming/BlockManager')
+    const { AssistantExecutionState } = await import('@renderer/services/messageStreaming/executionState')
+    const { StreamWriteScheduler } = await import('@renderer/services/messageStreaming/streamWriteScheduler')
+    const { writeStreamBlockWrite } = await import('../messageThunk')
+    const { MessageBlockType } = await import('@renderer/types/newMessage')
+
+    // Production composition: BlockManager classification -> scheduler ->
+    // trusted seam -> dbService. No inference outside the type-aware caller.
+    const scheduler = new StreamWriteScheduler({
+      throttleMs: 0,
+      topicId: 'topic-1',
+      branchId: 'br-1',
+      performWrite: writeStreamBlockWrite,
+      mirrorToRedux: () => {}
+    })
+    const executionState = new AssistantExecutionState({ id: 'm-1', topicId: 'topic-1', blocks: [] } as never, [])
+    executionState.upsertBlock({
+      id: 'b-text',
+      messageId: 'm-1',
+      type: MessageBlockType.MAIN_TEXT,
+      content: 'seed',
+      status: MessageBlockStatus.STREAMING
+    } as MessageBlock)
+    executionState.upsertBlock({
+      id: 'b-tool',
+      messageId: 'm-1',
+      type: MessageBlockType.TOOL,
+      content: '',
+      status: MessageBlockStatus.STREAMING
+    } as MessageBlock)
+    const manager = new BlockManager({
+      dispatch: vi.fn() as never,
+      getState: () => storeState as never,
+      saveUpdatedBlockToDB: vi.fn().mockResolvedValue(undefined),
+      saveUpdatesToDB: vi.fn().mockResolvedValue(undefined),
+      assistantMsgId: 'm-1',
+      topicId: 'topic-1',
+      executionState,
+      throttledBlockUpdate: (id: string, blockUpdate: any, mirrorEligible?: boolean) =>
+        scheduler.schedule(id, blockUpdate, mirrorEligible === true),
+      flushAllThrottledUpdates: () => scheduler.flushAll(),
+      cancelThrottledBlockUpdate: (id: string) => scheduler.cancel(id),
+      drainMirrors: () => scheduler.drainMirrors()
+    })
+
+    // Text/thinking deltas are content-only by construction: exempt.
+    manager.smartBlockUpdate('b-text', { content: 'text-delta' }, MessageBlockType.MAIN_TEXT)
+    expect(mocks.updateSingleBlock).toHaveBeenLastCalledWith(
+      'b-text',
+      { content: 'text-delta' },
+      undefined,
+      undefined,
+      { topicId: 'topic-1', branchId: 'br-1' },
+      { contentMirror: true }
+    )
+
+    // Tool argument streaming reaches the ordinary persisting path (Main
+    // stamps and returns its effects) instead of a rejected mirror write.
+    manager.smartBlockUpdate(
+      'b-tool',
+      { status: MessageBlockStatus.PENDING, metadata: { rawMcpToolResponse: {} } },
+      MessageBlockType.TOOL
+    )
+    expect(mocks.updateSingleBlock).toHaveBeenLastCalledWith(
+      'b-tool',
+      { status: MessageBlockStatus.PENDING, metadata: { rawMcpToolResponse: {} } },
+      undefined,
+      undefined,
+      { topicId: 'topic-1', branchId: 'br-1' },
+      undefined
+    )
+
+    // A structurally significant patch on an eligible type (not content-only)
+    // is not exempt either.
+    manager.smartBlockUpdate(
+      'b-text',
+      { content: 'text-delta', metadata: { any: 1 } } as never,
+      MessageBlockType.MAIN_TEXT
+    )
+    expect(mocks.updateSingleBlock).toHaveBeenLastCalledWith(
+      'b-text',
+      { content: 'text-delta', metadata: { any: 1 } },
+      undefined,
+      undefined,
+      { topicId: 'topic-1', branchId: 'br-1' },
+      undefined
+    )
+    scheduler.dispose()
   })
 
   it('terminal atomic save never carries a content-mirror exemption', async () => {

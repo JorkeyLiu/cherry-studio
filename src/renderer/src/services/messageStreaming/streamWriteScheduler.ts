@@ -4,11 +4,20 @@ import type { WriteBarrier } from './writeBarrier'
 
 const logger = loggerService.withContext('StreamWriteScheduler')
 
-/** Resolved write target passed to the injected persistence callback. */
+/**
+ * Resolved write target passed to the injected persistence callback.
+ *
+ * `contentMirror` is the trusted election for THIS write: `true` only when the
+ * producing call site classified the delta as an exempt content-only
+ * non-terminal patch (see `isTrustedContentMirrorPatch`). It is never inferred
+ * here — the scheduler forwards what the caller elected, and `false` means the
+ * ordinary persisting path that publishes its Main effects.
+ */
 export interface ResolvedWriteTarget {
   resendAttemptId?: string
   topicId?: string
   branchId?: string | null
+  contentMirror: boolean
 }
 
 export interface StreamWriteSchedulerOptions {
@@ -65,6 +74,8 @@ export interface StreamWriteSchedulerOptions {
 interface PendingWrite {
   /** Latest update seen for this block (leading already written or trailing withheld). */
   latestUpdate: any
+  /** Trusted content-mirror election recorded with `latestUpdate` (never inferred). */
+  mirrorEligible: boolean
   /** True while a trailing update is withheld inside the throttle window. */
   dirty: boolean
   /** Timestamp of the last performed DB write (leading or trailing). */
@@ -124,20 +135,25 @@ export class StreamWriteScheduler {
    * update and mark the block dirty — the shared timer fires the trailing
    * write with the latest state once the window elapses. Every write carries
    * this execution's bound attempt/barrier/route/mirror-gate — there is no
-   * per-call override.
+   * per-call override of those.
+   *
+   * `mirrorEligible` is the caller's trusted content-mirror election for the
+   * exact update being scheduled (latest-wins: it is stored together with
+   * `latestUpdate`). It is never derived here; omitted means ordinary write.
    */
-  schedule = (id: string, blockUpdate: any): void => {
+  schedule = (id: string, blockUpdate: any, mirrorEligible: boolean = false): void => {
     if (this.disposed) {
       return
     }
     const now = Date.now()
     const existing = this.pending.get(id)
     if (!existing) {
-      this.pending.set(id, { latestUpdate: blockUpdate, dirty: false, lastWriteAt: now })
+      this.pending.set(id, { latestUpdate: blockUpdate, mirrorEligible, dirty: false, lastWriteAt: now })
       this.writeNow(id, blockUpdate)
       return
     }
     existing.latestUpdate = blockUpdate
+    existing.mirrorEligible = mirrorEligible
     if (now - existing.lastWriteAt >= this.throttleMs) {
       existing.dirty = false
       existing.lastWriteAt = now
@@ -278,6 +294,9 @@ export class StreamWriteScheduler {
     const shouldMirrorGate = this.isLoaded
     const topicId = this.topicId
     const branchId = this.branchId
+    // Trusted election of this exact pending update; never inferred from the
+    // payload shape here.
+    const contentMirror = entry.mirrorEligible === true
 
     if (entry.rafId !== undefined) {
       cancelAnimationFrame(entry.rafId)
@@ -311,7 +330,7 @@ export class StreamWriteScheduler {
 
     let write: Promise<unknown> | unknown
     try {
-      write = this.performWrite(id, blockUpdate, { resendAttemptId, topicId, branchId })
+      write = this.performWrite(id, blockUpdate, { resendAttemptId, topicId, branchId, contentMirror })
     } catch (error) {
       // A synchronously throwing persistence callback becomes a rejected
       // write: same path as an async rejection below — tracked on the

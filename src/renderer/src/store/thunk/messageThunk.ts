@@ -841,10 +841,13 @@ const fetchAndProcessAssistantResponseImpl = async (
     // (never the active route re-resolved at write time).
     branchId: execRoute,
     isLoaded: isExecLoaded,
-    // Trusted intermediate content seam: the scheduler only delivers
-    // non-terminal content deltas (block transitions/terminal checkpoints
-    // flush through the atomic paths), so Main persists without effects.
-    performWrite: writeStreamContentMirror,
+    // Trusted streaming block-write seam: the scheduler forwards the
+    // BlockManager-elected `contentMirror` flag of each delta, so only a
+    // provable content-only non-terminal patch of a mirror-eligible block
+    // rides Main's effect-free path. Every other delta (tool arguments,
+    // citations, attachments, terminal/structured patches) persists
+    // ordinarily and publishes its Main effects.
+    performWrite: writeStreamBlockWrite,
     mirrorToRedux: (id, blockUpdate, mirrorTopicId) => {
       const mirrorAction = markClosureContentMirror(updateOneBlock({ id, changes: blockUpdate }))
       // Scoped ownership + trusted content-mirror marker: the centralized
@@ -871,7 +874,8 @@ const fetchAndProcessAssistantResponseImpl = async (
       topicId,
       barrier: writeBarrier,
       executionState,
-      throttledBlockUpdate: (id: string, blockUpdate: any) => writeScheduler.schedule(id, blockUpdate),
+      throttledBlockUpdate: (id: string, blockUpdate: any, mirrorEligible?: boolean) =>
+        writeScheduler.schedule(id, blockUpdate, mirrorEligible === true),
       flushAllThrottledUpdates: () => writeScheduler.flushAll(),
       cancelThrottledBlockUpdate: (id: string) => writeScheduler.cancel(id),
       drainMirrors: () => writeScheduler.drainMirrors(),
@@ -4810,7 +4814,9 @@ export const updateMessage = async (
     // re-resolved; only an absent route falls back to the active route.
     const route = branchId === undefined ? activeRouteOf(store.getState, topicId) : branchId
     await dbService.updateMessage(topicId, messageId, updates, resendAttemptId, route, options)
-    store.dispatch(newMessagesActions.updateMessage({ topicId, messageId, updates }))
+    // Same-ack projection: the data source already consumed this write's Main
+    // effects, so the row publication must not bump closure again.
+    store.dispatch(withAuthorityHandled(newMessagesActions.updateMessage({ topicId, messageId, updates })))
     logger.silly('Updated message via DbService', { topicId, messageId })
   } catch (error) {
     logger.error('Failed to update message:', { topicId, messageId, error })
@@ -4843,18 +4849,20 @@ export const updateSingleBlock = async (
 }
 
 /**
- * Single owner of the trusted streaming content-mirror write.
+ * Single owner of the streaming block-write seam used by both schedulers.
  *
- * Only the two `StreamWriteScheduler` construction sites (ordinary execution
- * and IM channel stream) write through this seam. The scheduler delivers
- * strictly non-terminal content deltas — block transitions and terminal
- * checkpoints flush through the atomic paths — so Main persists this patch
- * normally and publishes no mutation effects. Ordinary writes, stream
- * wrappers, and terminal checkpoints call `updateSingleBlock` /
- * `updateMessageAndBlocks` directly and never set the marker; nothing infers
- * it from diagnostics.
+ * The scheduler forwards the trusted content-mirror election of the exact
+ * pending delta (`target.contentMirror`), and only `BlockManager` computes
+ * that — from the block type it owns and the patch keys it received. Eligible
+ * deltas (a mirror-eligible content block type, content-only non-terminal
+ * patch) ride Main's exempt path and publish no mutation effects. Everything
+ * else — tool argument streaming, citation metadata, image/file attachment
+ * state, terminal statuses, type/structural patches, unknown block types — is
+ * an ordinary `updateSingleBlock` (no marker), so Main persists it and stamps
+ * and returns its effects. Nothing infers eligibility here, and never from
+ * stream diagnostics.
  */
-export const writeStreamContentMirror = (
+export const writeStreamBlockWrite = (
   id: string,
   blockUpdate: Partial<MessageBlock>,
   target: ResolvedWriteTarget
@@ -4865,7 +4873,7 @@ export const writeStreamContentMirror = (
     undefined,
     target.resendAttemptId,
     target.topicId ? { topicId: target.topicId, branchId: target.branchId } : undefined,
-    { contentMirror: true }
+    target.contentMirror === true ? { contentMirror: true } : undefined
   )
 
 /**
@@ -5100,9 +5108,10 @@ export const setupChannelStream = (
     topicId,
     branchId: null,
     isLoaded: channelIsLoaded,
-    // Same trusted intermediate-content seam as the ordinary execution
-    // scheduler: channel stream deltas publish no mutation effects.
-    performWrite: writeStreamContentMirror,
+    // Same trusted streaming block-write seam as the ordinary execution
+    // scheduler: only the BlockManager-elected content-only delta publishes no
+    // mutation effects; everything else persists and stamps ordinarily.
+    performWrite: writeStreamBlockWrite,
     mirrorToRedux: (id, blockUpdate, mirrorTopicId) => {
       const mirrorAction = markClosureContentMirror(updateOneBlock({ id, changes: blockUpdate }))
       store.dispatch(mirrorTopicId ? withClosureTopics(mirrorAction, mirrorTopicId) : mirrorAction)
@@ -5117,7 +5126,8 @@ export const setupChannelStream = (
     topicId,
     barrier: channelBarrier,
     executionState: channelExecutionState,
-    throttledBlockUpdate: (id: string, blockUpdate: any) => channelScheduler.schedule(id, blockUpdate),
+    throttledBlockUpdate: (id: string, blockUpdate: any, mirrorEligible?: boolean) =>
+      channelScheduler.schedule(id, blockUpdate, mirrorEligible === true),
     flushAllThrottledUpdates: () => channelScheduler.flushAll(),
     cancelThrottledBlockUpdate: (id: string) => channelScheduler.cancel(id),
     drainMirrors: () => channelScheduler.drainMirrors()

@@ -19,6 +19,8 @@
  * slice module (whose action creators are widely mocked in tests).
  */
 
+import { CONTENT_MIRROR_PATCH_KEYS, CONTENT_MIRROR_TERMINAL_STATUSES } from '@shared/chatDb/contentMirror'
+
 /** Explicit topic ownership for closure invalidation, carried in `action.meta`. */
 export const CLOSURE_TOPIC_IDS_META_KEY = 'closureTopicIds' as const
 
@@ -72,14 +74,7 @@ export const CLOSURE_AUTHORITY_HANDLED_META_KEY = 'closureInvalidationHandled' a
  * further gated to non-terminal values below; terminal SUCCESS/ERROR always
  * invalidates even with the marker. `type` transitions are never exempt.
  */
-export const CONTENT_MIRROR_ALLOWED_KEYS: ReadonlySet<string> = new Set([
-  'content',
-  'status',
-  'thinking_millsec',
-  'citationReferences'
-])
-
-const CONTENT_MIRROR_TERMINAL_STATUSES: ReadonlySet<string> = new Set(['success', 'error'])
+export const CONTENT_MIRROR_ALLOWED_KEYS: ReadonlySet<string> = CONTENT_MIRROR_PATCH_KEYS
 
 /** Single topic, many topics, or unknown (null/undefined/empty -> global fallback). */
 export type ClosureTopicOwnership = string | readonly string[] | null | undefined

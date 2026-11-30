@@ -189,17 +189,24 @@ MA 87→41/51，Outline 28→5/5。
   append/update legacy ACK 移除，不在生产或测试中永久双携。
 - effect set 只有 `scope: 'topics'` 与非空、去重、排序后的 `topicIds`，没有 revision。
   source topic 回显在 value 中时，shared validator 要求它出现在每个 set 中。
-- `contentMirror?: boolean` 是请求显式选项；只有严格 `true` 可豁免。shared 对
-  update-single-block 的 mirror patch 执行 closed-key / non-terminal / no-type 校验；
-  Main 在写事务内对 update-blocks / update-single-block 的 pre/post row 再次校验：
-  已存在、不 reparent、不重排、不重建、type 不变、非 attachment/structured、pre/post
-  均非 terminal，且除允许的 streaming 字段外所有 scalar/overflow 字段不变。
-  失败抛错并回滚，success envelope 不含 effects。`false` 与省略都走普通 stamping。
+- `contentMirror?: boolean` 是请求显式选项；只有严格 `true` 可豁免。豁免规则只有一个
+  来源 `packages/shared/chatDb/contentMirror.ts`：正值允许表 block type（`main_text` /
+  `thinking`）、closed key set（`content`/`status`/`thinking_millsec`/`citationReferences`）、
+  非 terminal status、无 `type` 变更。renderer 只有知道 block type 的 BlockManager
+  增量调用点可以选举；streamDiag / 负载形状一律不推断。tool/citation/image/file 的
+  参数或附件增量、terminal、结构 key 全部走普通写（持久化并 stamp effects）。
+  shared 对 update-single-block 的 mirror patch 执行上述 request gate；Main 在写事务内
+  再对 update-blocks / update-single-block 的 pre/post row 校验：已存在、不 reparent、
+  不重排、不重建、type 不变且命中同一正值允许表、pre/post 均非 terminal，且除允许的
+  streaming 字段外所有 scalar/overflow 字段不变。失败抛错并回滚，success envelope
+  不含 effects。`false` 与省略都走普通 stamping。
 - intermediate stream frame 不产生 structure；普通 block 内容写始终产生 closure，
   仅 file/image preview 相关写追加 navigation。block add/delete 不修改 segment membership。
 - `captureAffectedTopicIds` 在事务前读取 source 的 live transitive reference closure；
   读取失败转成 mutation failure，零写入、零 effects。唯一新增 reference 关系的
-  `createReferencedTopic` 将新 target 作为 extra 加入 pre-commit union。
+  `createReferencedTopic` 将新 target 作为 extra 加入 pre-commit union。mirror 写不携带
+  effects，因此显式跳过这次 pre-tx union（不因 reference 读失败而失败）；in-tx mirror
+  gate 仍必须执行，非法请求零写入。普通写保持上述 fail-closed 语义。
   source 删除后 relation 仍保留（`source_topic_id` 不是 FK），因此 hard-delete 后
   IPC 仍可解析并通知既有 target。
 - 所有 covered channel 由 shared result validator 强制 required/allowed sets；

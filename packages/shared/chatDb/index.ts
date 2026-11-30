@@ -330,3 +330,11 @@ export {
   validateContentMirrorPatch,
   validateMutationEffectsForChannel
 } from './contracts'
+
+// Trusted streaming content-mirror boundary (single rule source: renderer election + Main gate)
+export {
+  CONTENT_MIRROR_ELIGIBLE_BLOCK_TYPES,
+  CONTENT_MIRROR_PATCH_KEYS,
+  CONTENT_MIRROR_TERMINAL_STATUSES,
+  isTrustedContentMirrorPatch
+} from './contentMirror'

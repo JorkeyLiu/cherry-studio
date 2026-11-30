@@ -13,6 +13,7 @@
  * - No Electron, Node, Drizzle, or SQLite imports.
  */
 
+import { CONTENT_MIRROR_PATCH_KEYS, CONTENT_MIRROR_TERMINAL_STATUSES } from './contentMirror'
 import type {
   AppendMessageRequest,
   BranchMessagesToTopicRequest,
@@ -950,30 +951,13 @@ function validateStreamWriteDiagnostics(diagnostics: unknown, at = 'request.diag
 }
 
 /**
- * Wire keys a trusted streaming content-mirror patch may carry.
- *
- * Mirrors the renderer `CONTENT_MIRROR_ALLOWED_KEYS` at the wire boundary:
- * text content plus the two display-metadata keys the scheduler mirrors.
- * `status` is further gated to non-terminal values below; `type`
- * transitions are never exempt (rejected outright).
- */
-const CONTENT_MIRROR_PATCH_KEYS: ReadonlySet<string> = new Set([
-  'content',
-  'status',
-  'thinking_millsec',
-  'citationReferences'
-])
-
-/** Terminal block statuses a mirror marker can never authorize. */
-const CONTENT_MIRROR_TERMINAL_STATUSES: ReadonlySet<string> = new Set(['success', 'error'])
-
-/**
  * Validate a trusted content-mirror block patch (request boundary).
  *
- * Closed key set + non-terminal status + no `type` transition. Attachment or
- * membership structure can never ride the exempt path: `type` is rejected
- * here, and Main additionally verifies the resolved row is not an
- * attachment/structured block and that its type is unchanged in-transaction.
+ * Closed key set + non-terminal status + no `type` transition, using the
+ * single rule source in `./contentMirror`. Attachment or membership structure
+ * can never ride the exempt path: `type` is rejected here, and Main
+ * additionally verifies the resolved row is a mirror-eligible content block
+ * (shared allowlist) and that its type is unchanged in-transaction.
  * Ordinary (non-mirror) patches skip this gate entirely.
  */
 export function validateContentMirrorPatch(updates: JsonObject, at = 'request.updates'): void {

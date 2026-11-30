@@ -123,7 +123,11 @@ import type {
   UpdateSegmentMetadataRequest,
   UpsertSegmentRequest
 } from '@shared/chatDb'
-import { withMutationEffects } from '@shared/chatDb'
+import {
+  CONTENT_MIRROR_ELIGIBLE_BLOCK_TYPES,
+  CONTENT_MIRROR_TERMINAL_STATUSES,
+  withMutationEffects
+} from '@shared/chatDb'
 import { elapsedMs, MAX_APPEND_DIAGNOSTIC_LOGS } from '@shared/diagnostics/sendTiming'
 import { isStableBlockStatus, isStableMessageStatus, isUnsupportedBlockForSync } from '@shared/sync'
 import { applyTopicSyncDefaults } from '@shared/sync'
@@ -338,21 +342,6 @@ export interface BlockRouteContext {
 // ---------------------------------------------------------------------------
 // Conditional usage-estimate source (optional display metadata)
 // ---------------------------------------------------------------------------
-
-/**
- * Content-mirror and preview block-type sets (projection stamping).
- * Block types that can never ride the content-mirror exempt path: their
- * canonical payload lives outside the allowlisted string `content` column
- * (binary/structured), so a mirror write could silently move preview or
- * membership state. Mirrors `isUnsupportedBlockForSync`'s type set.
- */
-const MIRROR_EXCLUDED_BLOCK_TYPES: ReadonlySet<string> = new Set(['tool', 'file', 'image', 'video', 'citation'])
-
-/**
- * Terminal block statuses a mirror marker can never authorize. Mirrors the
- * shared `validateContentMirrorPatch` terminal rule at the request boundary.
- */
-const MIRROR_TERMINAL_STATUSES: ReadonlySet<string> = new Set(['success', 'error'])
 
 /**
  * Scalar block columns a trusted content mirror may rewrite: the streaming
@@ -9169,7 +9158,12 @@ export class ChatDbAggregateService {
       // envelope effects (verified content-only/non-terminal in-tx below).
       updateBlocksMirror = options?.contentMirror === true
       const updateBlocksTopicId = guardCtx.topicId ?? blockOwnerRoute?.topicId ?? ''
-      updateBlocksStampIds = updateBlocksTopicId.length > 0 ? this.captureAffectedTopicIds([updateBlocksTopicId]) : []
+      // A mirror write carries no effects, so topic-id capture (which reads
+      // reference targets and fails closed) must not gate it.
+      updateBlocksStampIds =
+        updateBlocksMirror || updateBlocksTopicId.length === 0
+          ? []
+          : this.captureAffectedTopicIds([updateBlocksTopicId])
       const syncCtx = this.syncCtxForTopic(
         'updateBlocks',
         guardCtx.topicId ?? blockOwnerRoute?.topicId ?? '',
@@ -9476,8 +9470,12 @@ export class ChatDbAggregateService {
       const singleOwnerRoute = this.resolveBlockOwnerRouteByIds([blockId])
       updateSingleBlockMirror = options?.contentMirror === true
       const updateSingleBlockTopicId = guardCtx.topicId ?? singleOwnerRoute?.topicId ?? ''
+      // Mirror writes carry no effects: skip reference-target capture (it
+      // fails closed) rather than discarding ids it may never need.
       updateSingleBlockStampIds =
-        updateSingleBlockTopicId.length > 0 ? this.captureAffectedTopicIds([updateSingleBlockTopicId]) : []
+        updateSingleBlockMirror || updateSingleBlockTopicId.length === 0
+          ? []
+          : this.captureAffectedTopicIds([updateSingleBlockTopicId])
       const syncCtx = this.syncCtxForTopic(
         'updateSingleBlock',
         guardCtx.topicId ?? singleOwnerRoute?.topicId ?? '',
@@ -13697,9 +13695,10 @@ export class ChatDbAggregateService {
    * - the id pre-exists (mirror never creates),
    * - no reparenting (`messageId` unchanged) and no reorder (`sortOrder`
    *   unchanged) and no recreation (`createdAt` unchanged),
-   * - the type is unchanged and never an attachment/structured type
-   *   (`tool`/`file`/`image`/`video`/`citation`), whose payload is not the
-   *   allowlisted string `content` alone,
+   * - the type is unchanged and is one of the shared mirror-eligible content
+   *   types (`main_text`/`thinking`): every other type (attachment, structured,
+   *   tool, citation, unknown) keeps the ordinary write path and its payload is
+   *   not the allowlisted string `content` alone,
    * - pre- and post-status are both non-terminal (`success`/`error` never
    *   ride the exempt path; mirrors the shared `validateContentMirrorPatch`
    *   terminal rule at the request boundary).
@@ -13715,7 +13714,7 @@ export class ChatDbAggregateService {
     if (post.type !== pre.type) {
       throw new ChatDbValidationError(`${at} must not change block type`)
     }
-    if (MIRROR_EXCLUDED_BLOCK_TYPES.has(pre.type ?? '')) {
+    if (!CONTENT_MIRROR_ELIGIBLE_BLOCK_TYPES.has(pre.type ?? '')) {
       throw new ChatDbValidationError(`${at} of type "${pre.type}" must not ride the mirror path`)
     }
     if ((pre.sortOrder ?? null) !== (post.sortOrder ?? null)) {
@@ -13724,10 +13723,10 @@ export class ChatDbAggregateService {
     if ((pre.createdAt ?? null) !== (post.createdAt ?? null)) {
       throw new ChatDbValidationError(`${at} must not recreate rows`)
     }
-    if (typeof pre.status === 'string' && MIRROR_TERMINAL_STATUSES.has(pre.status)) {
+    if (typeof pre.status === 'string' && CONTENT_MIRROR_TERMINAL_STATUSES.has(pre.status)) {
       throw new ChatDbValidationError(`${at} carries terminal pre-state status "${pre.status}"`)
     }
-    if (typeof post.status === 'string' && MIRROR_TERMINAL_STATUSES.has(post.status)) {
+    if (typeof post.status === 'string' && CONTENT_MIRROR_TERMINAL_STATUSES.has(post.status)) {
       throw new ChatDbValidationError(`${at} must not carry terminal status "${post.status}"`)
     }
     // Content-only adjudication (conservative): every scalar column except
