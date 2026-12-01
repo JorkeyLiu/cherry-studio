@@ -240,7 +240,6 @@ describe('MessageHeader', () => {
     const message = makeMessage('assistant')
     render(<MessageHeader assistant={assistant} message={message} topic={topic} />)
     expect(screen.queryByTestId('model-avatar')).toBeNull()
-    // should render an Avatar with initial J (assistant name first letter)
     expect(document.body.textContent).toContain('J')
   })
 
@@ -251,7 +250,7 @@ describe('MessageHeader', () => {
     expect(document.body.textContent).toContain('g')
   })
 
-  it('indents the headed-first message by the pill width with an ellipsis name (the group shares its band)', () => {
+  it('keeps headed-first assistant header unindented (group name lives vertically in the rail margin)', () => {
     mountGroup(['m1'])
     const model = { id: 'gpt-4o', name: 'GPT-4o', provider: 'openai' } as any
     const message = makeMessage('assistant', { model } as any)
@@ -261,18 +260,11 @@ describe('MessageHeader', () => {
         <MessageHeader assistant={assistant} model={model} message={message} topic={topic} />
       </>
     )
-    // The header starts past the pill's own measured box (a CSS variable the
-    // run host publishes); every other header keeps a zero margin.
     const header = container.querySelector('.message-header') as HTMLElement
-    expect(ownRules(header).some((rule) => rule.includes('var(--seg-head-pill-w'))).toBe(true)
-    // The reserved room narrows this row: the name stays on one line
-    // (ellipsis, full name on `title`) instead of wrapping into a taller
-    // header — the band height never changes with or without a group.
-    const name = container.querySelector('.message-header-username') as HTMLElement
-    expect(name).not.toBeNull()
-    expect(ownRules(name).some((rule) => rule.includes('text-overflow:ellipsis'))).toBe(true)
+    expect(header).not.toBeNull()
+    expect(ownRules(header).some((rule) => rule.includes('var(--seg-head-pill-w'))).toBe(false)
   })
-  it('leaves a headed-first USER bubble header untouched (absolute avatar reserves nothing; the label clamps instead)', () => {
+  it('leaves a headed-first USER bubble header untouched (absolute avatar reserves nothing)', () => {
     bubbleStyleState.isBubbleStyle = true
     mountGroup(['m1'])
     const message = makeMessage('user', { id: 'm1' } as any)
@@ -282,10 +274,6 @@ describe('MessageHeader', () => {
         <MessageHeader assistant={assistant} message={message} topic={topic} />
       </>
     )
-    // Even as the slot run's first message, a user bubble header keeps a zero
-    // indent: its avatar is absolutely positioned and reserves no room — the
-    // bubble body never shrinks for the group (the label clamps to the free
-    // gap instead). Only the in-flow assistant header indents.
     const header = container.querySelector('.message-header') as HTMLElement
     expect(header.classList.contains('user-bubble-header')).toBe(true)
     expect(ownRules(header).some((rule) => rule.includes('var(--seg-head-pill-w'))).toBe(false)
@@ -293,8 +281,6 @@ describe('MessageHeader', () => {
 
   it('leaves a non-headed message untouched (no indent, no ellipsis rules)', () => {
     mountGroup(['m1', 'm2'])
-    // The slot run's first rendered message is m1; this message is m2, so it
-    // is not the pill's band partner even inside the same headed group.
     const message = makeMessage('user', { id: 'm2' } as any)
     const { container } = render(
       <>
@@ -361,5 +347,16 @@ describe('MessageHeader', () => {
     } finally {
       mocks.avatar = previous
     }
+  })
+
+  it('keeps assistant header free of time and tokens (moved to message bottom-right footer)', () => {
+    const model = { id: 'gpt-4o', name: 'GPT-4o', provider: 'openai' } as any
+    const message = makeMessage('assistant', {
+      model,
+      usage: { total_tokens: 71, prompt_tokens: 31, completion_tokens: 40 }
+    } as any)
+    const { container } = render(<MessageHeader assistant={assistant} model={model} message={message} topic={topic} />)
+    expect(container.querySelector('.message-header-info-wrap')).toBeNull()
+    expect(container.querySelector('.message-tokens')).toBeNull()
   })
 })

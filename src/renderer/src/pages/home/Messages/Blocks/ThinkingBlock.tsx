@@ -199,17 +199,25 @@ const ThinkingTimeSeconds = memo(
 )
 
 const CollapseContainer = styled(Collapse)`
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   .ant-collapse-header {
     padding: 0 !important;
+    &:hover {
+      .thinking-title-main {
+        color: var(--color-text-1);
+      }
+      svg {
+        opacity: 1;
+      }
+    }
   }
   .ant-collapse-content-box {
-    padding: 12px 14px 14px !important;
-    background: var(--color-list-item-hover);
-    border-width: 0 0.5px 0.5px 0.5px;
-    border-style: solid;
-    border-color: var(--color-border-soft);
-    border-radius: 0 0 12px 12px;
+    padding: 6px 0 4px 10px !important;
+    background: transparent;
+    border: none;
+    border-left: 1px solid var(--color-border-soft);
+    border-radius: 0;
+    color: var(--color-text-2);
   }
 `
 
@@ -230,8 +238,8 @@ const ActionButton = styled.button`
   opacity: 0.6;
   transition: all 0.3s;
   position: absolute;
-  right: -12px;
-  top: -12px;
+  right: 0;
+  top: -2px;
 
   &:hover {
     opacity: 1;

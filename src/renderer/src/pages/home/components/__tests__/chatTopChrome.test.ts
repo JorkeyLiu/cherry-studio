@@ -99,11 +99,10 @@ describe('chat top-chrome layout contracts', () => {
   it('(3) fade is translucent from the first pixel with no opaque platform', () => {
     const src = codeOnly(overlaySrc())
     expect(src).toMatch(/pointer-events:\s*none/)
-    // Roughly 80% app background at the titlebar top with a denser mid stop
-    // at the band edge, easing to transparent over the unchanged tail.
+    // Roughly 80% app background at the titlebar top easing to transparent
+    // right at the --chat-band edge (no extra tail extension).
     expect(src).toMatch(/color-mix\(in srgb, var\(--color-background\) 80%, transparent\) 0,/)
-    expect(src).toMatch(/color-mix\(in srgb, var\(--color-background\) 48%, transparent\) var\(--chat-band/)
-    expect(src).toMatch(/transparent calc\(var\(--chat-band/)
+    expect(src).toMatch(/transparent var\(--chat-band/)
     // No full-opacity band stop anywhere in the gradient.
     expect(src).not.toMatch(/var\(--color-background\) 0,/)
     expect(src).not.toMatch(/var\(--color-background\) var\(--chat-band/)

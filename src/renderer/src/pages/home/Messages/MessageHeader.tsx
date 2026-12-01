@@ -22,8 +22,6 @@ import { memo, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
-import { useIsHeadedFirstMessage } from './SegmentGroupPresentation'
-
 interface Props {
   message: Message
   // Presentation configuration only (no topics subscription); reads just the
@@ -69,14 +67,6 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
   const isAssistantMessage = message.role === 'assistant'
   const isUserMessage = message.role === 'user'
   const isUserBubbleMessage = isBubbleStyle && isUserMessage && !isMultiSelectMode
-  // The group's label pill shares this message's band when this is the slot
-  // run's first rendered message (single shared slot-first mapping). An
-  // in-flow header row (assistant) indents exactly the pill's measured width
-  // for the avatar/name row. A user bubble message's header is absolutely
-  // positioned and reserves nothing — the bubble body never shrinks for the
-  // group; the LABEL clamps to the free gap instead (see `TopicSegmentLine`) —
-  // so no margin may drag its avatar here.
-  const isHeadedFirst = useIsHeadedFirstMessage(topic.id, message.id) && !isUserBubbleMessage
 
   const username = useMemo(() => removeLeadingEmoji(getUserName()), [getUserName])
   // Missing-assistant fallback reuses the displayed name (model name/message
@@ -92,29 +82,27 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
   }, [isBubbleStyle, isUserMessage, isMultiSelectMode])
 
   return (
-    <Container
-      className={isUserBubbleMessage ? 'message-header user-bubble-header' : 'message-header'}
-      $headedFirst={isHeadedFirst}>
+    <Container className={isUserBubbleMessage ? 'message-header user-bubble-header' : 'message-header'}>
       {isAssistantMessage ? (
         isLocalAi ? (
           <Avatar
             src={avatarSource}
-            size={28}
+            size={35}
             style={{
-              borderRadius: '8px',
-              border: '0.5px solid var(--color-border-soft)',
+              borderRadius: '25%',
+              border: '1px solid var(--color-border-soft)',
               filter: theme === 'dark' ? 'invert(0.05)' : undefined
             }}>
             {avatarName}
           </Avatar>
         ) : model ? (
-          <ModelAvatar model={model} size={28} />
+          <ModelAvatar model={model} size={35} />
         ) : avatarSource ? (
           <Avatar
             src={avatarSource}
-            size={28}
+            size={35}
             style={{
-              borderRadius: '8px',
+              borderRadius: '25%',
               border: 'none',
               filter: theme === 'dark' ? 'invert(0.05)' : undefined
             }}>
@@ -122,16 +110,16 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
           </Avatar>
         ) : (
           <Avatar
-            size={28}
+            size={35}
             style={{
-              borderRadius: '8px',
-              border: '0.5px solid var(--color-border-soft)',
+              borderRadius: '10px',
+              border: '0.5px solid var(--color-border)',
               background:
                 theme === 'dark'
-                  ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.035) 100%)'
-                  : 'linear-gradient(180deg, rgba(0, 0, 0, 0.055) 0%, rgba(0, 0, 0, 0.025) 100%)',
+                  ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.04) 100%)'
+                  : 'linear-gradient(180deg, rgba(0, 0, 0, 0.06) 0%, rgba(0, 0, 0, 0.03) 100%)',
               color: 'var(--color-text-2)',
-              fontSize: '12px',
+              fontSize: '14px',
               fontWeight: 500
             }}>
             {avatarName}
@@ -140,16 +128,16 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
       ) : (
         <>
           {isEmoji(avatar) ? (
-            <EmojiAvatar onClick={() => UserPopup.show()} size={28} fontSize={16}>
+            <EmojiAvatar onClick={() => UserPopup.show()} size={35} fontSize={20}>
               {avatar}
             </EmojiAvatar>
           ) : isDefaultUserAvatar(avatar) ? (
-            <DefaultUserAvatar size={28} onClick={() => UserPopup.show()} testId="message-user-default-avatar" />
+            <DefaultUserAvatar size={35} onClick={() => UserPopup.show()} testId="message-user-default-avatar" />
           ) : (
             <Avatar
               src={avatar}
-              size={28}
-              style={{ borderRadius: '50%', cursor: 'pointer' }}
+              size={35}
+              style={{ borderRadius: '25%', cursor: 'pointer' }}
               onClick={() => UserPopup.show()}
             />
           )}
@@ -171,9 +159,11 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
               </Tooltip>
             )}
           </HStack>
-          <InfoWrap className="message-header-info-wrap text-(--color-text-3) text-[11px]">
-            <MessageTime>{dayjs(message?.updatedAt ?? message.createdAt).format('MM/DD HH:mm')}</MessageTime>
-          </InfoWrap>
+          {!isAssistantMessage && (
+            <InfoWrap className="message-header-info-wrap text-(--color-text-3) text-[11px]">
+              <MessageTime>{dayjs(message?.updatedAt ?? message.createdAt).format('MM/DD HH:mm')}</MessageTime>
+            </InfoWrap>
+          )}
         </UserWrap>
       )}
       {isMultiSelectMode && (
@@ -189,35 +179,14 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
 
 MessageHeader.displayName = 'MessageHeader'
 
-const Container = styled.div<{ $headedFirst?: boolean }>`
+const Container = styled.div`
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   position: relative;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   user-select: none;
-  // Headed-first group message: the label pill shares this band, so the whole
-  // header starts past it. The width is the pill's own measured box on the
-  // run host (0px before it publishes); every other header is untouched.
-  margin-left: ${(props) => (props.$headedFirst ? 'var(--seg-head-pill-w, 0px)' : '0')};
-  // The reserved room narrows this row: keep the name on one line (ellipsis,
-  // full name stays on 'title') instead of wrapping into a taller header.
-  ${(props) =>
-    props.$headedFirst
-      ? `
-    > *:nth-child(2) {
-      min-width: 0;
-      overflow: hidden;
-    }
-    .message-header-username {
-      display: block;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-  `
-      : ''}
 `
 
 const UserWrap = styled.div`
@@ -238,7 +207,7 @@ const InfoWrap = styled.div`
 `
 
 const UserName = styled.span<{ isBubbleStyle?: boolean; theme?: string }>`
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   color: ${(props) => (props.isBubbleStyle && props.theme === 'dark' ? 'white' : 'var(--color-text)')};
 `

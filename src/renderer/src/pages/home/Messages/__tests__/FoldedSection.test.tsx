@@ -185,7 +185,7 @@ describe('FoldedSection', () => {
   describe('shared interaction rail', () => {
     it('uses the one shared line in both states with no private rail styling', async () => {
       const rail = await import('../GroupInteractionRail')
-      expect(rail.INTERACTION_RAIL_LINE_WIDTH_PX).toBe(2)
+      expect(rail.INTERACTION_RAIL_LINE_WIDTH_PX).toBe(1)
       expect(rail.INTERACTION_RAIL_HIT_WIDTH_PX).toBe(8)
       expect(rail.INTERACTION_RAIL_COLLAPSED_HEIGHT_PX).toBe(20)
       expect(rail.InteractionRailLine).toBeDefined()
@@ -197,7 +197,7 @@ describe('FoldedSection', () => {
       expect(document.querySelector('.rail-indicator')).toBeNull()
     })
 
-    it('renders the shared 2px line with an 8px hit target in the collapsed state', () => {
+    it('renders the shared 1px line with an 8px hit target in the collapsed state', () => {
       renderSection({ turnCount: 2 })
       const line = screen.getByTestId('folded-section-rail-line')
       const hit = screen.getByTestId('folded-section-expand-btn')
@@ -882,17 +882,17 @@ describe('FoldedSection', () => {
     it('pins both rail lengths to one shared origin with shared stroke/hit constants', async () => {
       const rail = await import('../GroupInteractionRail')
       const fold = await import('../FoldedSection')
-      expect(rail.INTERACTION_RAIL_LINE_WIDTH_PX).toBe(2)
+      expect(rail.INTERACTION_RAIL_LINE_WIDTH_PX).toBe(1)
       expect(rail.INTERACTION_RAIL_HIT_WIDTH_PX).toBe(8)
       expect(rail.INTERACTION_RAIL_COLLAPSED_HEIGHT_PX).toBe(20)
       expect(fold.FOLD_RAIL_ORIGIN_PX).toBe(8)
       const view = renderToggleable(false)
       const css = styleText()
       // One origin rule for both states, the short collapsed length, and the
-      // shared 2px stroke off the same constants — stylesheet rules, not pixels.
+      // shared 1px stroke off the same constants — stylesheet rules, not pixels.
       expect(css).toContain('top:8px')
       expect(css).toContain('height:20px')
-      expect(css).toContain('width:2px')
+      expect(css).toContain('width:1px')
       view.unmount()
     })
 
@@ -1084,27 +1084,27 @@ describe('FoldedSection', () => {
     it('names the visible-line-edge offset formula in constants', async () => {
       const rail = await import('../GroupInteractionRail')
       const fold = await import('../FoldedSection')
-      expect(rail.INTERACTION_RAIL_LINE_WIDTH_PX).toBe(2)
+      expect(rail.INTERACTION_RAIL_LINE_WIDTH_PX).toBe(1)
       expect(rail.INTERACTION_RAIL_HIT_WIDTH_PX).toBe(8)
       expect(fold.FOLD_RAIL_ORIGIN_PX).toBe(8)
       expect(fold.FOLD_RAIL_BASE_LEFT_PX).toBe(-10)
-      // The base IS the shared outset: the ScrollContainer's own 10px gutter.
+      // The base IS the shared outset: the ScrollContainer's inner rail gutter.
       expect(rail.INTERACTION_RAIL_OUTSET_PX).toBe(10)
       expect(fold.FOLD_RAIL_BASE_LEFT_PX).toBe(-rail.INTERACTION_RAIL_OUTSET_PX)
       expect(fold.FOLD_RAIL_NESTED_INSET_PX).toBe(
         rail.INTERACTION_RAIL_HIT_WIDTH_PX + rail.INTERACTION_RAIL_LINE_WIDTH_PX
       )
-      // Baseline + step lands the nested rail at the shell edge.
-      expect(fold.FOLD_RAIL_BASE_LEFT_PX + fold.FOLD_RAIL_NESTED_INSET_PX).toBe(0)
-      expect(fold.FOLD_HEADER_TEXT_GAP_PX).toBe(8)
-      // Header text = railLeft + visible line width + gap: 0 top-level, 10 nested.
+      // Baseline + step lands the nested rail clear of the group's 8px hit box.
+      expect(fold.FOLD_RAIL_BASE_LEFT_PX + fold.FOLD_RAIL_NESTED_INSET_PX).toBe(-1)
+      expect(fold.FOLD_HEADER_TEXT_GAP_PX).toBe(9)
+      // Header text = railLeft + visible line width + gap: 0 top-level, 9 nested.
       expect(fold.FOLD_RAIL_BASE_LEFT_PX + rail.INTERACTION_RAIL_LINE_WIDTH_PX + fold.FOLD_HEADER_TEXT_GAP_PX).toBe(0)
       expect(
         fold.FOLD_RAIL_BASE_LEFT_PX +
           fold.FOLD_RAIL_NESTED_INSET_PX +
           rail.INTERACTION_RAIL_LINE_WIDTH_PX +
           fold.FOLD_HEADER_TEXT_GAP_PX
-      ).toBe(10)
+      ).toBe(9)
     })
 
     it('keeps the shell at zero padding in both states', () => {
@@ -1133,8 +1133,8 @@ describe('FoldedSection', () => {
       // empty — still nested, rail steps in, bodies untouched.
       const partial = renderSection({ scopeIds: ['seg-1'], rangeScopeIds: [] })
       expect(screen.getByTestId('folded-section-collapsed')).toHaveAttribute('data-fold-nested', 'true')
-      expect(screen.getByTestId('folded-section-railbox')).toHaveStyle({ left: '0px' })
-      expect(screen.getByTestId('folded-section-expand-label')).toHaveStyle({ paddingLeft: '10px' })
+      expect(screen.getByTestId('folded-section-railbox')).toHaveStyle({ left: '-1px' })
+      expect(screen.getByTestId('folded-section-expand-label')).toHaveStyle({ paddingLeft: '9px' })
       partial.unmount()
 
       // rangeScopeIds alone never nests: it lists only whole groups inside.
@@ -1151,8 +1151,8 @@ describe('FoldedSection', () => {
     it('keeps the nested offsets and the shared origin identical in the expanded state', () => {
       renderSection({ isExpanded: true, scopeIds: ['seg-1'] })
       expect(screen.getByTestId('folded-section-expanded')).toHaveAttribute('data-fold-nested', 'true')
-      expect(screen.getByTestId('folded-section-railbox')).toHaveStyle({ left: '0px' })
-      expect(screen.getByTestId('folded-section-expand-label')).toHaveStyle({ paddingLeft: '10px' })
+      expect(screen.getByTestId('folded-section-railbox')).toHaveStyle({ left: '-1px' })
+      expect(screen.getByTestId('folded-section-expand-label')).toHaveStyle({ paddingLeft: '9px' })
       expect(screen.getByTestId('folded-section-gutter-rail')).toBeInTheDocument()
       // The browse-view body wrapper adds no transverse shift of its own.
       const wrapper = screen.getByTestId('child-message').parentElement as HTMLElement

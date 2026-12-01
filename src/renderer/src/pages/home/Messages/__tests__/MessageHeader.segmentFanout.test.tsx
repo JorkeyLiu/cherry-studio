@@ -280,23 +280,20 @@ function headedHeaderIds(): string[] {
   })
 }
 
-describe('MessageHeader headed-first eligibility fanout', () => {
+describe('MessageHeader segment isolation (vertical margin label leaves headers unindented)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     for (const id of Object.keys(mocks.avatarRenders)) delete mocks.avatarRenders[id]
   })
 
-  it('ordinary tail append re-renders no mounted header and keeps the heading', () => {
+  it('ordinary tail append re-renders no mounted header and leaves headers unindented', () => {
     const store = makeStore()
     seedLoadedWindow(store)
     store.dispatch(replaceSegmentsForTopic({ topicId: TOPIC_ID, segments: [segmentOf(['m1', 'm2'])] }))
     renderStack(store, 'm1')
 
-    // Mount settles with one catch-up commit for the head only: the run registers
-    // in a parent layout effect, after the header's first commit. Everything else
-    // commits once, and a later parent re-render must not touch them.
-    expect(renderCounts()).toEqual({ m1: 2, m2: 1, m3: 1, m4: 1, m5: 1, m6: 1 })
-    expect(headedHeaderIds()).toEqual(['m1'])
+    expect(renderCounts()).toEqual({ m1: 1, m2: 1, m3: 1, m4: 1, m5: 1, m6: 1 })
+    expect(headedHeaderIds()).toEqual([])
     resetRenders()
 
     const idsBeforeAppend = store.getState().messages.messageIdsByTopic[TOPIC_ID]
@@ -314,15 +311,14 @@ describe('MessageHeader headed-first eligibility fanout', () => {
       )
     })
 
-    // The append really happened, with the new-array identity that used to fan out.
     expect(store.getState().messages.messageIdsByTopic[TOPIC_ID]).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'])
     expect(store.getState().messages.messageIdsByTopic[TOPIC_ID]).not.toBe(idsBeforeAppend)
 
     expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
-    expect(headedHeaderIds()).toEqual(['m1'])
+    expect(headedHeaderIds()).toEqual([])
   })
 
-  it('a group created while its slot run is unmounted re-renders nobody; mounting the head re-renders exactly it', () => {
+  it('segment creation and slot mount trigger zero header re-renders', () => {
     const store = makeStore()
     seedLoadedWindow(store)
     const { rerender } = renderStack(store, undefined)
@@ -334,44 +330,37 @@ describe('MessageHeader headed-first eligibility fanout', () => {
     act(() => {
       store.dispatch(replaceSegmentsForTopic({ topicId: TOPIC_ID, segments: [segmentOf(['m3', 'm4'])] }))
     })
-    // Membership became true for m3/m4, but neither is the slot run's first
-    // rendered message yet: the answer did not flip, so nothing re-renders.
     expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
-    expect(headedHeaderIds()).toEqual([])
 
     rerender(stackElement(store, 'm3'))
-    expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 1, m4: 0, m5: 0, m6: 0 })
-    expect(headedHeaderIds()).toEqual(['m3'])
+    expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
+    expect(headedHeaderIds()).toEqual([])
   })
 
-  it('a head identity change flips exactly the two headers involved', () => {
+  it('head identity change triggers zero header re-renders', () => {
     const store = makeStore()
     seedLoadedWindow(store)
     store.dispatch(replaceSegmentsForTopic({ topicId: TOPIC_ID, segments: [segmentOf(['m1', 'm3'])] }))
     const { rerender } = renderStack(store, 'm1')
-
-    expect(headedHeaderIds()).toEqual(['m1'])
     resetRenders()
 
     rerender(stackElement(store, 'm3'))
 
-    expect(headedHeaderIds()).toEqual(['m3'])
-    expect(renderCounts()).toEqual({ m1: 1, m2: 0, m3: 1, m4: 0, m5: 0, m6: 0 })
+    expect(headedHeaderIds()).toEqual([])
+    expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
   })
 
-  it('display-field churn and a value-identical catalog republication propagate to nobody', () => {
+  it('display-field churn and catalog republication propagate to nobody', () => {
     const store = makeStore()
     seedLoadedWindow(store)
     store.dispatch(replaceSegmentsForTopic({ topicId: TOPIC_ID, segments: [segmentOf(['m1', 'm2'])] }))
     renderStack(store, 'm1')
-    expect(headedHeaderIds()).toEqual(['m1'])
     resetRenders()
 
     act(() => {
       store.dispatch(updateSegment({ id: GROUP_ID, changes: { name: 'renamed', color: 'other' } }))
     })
     expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
-    expect(headedHeaderIds()).toEqual(['m1'])
 
     act(() => {
       store.dispatch(
@@ -382,50 +371,35 @@ describe('MessageHeader headed-first eligibility fanout', () => {
       )
     })
     expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
-    expect(headedHeaderIds()).toEqual(['m1'])
   })
 
-  it('membership replacement and removal update only the header whose answer changed', () => {
+  it('membership replacement and removal leave headers untouched', () => {
     const store = makeStore()
     seedLoadedWindow(store)
     store.dispatch(replaceSegmentsForTopic({ topicId: TOPIC_ID, segments: [segmentOf(['m1', 'm2'])] }))
     const { rerender } = renderStack(store, 'm1')
-    expect(headedHeaderIds()).toEqual(['m1'])
     resetRenders()
 
-    // m1 leaves the group while the slot run still starts at m1: its membership
-    // fails closed, so the heading moves away — and only m1 re-renders.
     act(() => {
       store.dispatch(replaceSegmentsForTopic({ topicId: TOPIC_ID, segments: [segmentOf(['m2', 'm4'])] }))
     })
-    expect(headedHeaderIds()).toEqual([])
-    expect(renderCounts()).toEqual({ m1: 1, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
-
-    // The head resolves on m2 next (route rebase / head first-member change).
     rerender(stackElement(store, 'm2'))
-    expect(headedHeaderIds()).toEqual(['m2'])
-    expect(renderCounts()).toEqual({ m1: 1, m2: 1, m3: 0, m4: 0, m5: 0, m6: 0 })
-
-    // Dissolving the group fails closed again for exactly the headed message.
     act(() => {
       store.dispatch(removeSegment(GROUP_ID))
     })
     expect(headedHeaderIds()).toEqual([])
-    expect(renderCounts()).toEqual({ m1: 1, m2: 2, m3: 0, m4: 0, m5: 0, m6: 0 })
+    expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
   })
 
-  it('a collapsed browse block heads nobody; expanding heads exactly the first rendered message', () => {
+  it('collapsed browse block toggle leaves mounted headers untouched', () => {
     const store = makeStore()
     seedLoadedWindow(store)
     store.dispatch(replaceSegmentsForTopic({ topicId: TOPIC_ID, segments: [segmentOf(['m1', 'm2'])] }))
     const { rerender } = renderStack(store, null)
-
-    expect(renderCounts()).toEqual({ m1: 1, m2: 1, m3: 1, m4: 1, m5: 1, m6: 1 })
-    expect(headedHeaderIds()).toEqual([])
     resetRenders()
 
     rerender(stackElement(store, 'm2'))
-    expect(headedHeaderIds()).toEqual(['m2'])
-    expect(renderCounts()).toEqual({ m1: 0, m2: 1, m3: 0, m4: 0, m5: 0, m6: 0 })
+    expect(headedHeaderIds()).toEqual([])
+    expect(renderCounts()).toEqual({ m1: 0, m2: 0, m3: 0, m4: 0, m5: 0, m6: 0 })
   })
 })

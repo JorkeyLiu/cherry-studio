@@ -849,8 +849,11 @@ const MessageMenubarInner: FC<Omit<Props, 'assistant'> & { assistant: MessageAss
     <>
       {showMessageTokens && (
         <FooterMetadata className="message-footer-metadata">
-          {isUserBubbleStyleMessage && (
+          {(isUserBubbleStyleMessage || isAssistantMessage) && (
             <MessageTime>{dayjs(message?.updatedAt ?? message.createdAt).format('MM/DD HH:mm')}</MessageTime>
+          )}
+          {(isAssistantMessage || isUserBubbleStyleMessage) && message.usage && (
+            <MetadataDot aria-hidden="true">·</MetadataDot>
           )}
           <MessageTokens message={message} />
         </FooterMetadata>
@@ -877,7 +880,7 @@ const MessageMenubarInner: FC<Omit<Props, 'assistant'> & { assistant: MessageAss
 const FooterMetadata = styled.div`
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   height: 26px;
   line-height: 26px;
   min-width: 0;
@@ -887,6 +890,7 @@ const FooterMetadata = styled.div`
     align-items: center;
     height: 26px;
     line-height: 26px;
+    opacity: 0.72;
   }
 `
 
@@ -896,6 +900,17 @@ const MessageTime = styled.div`
   height: 26px;
   line-height: 26px;
   color: var(--color-text-3);
+  opacity: 0.72;
+`
+
+const MetadataDot = styled.span`
+  flex-shrink: 0;
+  font-size: 10px;
+  height: 26px;
+  line-height: 26px;
+  color: var(--color-text-3);
+  opacity: 0.72;
+  user-select: none;
 `
 
 const MenusBar = styled.div`

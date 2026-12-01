@@ -147,8 +147,8 @@ ul {
 
 .bubble:not(.multi-select-mode) .message-user .message-header.user-bubble-header {
   position: absolute;
-  top: calc(8px + (1lh + 20px) / 2);
-  right: 12px;
+  top: calc(10px + (1lh + 20px) / 2);
+  right: 10px;
   transform: translateY(-50%);
   margin-bottom: 0;
   z-index: 1;
@@ -177,13 +177,7 @@ ul {
     bubble's own 46px + 45px side margins so the capped outer box never runs
     offscreen. The % terms resolve against the message column (the flex
     parent). ONE continuous formula, so there is no width switch and no
-    jump while the reading column resizes: narrow columns approach
-    near-full available width (100% - 91px binds below ~455px), wide
-    columns settle at the 80% reading proportion, and very wide columns
-    stop at 42rem. Grouped and ungrouped bubbles share this rule's `width`
-    and cap; the paired rule below adds only a max-width cap, so grouping
-    can narrow a bubble but never widen or re-place it, and the group label
-    clamps to the free gap instead (see `TopicSegmentLine`). */
+    jump while the reading column resizes. */
   width: fit-content;
   min-width: 0;
   box-sizing: border-box;
@@ -197,10 +191,7 @@ body[theme-mode='light'] .bubble:not(.multi-select-mode) .message-user .message-
 }
 /* Paired group-first user row: bubble + label share one measured frame
    (resolvePairedWidths). The paired result is the bubble's MAX-WIDTH only — the
-   bubble keeps its own `width: fit-content` and the generic cap above, so the
-   budget can narrow a long bubble but never widen or re-place a short one.
-   The generic cap is intersected here (same containing block, same formula)
-   so a column resize keeps clamping the pair to the reading width. */
+   bubble keeps its own `width: fit-content` and the generic cap above. */
 .bubble:not(.multi-select-mode) [data-paired-group='true'] .message-user .message-content-container {
   max-width: min(var(--paired-bubble-max-w), 42rem, calc(100% - 91px), 80%);
   min-width: 0;
@@ -216,7 +207,6 @@ body[theme-mode='light'] .bubble:not(.multi-select-mode) .message-user .message-
 
 .bubble:not(.multi-select-mode) .message-user .MessageFooter {
   margin-top: 2px;
-  align-self: self-end;
   margin-right: 45px;
 }
 

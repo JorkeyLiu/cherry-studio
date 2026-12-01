@@ -2,20 +2,28 @@
 
 exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
 .c0 {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .c0 .ant-collapse-header {
   padding: 0!important;
 }
 
+.c0 .ant-collapse-header:hover .thinking-title-main {
+  color: var(--color-text-1);
+}
+
+.c0 .ant-collapse-header:hover svg {
+  opacity: 1;
+}
+
 .c0 .ant-collapse-content-box {
-  padding: 12px 14px 14px!important;
-  background: var(--color-list-item-hover);
-  border-width: 0 0.5px 0.5px 0.5px;
-  border-style: solid;
-  border-color: var(--color-border-soft);
-  border-radius: 0 0 12px 12px;
+  padding: 6px 0 4px 10px!important;
+  background: transparent;
+  border: none;
+  border-left: 1px solid var(--color-border-soft);
+  border-radius: 0;
+  color: var(--color-text-2);
 }
 
 .c1 {
@@ -35,8 +43,8 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   opacity: 0.6;
   transition: all 0.3s;
   position: absolute;
-  right: -12px;
-  top: -12px;
+  right: 0;
+  top: -2px;
 }
 
 .c2:hover {

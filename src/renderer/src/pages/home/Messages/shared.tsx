@@ -24,18 +24,14 @@ import { COMPOSER_FLOATING_CONTROL_BAND_PX } from './composerFloatingBand'
 export const ScrollContainer = styled.div`
   display: flex;
   flex-direction: column;
-  width: 100%;
-  max-width: 820px;
-  margin: 0 auto;
-  box-sizing: border-box;
   // Top safe area: the overlay titlebar paints no flow height, so the flow
   // clears the band plus the fade tail from inside, both derived from the
   // --chat-band published on #chat-main (fullscreen-aware). Sides/tail
-  // unchanged (FoldedSection pins side 10px; tail is the floating composer
-  // overlay height plus the existing control band, published as
-  // --composer-tail-inset on the chat canvas; the fallback is the band alone
-  // so the trigger strip is always reserved, never double-counted).
-  padding: calc(var(--chat-band, var(--navbar-height)) + 24px) 10px var(--composer-tail-inset, ${COMPOSER_FLOATING_CONTROL_BAND_PX}px);
+  // unchanged (left padding keeps room for the 1px rail + vertical group name;
+  // tail is the floating composer overlay height plus the existing control band,
+  // published as --composer-tail-inset on the chat canvas; the fallback is the
+  // band alone so the trigger strip is always reserved, never double-counted).
+  padding: calc(var(--chat-band, var(--navbar-height)) + 24px) 10px var(--composer-tail-inset, ${COMPOSER_FLOATING_CONTROL_BAND_PX}px) 28px;
   .multi-select-mode & {
     padding-bottom: max(60px, var(--composer-tail-inset, ${COMPOSER_FLOATING_CONTROL_BAND_PX}px));
   }

@@ -1,5 +1,3 @@
-import { lightbulbVariants } from '@renderer/utils/motionVariants'
-import { ChevronRight, Lightbulb } from 'lucide-react'
 import { motion } from 'motion/react'
 import React, { useMemo } from 'react'
 import styled from 'styled-components'
@@ -26,20 +24,17 @@ const ThinkingEffect: React.FC<Props> = ({ isThinking, thinkingTimeText, content
   const LINE_HEIGHT = 14
 
   const containerHeight = useMemo(() => {
-    if (!showThinking || messages.length < 1) return expanded ? 34 : 30
-    return Math.min(75, Math.max(messages.length + 1, 2) * LINE_HEIGHT + 25)
+    if (!showThinking || messages.length < 1) return expanded ? 26 : 24
+    return Math.min(72, Math.max(messages.length + 1, 2) * LINE_HEIGHT + 22)
   }, [showThinking, messages.length, expanded])
 
   return (
     <ThinkingContainer
       $compact={isCompactIdle}
+      $thinking={isThinking}
       style={{ height: containerHeight }}
       className={expanded ? 'expanded' : ''}>
-      <LoadingContainer $compact={isCompactIdle}>
-        <motion.div variants={lightbulbVariants} animate={isThinking ? 'active' : 'idle'} initial="idle">
-          <Lightbulb size={13} style={{ transition: 'width,height, 150ms' }} />
-        </motion.div>
-      </LoadingContainer>
+      <RailBar $compact={isCompactIdle} $thinking={isThinking} />
 
       <TextContainer $compact={isCompactIdle}>
         <Title $compact={isCompactIdle} className={!showThinking || !messages.length ? 'showThinking' : ''}>
@@ -71,35 +66,36 @@ const ThinkingEffect: React.FC<Props> = ({ isThinking, thinkingTimeText, content
           </Content>
         )}
       </TextContainer>
-      <ArrowContainer $compact={isCompactIdle} className={expanded ? 'expanded' : ''}>
-        <ChevronRight size={isCompactIdle ? 14 : 16} color="var(--color-text-3)" strokeWidth={1.6} />
-      </ArrowContainer>
     </ThinkingContainer>
   )
 }
 
-const ThinkingContainer = styled.div<{ $compact?: boolean }>`
+const ThinkingContainer = styled.div<{ $compact?: boolean; $thinking?: boolean }>`
   width: ${(props) => (props.$compact ? 'fit-content' : '100%')};
   max-width: 100%;
-  border-radius: ${(props) => (props.$compact ? '9999px' : '12px')};
-  padding: ${(props) => (props.$compact ? '0 10px 0 6px' : '0')};
-  background: var(--color-list-item-hover);
+  padding: 0;
+  background: transparent;
   overflow: hidden;
   position: relative;
   display: flex;
-  align-items: center;
-  border: 0.5px solid var(--color-border-soft);
-  transition:
-    height 150ms ease,
-    border-radius 150ms ease,
-    background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  align-items: ${(props) => (props.$compact || !props.$thinking ? 'center' : 'flex-start')};
+  gap: 8px;
+  border: none;
+  transition: height 150ms ease;
   pointer-events: none;
   user-select: none;
-  &.expanded {
-    border-radius: 12px 12px 0 0;
-    border-bottom-color: transparent;
-  }
+`
+
+const RailBar = styled.span<{ $compact?: boolean; $thinking?: boolean }>`
+  width: 1.5px;
+  height: ${(props) => (props.$compact ? '12px' : '100%')};
+  border-radius: 1px;
+  flex-shrink: 0;
+  background: ${(props) =>
+    props.$thinking ? 'var(--color-primary)' : 'color-mix(in srgb, var(--color-text-3) 38%, transparent)'};
+  transition:
+    background-color 0.16s ease,
+    height 150ms ease;
 `
 
 const Title = styled.div<{ $compact?: boolean }>`
@@ -107,20 +103,22 @@ const Title = styled.div<{ $compact?: boolean }>`
   inset: ${(props) => (props.$compact ? 'auto' : '0 0 auto 0')};
   display: flex;
   align-items: center;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 14px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--color-text-2);
-  padding: ${(props) => (props.$compact ? '0 4px 0 2px' : '8px 0')};
+  padding: ${(props) => (props.$compact ? '0' : '5px 0')};
   white-space: nowrap;
   z-index: 99;
-  transition: padding-top 150ms;
+  transition:
+    color 0.15s ease,
+    padding-top 150ms;
   &.showThinking {
-    padding-top: ${(props) => (props.$compact ? '0' : '8px')};
+    padding-top: ${(props) => (props.$compact ? '0' : '5px')};
   }
 
   .thinking-title-main {
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 14px;
   }
 
@@ -132,27 +130,11 @@ const Title = styled.div<{ $compact?: boolean }>`
   }
 `
 
-const LoadingContainer = styled.div<{ $compact?: boolean }>`
-  width: ${(props) => (props.$compact ? '22px' : '32px')};
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  height: 100%;
-  flex-shrink: 0;
-  position: relative;
-  transition: width 150ms;
-  > div {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-  }
-`
-
 const TextContainer = styled.div<{ $compact?: boolean }>`
   flex: ${(props) => (props.$compact ? '0 1 auto' : '1')};
   min-width: 0;
   height: ${(props) => (props.$compact ? 'auto' : '100%')};
-  padding: ${(props) => (props.$compact ? '0' : '5px 0')};
+  padding: ${(props) => (props.$compact ? '0' : '3px 0')};
   overflow: hidden;
   position: relative;
 `
@@ -184,25 +166,10 @@ const Message = styled.div`
   width: 100%;
   line-height: 14px;
   font-size: 11px;
-  color: var(--color-text-2);
+  color: var(--color-text-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-`
-
-const ArrowContainer = styled.div<{ $compact?: boolean }>`
-  width: ${(props) => (props.$compact ? '18px' : '36px')};
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  height: 100%;
-  flex-shrink: 0;
-  position: relative;
-  color: var(--color-border);
-  transition: transform 150ms;
-  &.expanded {
-    transform: rotate(90deg);
-  }
 `
 
 export default ThinkingEffect

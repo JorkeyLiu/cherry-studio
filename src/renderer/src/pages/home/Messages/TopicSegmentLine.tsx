@@ -20,21 +20,11 @@ import {
   InteractionRailHitTarget,
   InteractionRailLine
 } from './GroupInteractionRail'
-import {
-  bubbleMinPx,
-  genericBubbleCapPx,
-  PAIRED_AXIS_FIXED_PX,
-  PAIRED_GROUP_GAP_PX,
-  resolvePairedWidths
-} from './pairedGroupSizing'
 import { usePairedReadingMin } from './pairedReadingMinContext'
 import { INTERACTION_REGION_SEGMENT_HEADER } from './routeViewportContext'
 import {
   SEGMENT_GROUP_HEADER_HEIGHT_PX,
   SEGMENT_GROUP_PILL_BAND_TOP_PX,
-  SEGMENT_GROUP_PILL_HEIGHT_PX,
-  SEGMENT_GROUP_PILL_LEFT_PX,
-  SEGMENT_GROUP_PILL_MAX_W_PX,
   SEGMENT_GROUP_RAIL_TOP_PX,
   useSegmentGroupGeometry
 } from './SegmentGroupPresentation'
@@ -720,161 +710,25 @@ const TopicSegmentLine: React.FC<TopicSegmentLineProps> = ({ segment, routeSegme
   const railHeight = geometry?.height ?? 0
   const railTop = geometry?.top ?? SEGMENT_GROUP_RAIL_TOP_PX
 
-  // Paired group label+bubble layout — ONE shared budget, same-frame vars.
-  // A is measured on the actual pair axis: pill attached edge
-  // (hostLeft + PILL_LEFT, PILL_LEFT = -8) to the user bubble's right limit
-  // (host right minus the 45px bubble margin and the 10px row inset, counted
-  // once): A = hostWidth - PAIRED_AXIS_FIXED_PX (47).
-  // Intrinsics are deliberate offscreen measures (same component, aria-hidden),
-  // never the allocated-width feedback: full pill capped at 280 for Lp, first
-  // grapheme + ellipsis + chrome for Lm, first text max-content for the bubble.
-  // Both widths come from resolvePairedWidths in the same frame
-  // (--seg-head-pill-w + --seg-head-pill-max-w carry the label,
-  // --paired-bubble-max-w carries the bubble's max-width CAP — never its width,
-  // so the bubble keeps its own fit-content and can only be narrowed); no CSS
-  // separate-cap override may break the budget.
-  // Assistant-first keeps its prior indent path and never pairs with a bubble.
+  // Group labels sit vertically outside the 1px rail in the scroll container's
+  // left margin, so they never claim horizontal room from MessageHeader or
+  // user bubbles. Clear any legacy paired attributes and report no min-width.
   const { reportPairedMin } = usePairedReadingMin()
   useLayoutEffect(() => {
     const pill = pillRef.current
-    if (!pill) return
-    const host = pill.closest('[data-interaction-scope-id]')
-    if (!(host instanceof HTMLElement)) return
-    let observedBody: Element | null = null
-    let observer: ResizeObserver | null = null
-    const firstGraphemeOf = (name: string): string => {
-      try {
-        const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-        const it = seg.segment(name)[Symbol.iterator]()
-        const first = it.next()
-        if (!first.done) return (first.value as { segment: string }).segment
-      } catch {
-        /* fall through */
-      }
-      return Array.from(name)[0] ?? ''
-    }
-    // Offscreen border-box measure of the rendered element (see
-    // `createPairMeasureClone`: the clone carries the source's own computed box
-    // chrome, so a detached clone is not a differently-styled look-alike).
-    const measureOffscreen = (source: HTMLElement, mutate?: (clone: HTMLElement) => void): number => {
-      const clone = createPairMeasureClone(source, mutate)
-      document.body.appendChild(clone)
-      const w = Math.ceil(clone.getBoundingClientRect().width)
-      clone.remove()
-      return w
-    }
-    const publish = () => {
-      const firstMsg = host.querySelector('[data-message-id]')
-      const isUserFirst = firstMsg?.classList.contains('message-user') ?? false
-      if (!isUserFirst) {
-        const fallback = `${Math.ceil(pill.getBoundingClientRect().width)}px`
-        if (host.style.getPropertyValue('--seg-head-pill-w') !== fallback) {
-          host.style.setProperty('--seg-head-pill-w', fallback)
-        }
-        // A group that stops being user-first (renamed/reordered/folded, or an
-        // --paired-bubble-max-w would keep squeezing a message that no longer
-        // shares a budget with the pill.
-        host.style.removeProperty('--seg-head-pill-max-w')
-        host.style.removeProperty('--paired-bubble-max-w')
-        host.style.removeProperty('--paired-gap-w')
-        host.removeAttribute('data-paired-group')
-        reportPairedMin(segment.id, null)
-        return
-      }
-      const Lp = Math.min(SEGMENT_GROUP_PILL_MAX_W_PX, measureOffscreen(pill))
-      const Lm = (() => {
-        const w = measureOffscreen(pill, (clone) => {
-          const nameEl = clone.querySelector('[data-testid="topic-segment-label"] span, span')
-          void nameEl
-          const nameSpan = clone.querySelectorAll('span')[1] ?? clone.querySelector('span')
-          const g = firstGraphemeOf(segment.name || '')
-          if (nameSpan) nameSpan.textContent = `${g}…`
-        })
-        return Math.min(Lp, Math.max(1, w))
-      })()
-      const body = firstMsg?.querySelector('.message-content-container') as HTMLElement | null
-      const rootFont = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-      const minFloor = bubbleMinPx(rootFont)
-      const hostWidth = host.clientWidth || host.getBoundingClientRect().width
-      // The generic long-bubble cap is `min(42rem, calc(100% - 91px), 80%)`, where
-      // `100%` resolves against the rendered content parent of the bubble content
-      // container (row padding/margins already applied), NOT against the row host.
-      // Measure that containing box so the cap and the CSS cap are the same truth.
-      const contentParent = body?.parentElement ?? null
-      let contentColumn = hostWidth
-      if (contentParent) {
-        const parentStyle = getComputedStyle(contentParent)
-        const padX =
-          (Number.parseFloat(parentStyle.paddingLeft) || 0) + (Number.parseFloat(parentStyle.paddingRight) || 0)
-        const measuredColumn = contentParent.clientWidth - padX
-        // Only a laid-out box is a real containing block; otherwise keep the host
-        // width instead of collapsing the cap to zero.
-        if (measuredColumn > 0) contentColumn = measuredColumn
-      }
-      const cap = genericBubbleCapPx(contentColumn, rootFont)
-      let intrinsic = cap
-      if (body) {
-        // `max-content` on a clone that carries the source's own computed box
-        // chrome (padding/border/box-sizing/overflow/gutter) is the border box
-        // the bubble renders at when nothing constrains it. Previously the body
-        // clone kept the styled scroll container's 46px padding and reserved
-        // gutter while losing the rendered 16px padding and the `visible`
-        // overflow, so the "intrinsic" of a short bubble was 20px larger than
-        // the box it renders.
-        intrinsic = measureOffscreen(body, (clone) => {
-          clone.style.width = 'max-content'
-          clone.style.maxWidth = 'none'
-          clone.style.flex = 'none'
-        })
-      }
-      const Bp = Math.min(intrinsic, cap)
-      const Bm = intrinsic <= minFloor ? Bp : Math.min(minFloor, Bp)
-      const A = hostWidth - PAIRED_AXIS_FIXED_PX
-      const r = resolvePairedWidths(A, Lp, Lm, Bp, Bm)
-      const labelStr = `${Math.max(0, r.label).toFixed(2)}px`
-      // The paired result is a CAP, never a width: the bubble keeps its own
-      // `width: fit-content` + generic cap and can only be narrowed by the
-      // shared budget, so grouping can never grow or re-width an unconstrained
-      // short bubble.
-      const bubbleMaxStr = `${Math.max(0, r.bubble).toFixed(2)}px`
-      if (host.style.getPropertyValue('--seg-head-pill-w') !== labelStr) {
-        host.style.setProperty('--seg-head-pill-w', labelStr)
-      }
-      if (host.style.getPropertyValue('--seg-head-pill-max-w') !== labelStr) {
-        host.style.setProperty('--seg-head-pill-max-w', labelStr)
-      }
-      if (host.style.getPropertyValue('--paired-bubble-max-w') !== bubbleMaxStr) {
-        host.style.setProperty('--paired-bubble-max-w', bubbleMaxStr)
-      }
-      if (host.style.getPropertyValue('--paired-gap-w') !== `${PAIRED_GROUP_GAP_PX}px`) {
-        host.style.setProperty('--paired-gap-w', `${PAIRED_GROUP_GAP_PX}px`)
-      }
-      host.setAttribute('data-paired-group', 'true')
-      reportPairedMin(segment.id, r.minPair)
-      const nextBody = body
-      if (nextBody !== observedBody) {
-        if (observedBody && observer) observer.unobserve(observedBody)
-        observedBody = nextBody
-        if (observedBody && observer) observer.observe(observedBody)
-      }
-    }
-    publish()
-    if (typeof ResizeObserver === 'undefined') return
-    observer = new ResizeObserver(publish)
-    observer.observe(pill)
-    observer.observe(host)
-    if (observedBody) observer.observe(observedBody)
-    return () => {
-      observer?.disconnect()
-      observedBody = null
+    const host = pill?.closest('[data-interaction-scope-id]')
+    if (host instanceof HTMLElement) {
       host.style.removeProperty('--seg-head-pill-w')
       host.style.removeProperty('--seg-head-pill-max-w')
       host.style.removeProperty('--paired-bubble-max-w')
       host.style.removeProperty('--paired-gap-w')
       host.removeAttribute('data-paired-group')
+    }
+    reportPairedMin(segment.id, null)
+    return () => {
       reportPairedMin(segment.id, null)
     }
-  }, [segment.id, segment.name, reportPairedMin])
+  }, [segment.id, reportPairedMin])
 
   // Row navigation must never fire from group interactions: the header sits
   // inside the turn wrapper whose click capture selects the turn in edit
@@ -1174,37 +1028,28 @@ const TopicSegmentLine: React.FC<TopicSegmentLineProps> = ({ segment, routeSegme
         onContextMenu={handleGroupContextMenu}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}>
-        {/* 组头标签：唯一一个组头行，位于组首消息处 */}
+        {/* 纵向组名：位于 1px 左侧边线外侧的留白轨道中，不占用消息正文或气泡的横向空间 */}
         <TabContainer
           ref={pillRef}
           $color={color}
           $folded={false}
           $hovered={hovered}
           $expandable={false}
+          $top={railTop}
+          $maxHeight={railHeight > 0 ? Math.max(48, railHeight) : undefined}
           data-testid="topic-segment-label"
           data-segment-folded="false">
           <TabContent>
-            <ColorDot $color={color} $folded={false} />
-            {isEditing ? (
-              <TabInput
-                ref={inlineInputRef}
-                autoFocus
-                size="small"
-                value={editName}
-                onChange={(event) => setEditName(event.target.value)}
-                onPressEnter={() => void commitInlineRename(editName)}
-                onBlur={() => void commitInlineRename(editName)}
-                onKeyDown={handleInlineKeyDown}
-                onClick={stopRowNavigation}
-                data-testid="topic-segment-rename-inline"
-              />
-            ) : (
-              <TabName onClick={canMutateGroup ? startInlineRename : stopRowNavigation} title={segment.name}>
+            {!isEditing && (
+              <TabName
+                $hovered={hovered}
+                onClick={canMutateGroup ? startInlineRename : stopRowNavigation}
+                title={segment.name}>
                 {segment.name}
               </TabName>
             )}
             {displayTurnCount !== undefined && (
-              <TabCount data-testid="topic-segment-count">
+              <TabCount $hovered={hovered} data-testid="topic-segment-count">
                 {t('topicSegment.turns.count', { count: displayTurnCount })}
               </TabCount>
             )}
@@ -1220,7 +1065,7 @@ const TopicSegmentLine: React.FC<TopicSegmentLineProps> = ({ segment, routeSegme
                   }}
                   title={t('topicSegment.rename')}
                   aria-label={t('topicSegment.rename')}>
-                  <Pencil size={12} />
+                  <Pencil size={11} />
                 </TabActionBtn>
                 <ConfirmPopover
                   title={t('topicSegment.dissolve.confirm')}
@@ -1231,13 +1076,30 @@ const TopicSegmentLine: React.FC<TopicSegmentLineProps> = ({ segment, routeSegme
                     title={t('topicSegment.dissolveAction')}
                     aria-label={t('topicSegment.dissolveAction')}
                     onClick={stopRowNavigation}>
-                    <Trash2 size={12} />
+                    <Trash2 size={11} />
                   </TabActionBtn>
                 </ConfirmPopover>
               </>
             ) : null}
           </TabActions>
         </TabContainer>
+
+        {isEditing && (
+          <InlineEditHost $top={railTop}>
+            <TabInput
+              ref={inlineInputRef}
+              autoFocus
+              size="small"
+              value={editName}
+              onChange={(event) => setEditName(event.target.value)}
+              onPressEnter={() => void commitInlineRename(editName)}
+              onBlur={() => void commitInlineRename(editName)}
+              onKeyDown={handleInlineKeyDown}
+              onClick={stopRowNavigation}
+              data-testid="topic-segment-rename-inline"
+            />
+          </InlineEditHost>
+        )}
 
         {/* 组边界：唯一一条连续竖线 */}
         <GroupRail
@@ -1365,43 +1227,35 @@ const GroupRail = styled.div<{ $top: number; $height: number }>`
   isolation: isolate;
 `
 
-const TabContainer = styled.div<{ $color: string; $folded: boolean; $hovered: boolean; $expandable: boolean }>`
- position: absolute;
- // Expanded: the pill sits at the rail's right edge, flush with the first
- // message's own content top (the message container's 10px top padding)
- // instead of owning a row. The pill's own left border joins the rail line
- // directly — no opaque chip crossing the line, no connector stem.
- // Grouping still adds no in-flow height; a user bubble header is absolutely
- // positioned and reserves nothing, so the pill's top always equals the
- // first message's content top and the chrome visually encompasses it.
- top: ${SEGMENT_GROUP_PILL_BAND_TOP_PX}px;
- left: ${SEGMENT_GROUP_PILL_LEFT_PX}px;
- z-index: 1;
- // Collapsed browse view: the row keeps its own 32px, so the pill sits at
- // the row top exactly as before.
- [data-seg-bodies-hidden='true'] & {
-   top: 0;
- }
- display: flex;
- align-items: center;
- gap: 4px;
- height: ${SEGMENT_GROUP_PILL_HEIGHT_PX}px;
- padding: 0 8px 0 6px;
- background: ${(props) =>
-   props.$folded ? 'var(--color-background-soft)' : `color-mix(in srgb, ${props.$color} 10%, var(--color-background))`};
- border: 1px solid
-   ${(props) => (props.$folded ? 'var(--color-border)' : `color-mix(in srgb, ${props.$color} 22%, transparent)`)};
- border-radius: 2px 8px 8px 2px;
- pointer-events: auto;
- white-space: nowrap;
- // The label clamps to the run's own free geometry instead of shrinking the
- // bubble: --seg-head-pill-max-w is the measured gap between this attached
- // edge and the first message's body minus the pill gap (see the publish
- // effect), falling back to the absolute cap before it publishes. Past the
- // max the name truncates (ellipsis, full name on title); the clamp never
- // goes below the minimum usable label width, so the name, its count and
- // the hover rename/dissolve actions always stay mounted and reachable.
- max-width: min(${SEGMENT_GROUP_PILL_MAX_W_PX}px, var(--seg-head-pill-max-w, ${SEGMENT_GROUP_PILL_MAX_W_PX}px));
+const TabContainer = styled.div<{
+  $color: string
+  $folded: boolean
+  $hovered: boolean
+  $expandable: boolean
+  $top?: number
+  $maxHeight?: number
+}>`
+  position: absolute;
+  top: ${(props) => props.$top ?? SEGMENT_GROUP_PILL_BAND_TOP_PX}px;
+  left: -${INTERACTION_RAIL_OUTSET_PX + 16}px;
+  z-index: 1;
+  [data-seg-bodies-hidden='true'] & {
+    top: 0;
+  }
+  width: 14px;
+  ${(props) => (props.$maxHeight ? `max-height: ${props.$maxHeight}px;` : '')}
+  writing-mode: vertical-rl;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  pointer-events: auto;
+  white-space: nowrap;
+  overflow: hidden;
   isolation: isolate;
 
   @media (prefers-reduced-motion: reduce) {
@@ -1409,96 +1263,76 @@ const TabContainer = styled.div<{ $color: string; $folded: boolean; $hovered: bo
   }
 `
 
-// One text row for the pill: the name/word and the count share the SAME text
-// baseline. Centering each item's own line box let the 12px name and the 11px
-// count drift apart — each box centers independently, so the two sizes meet
-// only when the inherited leading happens to yield the same offset — and the
-// pair read as misaligned type instead of one label with a subordinate count.
-// Baseline alignment keeps the 12/11 hierarchy and the 24px pill untouched.
-// The explicit line-height is shared by the row's text so the baseline belongs
-// to this component rather than to the inherited unitless body leading.
 const TabContent = styled.div`
   display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  min-height: 0;
   overflow: hidden;
-  line-height: 16px;
+  line-height: 14px;
 `
 
-/**
- * The group's tint mark: the SAME node in both presentation states, so folding
- * never replaces the chrome element (a replaced node could only ever be
- * committed already faded).
- *
- * Expanded it is the group's own segment color and keeps its `6px` box in the
- * content's row. Folded the group tint is out of context and the dot leaves the
- * LAYOUT (`display: none`, not `opacity: 0`, which would leave the `6px` box and
- * the content gap in place): the folded label carries no mark at all — the
- * dotless folded label the group had before a neutral mark was tried — so its
- * word starts at the pill's own inset (`6px` padding + the border) with no
- * folded-only padding rule.
- */
-const ColorDot = styled.span<{ $color: string; $folded?: boolean }>`
-  display: ${(props) => (props.$folded ? 'none' : 'inline-block')};
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: ${(props) => props.$color};
-  flex-shrink: 0;
-  // The mark holds no text, so its baseline would be its own bottom edge:
-  // baseline alignment would drop it onto the shared text baseline, below the
-  // row's optical middle. Keep it centered instead — box and color unchanged.
-  align-self: center;
-`
-
-const TabName = styled.span`
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--color-text-1);
+const TabName = styled.span<{ $hovered?: boolean }>`
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  color: ${(props) => (props.$hovered ? 'var(--color-text-1)' : 'var(--color-text-3)')};
+  opacity: ${(props) => (props.$hovered ? 1 : 0.72)};
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition:
+    color 0.16s ease,
+    opacity 0.16s ease;
 
   &:hover {
     text-decoration: underline;
   }
 `
 
-/**
- * The pill's own inline rename field: the same compact one-line box the group
- * header always used, so opening the editor never grows the pill, moves the row
- * or opens a surface.
- */
+const InlineEditHost = styled.div<{ $top?: number }>`
+  position: absolute;
+  left: -${INTERACTION_RAIL_OUTSET_PX - 6}px;
+  top: ${(props) => props.$top ?? SEGMENT_GROUP_PILL_BAND_TOP_PX}px;
+  z-index: 10;
+  pointer-events: auto;
+  writing-mode: horizontal-tb;
+`
+
 const TabInput = styled(Input)`
   &.ant-input-sm {
-    height: 18px;
+    height: 22px;
     font-size: 12px;
-    padding: 0 4px;
-    width: 120px;
+    padding: 0 6px;
+    width: 148px;
+    background: var(--color-background-soft);
+    border-color: var(--color-border);
   }
 `
 
-const TabCount = styled.span`
-  font-size: 11px;
+const TabCount = styled.span<{ $hovered?: boolean }>`
+  font-size: 10px;
   color: var(--color-text-3);
+  opacity: ${(props) => (props.$hovered ? 0.78 : 0)};
   flex-shrink: 0;
+  transition: opacity 0.16s ease;
 `
 
 const TabActions = styled.div<{ $hovered: boolean }>`
+  writing-mode: horizontal-tb;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   flex-shrink: 0;
-  // Revealed by the group's single hover state (header row or any point along
-  // the continuous rail) and by keyboard focus inside the pill — never by a
-  // per-run or per-mark hover.
   opacity: ${(props) => (props.$hovered ? 1 : 0)};
+  pointer-events: ${(props) => (props.$hovered ? 'auto' : 'none')};
   transition: opacity 0.15s;
 
   ${TabContainer}:focus-within & {
     opacity: 1;
+    pointer-events: auto;
   }
 `
 

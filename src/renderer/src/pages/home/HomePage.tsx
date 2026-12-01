@@ -260,6 +260,7 @@ const HomeViewportScope: FC<HomeViewportScopeProps> = ({
           onResizeEnd={handleSidebarResizeEnd}
           side="left"
           testId="workspace-sidebar-handle"
+          hideIdleBorder
         />
       )}
       <ErrorBoundary>

@@ -119,7 +119,7 @@ export const FOLD_RAIL_NESTED_INSET_PX = INTERACTION_RAIL_HIT_WIDTH_PX + INTERAC
  * nested 0 + 2 + 8 = 10 (8px clear of the nested line edge, never under the
  * 8px hit box). One named gap, no second gutter stacked on the old shell one.
  */
-export const FOLD_HEADER_TEXT_GAP_PX = 8
+export const FOLD_HEADER_TEXT_GAP_PX = 9
 
 /**
  * The block's ONE shell, shared by both states: one container, one content
@@ -267,13 +267,16 @@ const FoldSummaryLabel = styled.button<{ $active?: boolean; $nested?: boolean }>
    padding: 2px 8px 2px ${(props) => (props.$nested ? FOLD_RAIL_BASE_LEFT_PX + FOLD_RAIL_NESTED_INSET_PX + INTERACTION_RAIL_LINE_WIDTH_PX + FOLD_HEADER_TEXT_GAP_PX : FOLD_RAIL_BASE_LEFT_PX + INTERACTION_RAIL_LINE_WIDTH_PX + FOLD_HEADER_TEXT_GAP_PX)}px;
    background: transparent;
    border: none;
-   color: ${(props) => (props.$active ? 'var(--color-text-1)' : 'var(--color-text-2)')};
+   color: ${(props) => (props.$active ? 'var(--color-text-1)' : 'var(--color-text-3)')};
+   opacity: ${(props) => (props.$active ? 1 : 0.72)};
    font-size: 12px;
    cursor: pointer;
    outline: none;
    text-align: left;
    white-space: nowrap;
-   transition: color 0.15s ease;
+   transition:
+     color 0.15s ease,
+     opacity 0.15s ease;
 
    &:focus-visible {
      outline: 2px solid var(--color-primary);

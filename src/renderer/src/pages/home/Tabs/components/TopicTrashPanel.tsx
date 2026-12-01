@@ -104,6 +104,7 @@ export const TopicTrashPanel: React.FC<TopicTrashPanelProps> = ({
     return (
       <PanelWrapper>
         <CollapsedBar
+          $empty={count === 0}
           data-testid="trash-collapsed-bar"
           onClick={handleToggle}
           role="button"
@@ -190,15 +191,19 @@ const PanelWrapper: FC<PropsWithChildren> = ({ children }) => (
   <div className="relative mt-auto w-full shrink-0 px-3 pb-2">{children}</div>
 )
 
-const CollapsedBar: FC<PropsWithChildren<React.HTMLAttributes<HTMLDivElement>>> = ({
+const CollapsedBar: FC<PropsWithChildren<React.HTMLAttributes<HTMLDivElement> & { $empty?: boolean }>> = ({
   children,
   className,
+  $empty,
   ...props
 }) => (
   <div
     {...props}
     className={cn(
-      'mx-auto flex w-fit max-w-full cursor-pointer flex-row items-center justify-center gap-1.5 rounded-full bg-[var(--color-list-item-hover)] px-3 py-1 transition-colors duration-200 hover:bg-[var(--color-list-item)]',
+      'mx-auto flex w-fit max-w-full cursor-pointer flex-row items-center justify-center gap-1.5 rounded-full px-3 py-1 transition-all duration-200 hover:bg-[var(--color-list-item-hover)]',
+      $empty
+        ? 'bg-transparent opacity-60 hover:opacity-100'
+        : 'bg-[var(--color-list-item-hover)] hover:bg-[var(--color-list-item)]',
       className
     )}>
     {children}

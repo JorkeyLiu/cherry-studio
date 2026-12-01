@@ -77,12 +77,11 @@ const Fade = styled.div`
   top: 0;
   left: 0;
   right: 0;
-  height: calc(var(--chat-band, var(--navbar-height)) + 16px);
+  height: var(--chat-band, var(--navbar-height));
   background: linear-gradient(
     to bottom,
     color-mix(in srgb, var(--color-background) 80%, transparent) 0,
-    color-mix(in srgb, var(--color-background) 48%, transparent) var(--chat-band, var(--navbar-height)),
-    transparent calc(var(--chat-band, var(--navbar-height)) + 16px)
+    transparent var(--chat-band, var(--navbar-height))
   );
   z-index: 1;
   pointer-events: none;

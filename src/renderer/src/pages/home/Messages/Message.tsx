@@ -353,7 +353,7 @@ const MessageContainer = styled.div`
   transition: background-color 0.3s ease;
   transform: translateZ(0);
   will-change: transform;
-  padding: 8px 10px 0;
+  padding: 10px 10px 0;
   border-radius: 10px;
   .menubar {
     opacity: 0;
@@ -364,9 +364,21 @@ const MessageContainer = styled.div`
       opacity: 0.58;
     }
   }
-  &:hover {
+  .message-footer-metadata {
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity 0.2s ease,
+      visibility 0.2s ease;
+  }
+  &:hover,
+  &:focus-within {
     .menubar {
       opacity: 1;
+    }
+    .message-footer-metadata {
+      opacity: 1;
+      visibility: visible;
     }
   }
   &.edit-mode-message {
@@ -380,7 +392,7 @@ const MessageContainer = styled.div`
 
 const MessageContentContainer = styled(Scrollbar)`
   max-width: 100%;
-  padding-left: 36px;
+  padding-left: 46px;
   margin-top: 0;
   overflow-y: auto;
 `
@@ -390,7 +402,7 @@ const MessageFooter = styled.div`
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-left: 36px;
+  margin-left: 46px;
   margin-top: 4px;
   user-select: none;
 `

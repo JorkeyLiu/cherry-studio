@@ -17,6 +17,8 @@ interface ResizableHandleProps {
   side: 'left' | 'right'
   /** Optional stable selector for tests and observation (rendered as data-testid). */
   testId?: string
+  /** Hide the idle 1px separator line so panels separate purely by background tone until hovered/dragged. */
+  hideIdleBorder?: boolean
 }
 
 const HANDLE_WIDTH = 6
@@ -28,7 +30,8 @@ const ResizableHandle = ({
   minWidth = SIDEBAR_MIN_WIDTH,
   maxWidth = SIDEBAR_MAX_WIDTH,
   side,
-  testId
+  testId,
+  hideIdleBorder = false
 }: ResizableHandleProps) => {
   const isDragging = useRef(false)
   const startX = useRef(0)
@@ -93,10 +96,18 @@ const ResizableHandle = ({
     }
   }, [])
 
-  return <Handle $isActive={isActive} $side={side} onMouseDown={handleMouseDown} data-testid={testId} />
+  return (
+    <Handle
+      $isActive={isActive}
+      $side={side}
+      $hideIdleBorder={hideIdleBorder}
+      onMouseDown={handleMouseDown}
+      data-testid={testId}
+    />
+  )
 }
 
-const Handle = styled.div<{ $isActive: boolean; $side: 'left' | 'right' }>`
+const Handle = styled.div<{ $isActive: boolean; $side: 'left' | 'right'; $hideIdleBorder: boolean }>`
   width: ${HANDLE_WIDTH}px;
   min-width: ${HANDLE_WIDTH}px;
   height: 100%;
@@ -116,10 +127,15 @@ const Handle = styled.div<{ $isActive: boolean; $side: 'left' | 'right' }>`
     position: absolute;
     top: 0;
     bottom: 0;
-    left: 50%;
-    transform: translateX(-50%);
+    ${({ $hideIdleBorder, $side }) =>
+      $hideIdleBorder
+        ? $side === 'left'
+          ? 'left: 0; transform: none;'
+          : 'right: 0; transform: none;'
+        : 'left: 50%; transform: translateX(-50%);'}
     width: 1px;
-    background: var(--color-border-soft, rgba(0, 0, 0, 0.05));
+    background: ${({ $hideIdleBorder }) =>
+      $hideIdleBorder ? 'transparent' : 'var(--color-border-soft, rgba(0, 0, 0, 0.05))'};
     transition: background-color 0.18s ease;
   }
 
