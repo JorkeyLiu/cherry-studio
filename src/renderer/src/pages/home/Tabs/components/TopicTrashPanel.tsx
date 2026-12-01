@@ -109,10 +109,9 @@ export const TopicTrashPanel: React.FC<TopicTrashPanelProps> = ({
           role="button"
           tabIndex={0}
           onKeyDown={(e) => e.key === 'Enter' && handleToggle()}>
-          <DragHandle />
+          <Trash2 size={12} className="shrink-0 text-[var(--color-text-3)]" />
           <TrashLabel>{t('chat.topics.trash.label', { count })}</TrashLabel>
           <CountBadge>{count}</CountBadge>
-          <DragHandle />
         </CollapsedBar>
       </PanelWrapper>
     )
@@ -188,7 +187,7 @@ export const TopicTrashPanel: React.FC<TopicTrashPanelProps> = ({
 // ─── Styled sub-components ───────────────────────────────────────────────────
 
 const PanelWrapper: FC<PropsWithChildren> = ({ children }) => (
-  <div className="relative mt-auto w-full shrink-0 px-3 pb-3">{children}</div>
+  <div className="relative mt-auto w-full shrink-0 px-3 pb-2">{children}</div>
 )
 
 const CollapsedBar: FC<PropsWithChildren<React.HTMLAttributes<HTMLDivElement>>> = ({
@@ -199,7 +198,7 @@ const CollapsedBar: FC<PropsWithChildren<React.HTMLAttributes<HTMLDivElement>>> 
   <div
     {...props}
     className={cn(
-      'flex cursor-pointer flex-row items-center justify-center gap-2 rounded-xl bg-[var(--color-background)] px-3 py-2 shadow-[0_2px_8px_rgba(0,0,0,0.08),0_0_0_1px_var(--color-border)] transition-all duration-200 hover:shadow-[0_2px_8px_rgba(0,0,0,0.12)]',
+      'mx-auto flex w-fit max-w-full cursor-pointer flex-row items-center justify-center gap-1.5 rounded-full bg-[var(--color-list-item-hover)] px-3 py-1 transition-colors duration-200 hover:bg-[var(--color-list-item)]',
       className
     )}>
     {children}
@@ -207,7 +206,7 @@ const CollapsedBar: FC<PropsWithChildren<React.HTMLAttributes<HTMLDivElement>>> 
 )
 
 const ExpandedPanel: FC<PropsWithChildren> = ({ children }) => (
-  <div className="overflow-hidden rounded-xl bg-[var(--color-background)] shadow-[0_4px_12px_rgba(0,0,0,0.15),0_0_0_1px_var(--color-border)]">
+  <div className="overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-background)]/95 shadow-[0_8px_24px_rgba(0,0,0,0.18)] backdrop-blur-xl">
     {children}
   </div>
 )

@@ -119,8 +119,8 @@ const Handle = styled.div<{ $isActive: boolean; $side: 'left' | 'right' }>`
     left: 50%;
     transform: translateX(-50%);
     width: 1px;
-    background: var(--color-border, #e0e0e0);
-    transition: background-color 0.15s ease;
+    background: var(--color-border-soft, rgba(0, 0, 0, 0.05));
+    transition: background-color 0.18s ease;
   }
 
   &:hover::after {

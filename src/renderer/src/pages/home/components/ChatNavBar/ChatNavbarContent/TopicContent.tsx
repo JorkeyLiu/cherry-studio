@@ -1,3 +1,4 @@
+import { frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import {
   BranchBreadcrumb,
   type BranchCrumbSegment
@@ -323,9 +324,9 @@ const BranchSegmentedGroup = styled.div`
 `
 
 /**
- * The branch tool: left segment of the branch pill group (26px tall, 8px left radius,
- * shared solid background and seam border with the breadcrumb plate). While the
- * panel is open it takes the active shape with the accent surface and light glyph.
+ * The branch tool: left half of the unified frosted-glass branch pill (26px tall,
+ * full left pill radius, seamless top/bottom specular inset matching the breadcrumb
+ * plate). While the panel is open it takes the accent surface and light glyph.
  */
 const BranchIconButton = styled(Button)`
    &&& {
@@ -333,22 +334,30 @@ const BranchIconButton = styled(Button)`
      align-items: center;
      justify-content: center;
      height: 26px;
-     padding: 0 7px;
+     padding: 0 7px 0 9px;
     // Interactive entry inside the draggable chat header: opt out so the
     // click reaches the button instead of starting a window drag.
     -webkit-app-region: no-drag;
-    border: 1px solid var(--color-border-soft);
-     border-radius: 8px 0 0 8px;
-     background: var(--color-background);
+    border: none;
+     border-radius: 9999px 0 0 9999px;
+     ${frostedPillSurface}
+     box-shadow:
+       inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
+       inset 1px 0 0 0 rgba(255, 255, 255, 0.08),
+       inset 0 -1px 0 0 rgba(255, 255, 255, 0.03);
      color: var(--color-icon);
-     box-shadow: none;
      transition:
-       background-color 0.2s ease-in-out,
-       color 0.2s ease-in-out,
-       border-color 0.2s ease-in-out;
+       background 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+       color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+
+    body[theme-mode='light'] & {
+      box-shadow:
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.9),
+        inset 1px 0 0 0 rgba(0, 0, 0, 0.06),
+        inset 0 -1px 0 0 rgba(0, 0, 0, 0.08);
+    }
 
     &:hover {
-      background: var(--color-hover);
       color: var(--color-text-1);
     }
 
@@ -356,7 +365,7 @@ const BranchIconButton = styled(Button)`
     &[aria-expanded='true']:hover {
       background: var(--color-primary);
       color: var(--color-icon-white);
-      border-color: var(--color-primary);
+      box-shadow: none;
 
       /* The glyph carries its own colour in the app's icon layer (the same
          override the edit-mode toggle relies on). */

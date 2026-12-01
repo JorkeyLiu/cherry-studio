@@ -159,7 +159,7 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
   const topicFulfilledQuery = useSelector((state: RootState) => state.messages.fulfilledByTopic)
   const newlyRenamedTopics = useSelector((state: RootState) => state.runtime.chat.newlyRenamedTopics)
 
-  const borderRadius = 12
+  const borderRadius = 10
 
   const [deletingTopicId, setDeletingTopicId] = useState<string | null>(null)
   const deleteTimerRef = useRef<NodeJS.Timeout>(null)
@@ -996,23 +996,27 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
 }
 
 const TopicListItem = styled.div`
-  padding: 7px 12px;
+  padding: 8px 11px;
   border-radius: var(--list-item-border-radius);
   font-size: 13px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  gap: 2px;
   cursor: pointer;
   width: calc(100% - 20px);
+  transition:
+    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 
   .menu {
     opacity: 0;
     color: var(--color-text-3);
+    transition: opacity 0.15s ease, color 0.15s ease;
   }
 
   &:hover {
     background-color: var(--color-list-item-hover);
-    transition: background-color 0.1s;
 
     .menu {
       opacity: 1;
@@ -1021,7 +1025,14 @@ const TopicListItem = styled.div`
 
   &.active {
     background-color: var(--color-list-item);
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.06),
+      0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    body[theme-mode='light'] & {
+      box-shadow:
+        inset 0 0 0 0.5px rgba(0, 0, 0, 0.05),
+        0 1px 2px 0 rgba(0, 0, 0, 0.04);
+    }
     .menu {
       opacity: 1;
 
@@ -1055,9 +1066,20 @@ const TopicName = styled.div`
   -webkit-box-orient: vertical;
   overflow: hidden;
   font-size: 13px;
+  color: var(--color-text-2);
   position: relative;
   flex: 1;
   text-align: left;
+  transition: color 0.15s ease;
+
+  ${TopicListItem}:hover &,
+  ${TopicListItem}.active & {
+    color: var(--color-text-1);
+  }
+
+  ${TopicListItem}.active & {
+    font-weight: 500;
+  }
 
   &.animation-reveal {
     -webkit-line-clamp: unset;
@@ -1118,6 +1140,8 @@ const TopicPromptText = styled.div`
 const TopicTime = styled.div`
   color: var(--color-text-3);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
 `
 
 const MenuButton = styled.div`
@@ -1162,18 +1186,20 @@ const HeaderIconButton = styled.div`
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 36px;
+  height: 34px;
   min-width: 28px;
-  min-height: 36px;
+  min-height: 34px;
   flex: none;
   box-sizing: border-box;
   border-radius: var(--list-item-border-radius);
   cursor: pointer;
   color: var(--color-text-2);
-  transition: all 0.2s;
+  transition:
+    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover {
-    background-color: var(--color-background-mute);
+    background-color: var(--color-list-item-hover);
     color: var(--color-text-1);
   }
 
@@ -1181,7 +1207,7 @@ const HeaderIconButton = styled.div`
     color: var(--color-primary);
 
     &:hover {
-      background-color: var(--color-background-mute);
+      background-color: var(--color-list-item-hover);
     }
   }
 `

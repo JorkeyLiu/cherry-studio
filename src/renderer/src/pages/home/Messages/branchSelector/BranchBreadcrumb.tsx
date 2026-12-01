@@ -1,3 +1,4 @@
+import { frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import styled from 'styled-components'
 
@@ -183,11 +184,12 @@ const Slot = styled.div`
 `
 
 /**
- * The accepted navigation base: the whole path in one dark, rounded, thinly
- * bordered plate that hugs its content (so a short path is a short plate) and
- * never exceeds the slot.
+ * The accepted navigation base: hugs the breadcrumb path with a seamless
+ * frosted-glass pill right cap and a delicate vertical hairline separating it
+ * from the branch button.
  */
 const Plate = styled.div`
+  position: relative;
   display: flex;
   align-items: center;
   box-sizing: border-box;
@@ -195,12 +197,34 @@ const Plate = styled.div`
   max-width: 100%;
   height: 26px;
   min-width: 0;
-  padding: 0 6px;
-  border: 1px solid var(--color-border-soft);
-  border-left: 0;
-  border-radius: 0 8px 8px 0;
-  background: var(--color-background);
+  padding: 0 7px 0 8px;
+  border: none;
+  border-radius: 0 9999px 9999px 0;
+  ${frostedPillSurface}
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
+    inset -1px 0 0 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.03);
   overflow: hidden;
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 1px;
+    height: 12px;
+    background: var(--color-border);
+    pointer-events: none;
+  }
+
+  body[theme-mode='light'] & {
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.9),
+      inset -1px 0 0 0 rgba(0, 0, 0, 0.06),
+      inset 0 -1px 0 0 rgba(0, 0, 0, 0.08);
+  }
 `
 
 const List = styled.div`
@@ -215,9 +239,9 @@ const Segment = styled.button`
    flex: none;
    max-width: ${SEGMENT_MAX_WIDTH}px;
    min-width: 0;
-   padding: 2px 6px;
+   padding: 1px 7px;
    border: 0;
-   border-radius: 6px;
+   border-radius: 9999px;
    background: none;
    color: var(--color-text-2);
    font-family: inherit;
@@ -227,11 +251,14 @@ const Segment = styled.button`
    overflow: hidden;
    text-overflow: ellipsis;
   cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
   // Navigation control inside the draggable chat header: opt out so the
   // click reaches the segment instead of starting a window drag.
   -webkit-app-region: no-drag;
   &:hover {
-    background: var(--color-hover);
+    background: var(--color-list-item);
     color: var(--color-text-1);
   }
 

@@ -42,7 +42,8 @@ export const BoundaryPill = styled.span`
   min-height: 22px;
   padding: 0 10px;
   border-radius: 999px;
-  background: var(--color-background-mute);
+  background: var(--color-list-item-hover);
+  border: 0.5px solid var(--color-border-soft);
   color: var(--color-text-2);
   font-size: 12px;
   line-height: 18px;
@@ -50,8 +51,9 @@ export const BoundaryPill = styled.span`
   overflow: hidden;
   text-overflow: ellipsis;
   transition:
-    background-color 0.12s ease,
-    color 0.12s ease;
+    background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 
   /* An icon is never the part that shrinks or disappears. */
   > svg {
@@ -77,6 +79,21 @@ export const BoundaryRule = styled.div`
   flex: 1 1 24px;
   height: 0;
   border-top: 1px dashed var(--color-border);
+  opacity: 0.75;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.75) 35%,
+    rgba(0, 0, 0, 0.75) 65%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.75) 35%,
+    rgba(0, 0, 0, 0.75) 65%,
+    transparent 100%
+  );
 `
 
 /**

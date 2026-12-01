@@ -125,8 +125,15 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
           <Avatar
             size={35}
             style={{
-              borderRadius: '25%',
-              border: 'none'
+              borderRadius: '10px',
+              border: '0.5px solid var(--color-border)',
+              background:
+                theme === 'dark'
+                  ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.04) 100%)'
+                  : 'linear-gradient(180deg, rgba(0, 0, 0, 0.06) 0%, rgba(0, 0, 0, 0.03) 100%)',
+              color: 'var(--color-text-2)',
+              fontSize: '14px',
+              fontWeight: 500
             }}>
             {avatarName}
           </Avatar>
@@ -236,13 +243,15 @@ const InfoWrap = styled.div`
 
 const UserName = styled.span<{ isBubbleStyle?: boolean; theme?: string }>`
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   color: ${(props) => (props.isBubbleStyle && props.theme === 'dark' ? 'white' : 'var(--color-text)')};
 `
 
 const MessageTime = styled.div`
   font-size: 10px;
   color: var(--color-text-3);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
 `
 
 export default MessageHeader

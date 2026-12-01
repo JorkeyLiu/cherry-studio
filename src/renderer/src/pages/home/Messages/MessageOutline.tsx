@@ -1,3 +1,4 @@
+import { frostedPopoverSurface } from '@renderer/assets/styles/glassSurface'
 import Scrollbar from '@renderer/components/Scrollbar'
 import type { FC, KeyboardEvent } from 'react'
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -1608,10 +1609,16 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
    &[data-expanded='true'] {
      padding: ${BODY_INLINE_PADDING_PX}px ${BODY_INLINE_PADDING_PX}px ${BODY_INLINE_PADDING_PX}px ${BODY_INLINE_PADDING_PX}px;
      overflow-y: auto;
-     background-color: var(--color-background);
+     border-radius: 12px;
+     ${frostedPopoverSurface}
      box-shadow:
-       inset 0 0 0 1px var(--color-border),
-       0 2px 8px 0 rgba(0, 0, 0, 0.08);
+       inset 0 0 0 1px rgba(255, 255, 255, 0.085),
+       0 8px 24px 0 rgba(0, 0, 0, 0.22);
+     body[theme-mode='light'] & {
+       box-shadow:
+         inset 0 0 0 1px rgba(0, 0, 0, 0.07),
+         0 8px 24px 0 rgba(0, 0, 0, 0.08);
+     }
      transition:
        padding ${EXPAND_TRANSITION_MS}ms ease-out,
        box-shadow ${EXPAND_TRANSITION_MS}ms ease-out,

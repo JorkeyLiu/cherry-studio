@@ -69,6 +69,13 @@ const SidebarToggleSlot = styled.div<{ $visible: boolean; $isFullscreen: boolean
 const SidebarToggleButton = styled(NavbarIcon)`
   pointer-events: auto;
   -webkit-app-region: no-drag;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 9999px;
+  &:hover {
+    background-color: var(--color-list-item);
+  }
 `
 
 export default SidebarToggle

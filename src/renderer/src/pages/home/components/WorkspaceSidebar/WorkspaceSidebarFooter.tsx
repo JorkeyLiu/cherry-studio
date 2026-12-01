@@ -4,7 +4,6 @@ import { UserAvatar } from '@renderer/config/env'
 import { useTheme } from '@renderer/context/ThemeProvider'
 import useAvatar from '@renderer/hooks/useAvatar'
 import { useFullscreen } from '@renderer/hooks/useFullscreen'
-import useNavBackgroundColor from '@renderer/hooks/useNavBackgroundColor'
 import { modelGenerating } from '@renderer/hooks/useRuntime'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { getSidebarIconLabel, getThemeModeLabel } from '@renderer/i18n/label'
@@ -35,8 +34,6 @@ const WorkspaceSidebarFooter: FC = () => {
 
   const onEditUser = () => UserPopup.show()
 
-  const backgroundColor = useNavBackgroundColor()
-
   const to = async (path: string) => {
     await modelGenerating()
     navigate(path)
@@ -45,7 +42,7 @@ const WorkspaceSidebarFooter: FC = () => {
   const isFullscreen = useFullscreen()
 
   return (
-    <Container $isFullscreen={isFullscreen} style={{ backgroundColor }}>
+    <Container $isFullscreen={isFullscreen}>
       <Menus>
         <LeadingGroup>
           <AppMenus />
@@ -143,7 +140,7 @@ const Container = styled.div<{ $isFullscreen: boolean }>`
   align-items: center;
   justify-content: flex-start;
   padding: 6px 10px;
-  border-top: 0.5px solid var(--color-border);
+  background: transparent;
   -webkit-app-region: no-drag;
 
   .sidebar-avatar {
@@ -184,19 +181,23 @@ const Icon = styled.div<{ theme: string }>`
   box-sizing: border-box;
   -webkit-app-region: no-drag;
   border: 0.5px solid transparent;
+  transition:
+    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
   .icon {
     color: var(--color-icon);
+    transition: color 0.16s ease;
   }
   &:hover {
-    background-color: ${({ theme }) => (theme === 'dark' ? 'var(--color-black)' : 'var(--color-white)')};
-    opacity: 0.8;
+    background-color: var(--color-list-item);
     cursor: pointer;
     .icon {
       color: var(--color-icon-white);
     }
   }
   &.active {
-    background-color: ${({ theme }) => (theme === 'dark' ? 'var(--color-black)' : 'var(--color-white)')};
+    background-color: var(--color-list-item);
     border: 0.5px solid var(--color-border);
     .icon {
       color: var(--color-primary);

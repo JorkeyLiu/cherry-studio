@@ -1,3 +1,4 @@
+import { frostedGlassRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import { isLinux, isWin } from '@renderer/config/constant'
 import styled, { css } from 'styled-components'
 
@@ -30,23 +31,23 @@ const slotBase = css`
   border: none;
 `
 
-// Hug-content plate for the titlebar control group: exactly 26px tall like
-// the branch pill segments, flat hairline border, solid app background (it
-// floats over the message flow; any translucency bleeds messages through),
-// 8px corners, no card shadow. Interactive plate: re-enables pointer events
-// and opts out of the titlebar drag so clicks reach the tools.
+// Hug-content pill for the titlebar control group: 26px tall like the
+// branch pill, translucent frosted glass with directional 1px specular rim
+// echoing the bottom Input Island, opted out of titlebar drag.
 const chipBase = css`
+  position: relative;
+  overflow: clip;
   display: flex;
   align-items: center;
   height: 26px;
   gap: 2px;
-  padding: 0 4px;
-  background: var(--color-background);
-  border: 0.5px solid var(--color-border);
-  border-radius: 8px;
+  padding: 0 3px;
+  border-radius: 9999px;
   box-shadow: none;
   pointer-events: auto;
   -webkit-app-region: no-drag;
+  ${frostedPillSurface}
+  ${frostedGlassRim}
 `
 
 // Transparent slot: the branch pill carries its own plate (pinned by the
@@ -73,13 +74,16 @@ export const TitlebarChipRight = styled.div`
     gap: 2px;
   }
   // Local compact variant: the generic NavbarIcon stays 30px for other
-  // pages — only tools floating in this chip render at 24px with 16px
-  // glyphs and matching 6px corners, for one 26px control row.
+  // pages — only tools floating in this pill render at 22px with 16px
+  // glyphs and pill hover wash inside the 26px glass capsule.
   & div:not([data-testid='navbar-tools-right']) {
-    height: 24px;
+    height: 22px;
     padding: 0 6px;
-    border-radius: 6px;
+    border-radius: 9999px;
     box-shadow: none;
+    &:hover {
+      background-color: var(--color-list-item);
+    }
   }
   & svg {
     width: 16px;

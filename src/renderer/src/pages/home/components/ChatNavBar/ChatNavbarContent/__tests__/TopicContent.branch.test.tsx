@@ -1210,11 +1210,11 @@ describe('TopicContent unified branch selector', () => {
     const plate = crumb.parentElement
     expect(plate).not.toBeNull()
     const css = styleText()
-    // The accepted navigation base: one dark rounded plate with a thin border
-    // around the whole path, on the same solid surface as the right tool capsule…
-    expect(css).toMatch(/background:\s*var\(--color-background\)/)
-    expect(css).toMatch(/border:\s*1px solid var\(--color-border-soft\)/)
-    expect(css).toMatch(/border-radius:\s*8px/)
+    // The accepted navigation base: unified frosted-glass pill cap matching
+    // the right tool capsule without a flat solid box border.
+    expect(css).toMatch(/backdrop-filter:\s*blur\(18px\)/)
+    expect(css).toMatch(/border:\s*none/)
+    expect(css).toMatch(/border-radius:\s*0 9999px 9999px 0/)
     // …that hugs its content instead of stretching across the row.
     expect(css).toMatch(/width:\s*max-content/)
     // The current segment has clean text without primary-mute background chip.

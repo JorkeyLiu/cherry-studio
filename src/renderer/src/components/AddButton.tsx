@@ -5,17 +5,22 @@ import type { FC } from 'react'
 import styled from 'styled-components'
 
 const StyledButton = styled(Button)`
-  height: 36px;
-  min-height: 36px;
+  height: 34px;
+  min-height: 34px;
   width: calc(var(--tabs-width, var(--assistants-width, 275px)) - 20px);
   justify-content: flex-start;
   border-radius: var(--list-item-border-radius);
-  padding: 0 12px;
+  padding: 0 11px;
   font-size: 13px;
+  font-weight: 500;
   color: var(--color-text-2);
+  transition:
+    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover {
-    background-color: var(--color-list-item);
+    background-color: var(--color-list-item-hover);
+    color: var(--color-text-1);
   }
 `
 

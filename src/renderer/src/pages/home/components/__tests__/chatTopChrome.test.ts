@@ -112,7 +112,7 @@ describe('chat top-chrome layout contracts', () => {
   it('(4) right-float tools render at branch height locally; generic NavbarIcon untouched', () => {
     const floats = codeOnly(floatsSrc())
     expect(floats).toMatch(/height:\s*26px/)
-    expect(floats).toMatch(/border-radius:\s*8px/)
+    expect(floats).toMatch(/border-radius:\s*9999px/)
     expect(floats).toMatch(/width:\s*16px/)
     expect(floats).toMatch(/TitlebarChipRight/)
     // The shared control keeps its own contract for other pages.
@@ -160,12 +160,13 @@ describe('chat top-chrome layout contracts', () => {
       /border-radius:\s*var\(--list-item-border-radius\)/
     )
     expect(codeOnly(inputbarCoreSrc())).not.toMatch(/box-shadow:/)
-    // Unified frosted-glass composer island (both capsule and expanded share
-    // the backdrop-filter and directional glass rim; no box-shadow or
-    // legacy opacity token), while the right hug-content chip stays solid.
+    // Unified frosted-glass composer island and floating chrome pills (sharing
+    // frostedPillSurface + frostedGlassRim without box-shadow or legacy opacity
+    // token).
     expect(codeOnly(inputbarCoreSrc())).toMatch(/backdrop-filter:/)
     expect(inputbarCoreSrc()).not.toMatch(/color-background-opacity/)
-    expect(codeOnly(floatsSrc())).toMatch(/background:\s*var\(--color-background\)/)
+    expect(codeOnly(floatsSrc())).toMatch(/frostedPillSurface/)
+    expect(codeOnly(floatsSrc())).toMatch(/frostedGlassRim/)
     expect(floatsSrc()).not.toMatch(/72%, transparent/)
   })
 
@@ -178,12 +179,12 @@ describe('chat top-chrome layout contracts', () => {
     expect(slot).not.toMatch(/app-region:/)
     expect(slot).toMatch(/background:\s*transparent/)
     expect(slot).not.toMatch(/height:\s*26px/)
-    expect(slot).not.toMatch(/border-radius:\s*8px/)
+    expect(slot).not.toMatch(/border-radius:\s*9999px/)
     const chip = styledBlock(floats, 'const chipBase')
     expect(chip).toMatch(/height:\s*26px/)
     expect(chip).toMatch(/pointer-events:\s*auto/)
     expect(chip).toMatch(/-webkit-app-region:\s*no-drag/)
-    expect(chip).toMatch(/border-radius:\s*8px/)
+    expect(chip).toMatch(/border-radius:\s*9999px/)
     // The right slot itself carries no plate: no background or border of its own.
     const rightSlot = styledBlock(floats, 'export const TitlebarFloatRight')
     expect(rightSlot).not.toMatch(/background:/)

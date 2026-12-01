@@ -160,9 +160,13 @@ ul {
 }
 
 .bubble:not(.multi-select-mode) .message-user .message-content-container {
-  border-radius: 10px;
-  padding: 10px 16px 10px 16px;
+  border-radius: 16px;
+  padding: 10px 15px;
   background-color: var(--chat-background-user);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0) 100%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.075),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.045);
   align-self: self-end;
   margin-left: 46px;
   margin-right: 45px;
@@ -185,6 +189,11 @@ ul {
   box-sizing: border-box;
   overflow-wrap: break-word;
   max-width: min(42rem, calc(100% - 91px), 80%);
+}
+
+body[theme-mode='light'] .bubble:not(.multi-select-mode) .message-user .message-content-container {
+  background-image: linear-gradient(180deg, rgba(0, 0, 0, 0.015) 0%, rgba(0, 0, 0, 0) 100%);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.055);
 }
 /* Paired group-first user row: bubble + label share one measured frame
    (resolvePairedWidths). The paired result is the bubble's MAX-WIDTH only — the

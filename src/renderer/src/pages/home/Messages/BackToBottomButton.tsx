@@ -1,3 +1,4 @@
+import { frostedGlassRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import { distanceFromBottom, type FlowScrollMetrics } from '@renderer/pages/home/Messages/flowScrollGeometry'
 import { ChevronDown } from 'lucide-react'
 import type { FC, RefObject } from 'react'
@@ -154,34 +155,40 @@ const BottomButton = styled.button<{ $hidden?: boolean }>`
   right: 16px;
   // Centered vertically with the bottom capsule and bottom-left drawer (27px
   // centerline), tucked in the right side clearance outside the narrowed composer.
-  bottom: ${COMPOSER_OVERLAY_BOTTOM_GAP_PX - 1}px;
+  bottom: ${COMPOSER_OVERLAY_BOTTOM_GAP_PX}px;
   z-index: 6;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
   visibility: ${(props) => (props.$hidden ? 'hidden' : 'visible')};
   opacity: ${(props) => (props.$hidden ? 0 : 1)};
   pointer-events: ${(props) => (props.$hidden ? 'none' : 'auto')};
-  border-radius: 50%;
-  border: 1px solid var(--color-border);
-  background: var(--color-background);
-  color: var(--color-text-2);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  border-radius: 9999px;
+  overflow: clip;
+  border: none;
+  box-shadow: none;
+  color: var(--color-icon);
+  ${frostedPillSurface}
+  ${frostedGlassRim}
   cursor: pointer;
   transition:
-    color 0.2s ease-in-out,
-    background 0.2s ease-in-out,
-    box-shadow 0.2s ease-in-out;
+    color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover {
-    background: var(--color-hover);
     color: var(--color-text-1);
+    transform: scale(1.04);
+  }
+
+  &:active {
+    transform: scale(0.96);
   }
 
   &:focus-visible {
-    outline: 2px solid var(--color-text-3);
+    outline: 2px solid var(--color-primary);
     outline-offset: 2px;
   }
 

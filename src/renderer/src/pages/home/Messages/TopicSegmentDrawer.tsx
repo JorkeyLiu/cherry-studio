@@ -1,3 +1,4 @@
+import { frostedGlassRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import { useRouteScopedSegments } from '@renderer/hooks/useRouteScopedSegments'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
@@ -162,7 +163,7 @@ const TopicSegmentDrawer: React.FC<TopicSegmentDrawerProps> = ({ topicId }) => {
             zIndex={DRAWER_POPOVER_Z_INDEX}
             overlayInnerStyle={{ padding: '4px 0' }}>
             <TriggerWrapper $left={triggerBox.left} $top={triggerBox.top} data-testid="topic-segment-drawer-trigger">
-              <Layers size={18} />
+              <Layers size={15} />
             </TriggerWrapper>
           </ZIndexPopover>,
           document.body
@@ -191,25 +192,31 @@ const TriggerAnchor = styled.span<{ $left: number }>`
 
 const TriggerWrapper = styled.div<{ $left: number; $top: number }>`
   position: fixed;
-  left: ${(props) => props.$left}px;
-  top: ${(props) => props.$top}px;
+  left: ${(props) => props.$left - 3}px;
+  top: ${(props) => props.$top - 3}px;
   z-index: ${DRAWER_TRIGGER_Z_INDEX};
   cursor: pointer;
-  opacity: 0.75;
-  transition: opacity 0.2s;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: ${COMPOSER_FLOATING_CONTROL_SIZE_PX}px;
-  height: ${COMPOSER_FLOATING_CONTROL_SIZE_PX}px;
-  color: hsl(215, 32%, 48%);
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  overflow: clip;
+  color: var(--color-icon);
+  ${frostedPillSurface}
+  ${frostedGlassRim}
+  transition:
+    color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover {
-    opacity: 1;
+    color: var(--color-text-1);
+    transform: scale(1.04);
   }
 
-  body[theme-mode='dark'] & {
-    color: hsl(215, 28%, 68%);
+  &:active {
+    transform: scale(0.96);
   }
 `
 

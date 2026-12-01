@@ -72,7 +72,7 @@ const Container = styled.div`
    width: var(--workspace-sidebar-width, 300px);
    min-width: 0;
    height: 100%;
-   background-color: var(--color-background);
+   background-color: var(--sidebar-background, var(--color-background));
    overflow: hidden;
  `
 
@@ -114,12 +114,13 @@ const SwitcherButton = styled.button`
    border: none;
    background: transparent;
    cursor: pointer;
-   border-radius: 8px;
+   border-radius: 10px;
    padding: 6px 8px;
    color: var(--color-text-1);
+   transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-app-region: no-drag;
   &:hover {
-    background-color: var(--color-background-soft);
+    background-color: var(--color-list-item-hover);
   }
  `
 
@@ -130,7 +131,7 @@ const SwitcherName = styled.span`
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   text-align: left;
  `
 

@@ -74,10 +74,7 @@ const AssistantSwitcher: FC<Props> = ({ activeAssistant, setActiveAssistant, chi
       destroyOnHidden
       overlayInnerStyle={{
         padding: 0,
-        background: 'var(--color-background)',
-        border: '0.5px solid var(--color-border)',
-        borderRadius: 'var(--list-item-border-radius)',
-        boxShadow: 'none'
+        borderRadius: 12
       }}
       content={
         <Panel>

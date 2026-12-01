@@ -102,16 +102,27 @@
 }
 
 .ant-dropdown {
-  background-color: var(--ant-color-bg-elevated);
+  background-color: rgba(28, 28, 31, 0.84);
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
   overflow: hidden;
-  border-radius: var(--ant-border-radius-lg);
+  border-radius: 12px;
   user-select: none;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+
+body[theme-mode='light'] .ant-dropdown {
+  background-color: rgba(252, 252, 254, 0.88);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 
 .ant-dropdown .ant-dropdown-menu {
   max-height: 80vh;
   overflow-y: auto;
+  background: transparent;
   border: 0.5px solid var(--color-border);
+  border-radius: 12px;
+  box-shadow: none;
 }
 
 /* Align lucide icon in dropdown menu item extra */
@@ -128,12 +139,30 @@
 
 .ant-select-dropdown {
   border: 0.5px solid var(--color-border);
+  border-radius: 12px;
+  background-color: rgba(28, 28, 31, 0.84);
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+
+body[theme-mode='light'] .ant-select-dropdown {
+  background-color: rgba(252, 252, 254, 0.9);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 
 .ant-dropdown-menu-submenu {
-  background-color: var(--ant-color-bg-elevated);
+  background-color: rgba(28, 28, 31, 0.84);
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
   overflow: visible;
-  border-radius: var(--ant-border-radius-lg);
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+
+body[theme-mode='light'] .ant-dropdown-menu-submenu {
+  background-color: rgba(252, 252, 254, 0.9);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 
 /* Enable scrolling for Move To submenu - Issue #13350, #13948 */
@@ -171,6 +200,16 @@
 
 .ant-popover .ant-popover-inner {
   border: 0.5px solid var(--color-border);
+  border-radius: 12px;
+  background-color: rgba(28, 28, 31, 0.84);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+body[theme-mode='light'] .ant-popover .ant-popover-inner {
+  background-color: rgba(252, 252, 254, 0.9);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 
 .ant-popover .ant-popover-inner .ant-popover-inner-content {
