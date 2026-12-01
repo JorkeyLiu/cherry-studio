@@ -199,15 +199,16 @@ const ThinkingTimeSeconds = memo(
 )
 
 const CollapseContainer = styled(Collapse)`
-  margin-bottom: 15px;
+  margin-bottom: 12px;
   .ant-collapse-header {
     padding: 0 !important;
   }
   .ant-collapse-content-box {
-    padding: 16px !important;
+    padding: 12px 14px 14px !important;
+    background: var(--color-list-item-hover);
     border-width: 0 0.5px 0.5px 0.5px;
     border-style: solid;
-    border-color: var(--color-border);
+    border-color: var(--color-border-soft);
     border-radius: 0 0 12px 12px;
   }
 `

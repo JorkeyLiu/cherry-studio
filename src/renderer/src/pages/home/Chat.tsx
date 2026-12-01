@@ -480,6 +480,7 @@ const ChatInner: FC<Props> = (props) => {
                 )}
                 <TopicSegmentDrawer topicId={props.activeTopic.id} />
                 <ComposerPlane>
+                  <BottomFade aria-hidden="true" />
                   <Inputbar
                     assistant={assistant}
                     setActiveTopic={props.setActiveTopic}
@@ -587,6 +588,22 @@ const ComposerPlane = styled.div`
    pointer-events: none;
  `
 
+const BottomFade = styled.div`
+   position: absolute;
+   left: 0;
+   right: 0;
+   bottom: 0;
+   height: 76px;
+   z-index: 1;
+   pointer-events: none;
+   background: linear-gradient(
+     to top,
+     color-mix(in srgb, var(--color-background) 88%, transparent) 0%,
+     color-mix(in srgb, var(--color-background) 52%, transparent) 46%,
+     transparent 100%
+   );
+ `
+
 /**
  * The single positioning content plane of the chat column: the sibling the
  * overlay titlebar (ChatNavBar) floats above. One isolation boundary here
@@ -603,6 +620,11 @@ const ChatCanvas = styled.div`
     justify-content: space-between;
     min-height: 0;
     min-width: 0;
+    background: radial-gradient(ellipse 75% 42% at 50% 0%, rgba(255, 255, 255, 0.024) 0%, transparent 100%);
+
+    body[theme-mode='light'] & {
+      background: none;
+    }
   `
 
 /**

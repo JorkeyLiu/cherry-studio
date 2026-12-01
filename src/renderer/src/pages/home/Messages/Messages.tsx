@@ -10286,8 +10286,8 @@ const LoaderContainer = styled.div`
 const ContextWindowDivider = styled.div`
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 16px;
+  gap: 10px;
+  padding: 10px 16px;
   margin: 4px 0;
 `
 
@@ -10295,12 +10295,29 @@ const ContextWindowDividerLine = styled.div`
   flex: 1;
   height: 1px;
   background: var(--color-border);
+  opacity: 0.72;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.85) 35%,
+    rgba(0, 0, 0, 0.85) 65%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.85) 35%,
+    rgba(0, 0, 0, 0.85) 65%,
+    transparent 100%
+  );
 `
 
 const ContextWindowDividerText = styled.span`
-  font-size: 12px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
   color: var(--color-text-3);
   white-space: nowrap;
+  opacity: 0.85;
 `
 
 export default Messages

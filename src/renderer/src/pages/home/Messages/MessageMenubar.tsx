@@ -903,29 +903,32 @@ const MenusBar = styled.div`
   flex-direction: row;
   justify-content: flex-end;
   align-items: center;
-  gap: 8px;
+  gap: 3px;
   user-select: none;
 
   &.user-bubble-style {
-    margin-top: 5px;
+    margin-top: 4px;
   }
 `
 
 const ActionButton = styled.div<{ $softHoverBg?: boolean }>`
   cursor: pointer;
-  border-radius: 8px;
+  border-radius: 7px;
   display: flex;
   flex-direction: row;
   justify-content: center;
   align-items: center;
-  width: 26px;
-  height: 26px;
-  transition: all 0.2s ease;
+  width: 24px;
+  height: 24px;
+  transition:
+    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s ease;
   &:hover {
-    background-color: ${(props) =>
-      props.$softHoverBg ? 'var(--color-background-soft)' : 'var(--color-background-mute)'};
+    background-color: ${(props) => (props.$softHoverBg ? 'var(--color-list-item-hover)' : 'var(--color-list-item)')};
     color: var(--color-text-1);
     .anticon,
+    .iconfont,
     .lucide {
       color: var(--color-text-1);
     }
@@ -933,11 +936,16 @@ const ActionButton = styled.div<{ $softHoverBg?: boolean }>`
   .anticon,
   .iconfont {
     cursor: pointer;
-    font-size: 14px;
+    font-size: 13px;
+    color: var(--color-icon);
+  }
+  .lucide {
+    width: 14px;
+    height: 14px;
     color: var(--color-icon);
   }
   .icon-at {
-    font-size: 16px;
+    font-size: 14px;
   }
 `
 

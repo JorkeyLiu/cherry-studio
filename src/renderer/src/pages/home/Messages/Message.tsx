@@ -353,8 +353,7 @@ const MessageContainer = styled.div`
   transition: background-color 0.3s ease;
   transform: translateZ(0);
   will-change: transform;
-  padding: 10px;
-  padding-bottom: 0;
+  padding: 8px 10px 0;
   border-radius: 10px;
   .menubar {
     opacity: 0;
@@ -362,7 +361,7 @@ const MessageContainer = styled.div`
     transform: translateZ(0);
     will-change: opacity;
     &.show {
-      opacity: 1;
+      opacity: 0.58;
     }
   }
   &:hover {
@@ -381,7 +380,7 @@ const MessageContainer = styled.div`
 
 const MessageContentContainer = styled(Scrollbar)`
   max-width: 100%;
-  padding-left: 46px;
+  padding-left: 36px;
   margin-top: 0;
   overflow-y: auto;
 `
@@ -391,8 +390,8 @@ const MessageFooter = styled.div`
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-left: 46px;
-  margin-top: 3px;
+  margin-left: 36px;
+  margin-top: 4px;
   user-select: none;
 `
 

@@ -716,9 +716,14 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
           flex: '1 1 auto',
           minHeight: 0,
           height: 'auto',
-          padding: '8px 0 10px 10px'
+          padding: '6px 0 4px 10px'
         }}
-        itemContainerStyle={{ paddingBottom: '8px' }}
+        scrollerStyle={{
+          paddingBottom: '14px',
+          maskImage: 'linear-gradient(to bottom, black 0%, black calc(100% - 22px), transparent 100%)',
+          WebkitMaskImage: 'linear-gradient(to bottom, black 0%, black calc(100% - 22px), transparent 100%)'
+        }}
+        itemContainerStyle={{ paddingBottom: '3px' }}
         header={
           <HeaderRow>
             {isHeaderSearchOpen ? (
@@ -996,13 +1001,13 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
 }
 
 const TopicListItem = styled.div`
-  padding: 8px 11px;
+  padding: 6px 10px;
   border-radius: var(--list-item-border-radius);
   font-size: 13px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 2px;
+  gap: 1px;
   cursor: pointer;
   width: calc(100% - 20px);
   transition:
@@ -1156,17 +1161,16 @@ const MenuButton = styled.div`
   }
 `
 
-// Reason: AddButton is 36px tall while the previous 32px search controls
-// collapsed the header by 4px when search opened. Keep both modes at 36px.
+// Reason: AddButton is 32px tall; keep both modes at 32px for tight header rhythm.
 const HeaderRow = styled.div`
   display: flex;
   flex-direction: row;
   align-items: center;
   gap: 6px;
   padding-right: 10px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   margin-top: 2px;
-  min-height: 36px;
+  min-height: 32px;
   box-sizing: border-box;
 `
 
@@ -1186,14 +1190,14 @@ const HeaderIconButton = styled.div`
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 34px;
+  height: 32px;
   min-width: 28px;
-  min-height: 34px;
+  min-height: 32px;
   flex: none;
   box-sizing: border-box;
   border-radius: var(--list-item-border-radius);
   cursor: pointer;
-  color: var(--color-text-2);
+  color: var(--color-text-3);
   transition:
     background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
     color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
@@ -1217,19 +1221,19 @@ const HeaderSearchInputWrapper = styled.div`
   min-width: 0;
   flex: 1;
   align-items: center;
-  min-height: 36px;
+  min-height: 32px;
   box-sizing: border-box;
 `
 
 const HeaderSearchInput = styled.input`
-  height: 36px;
+  height: 32px;
   min-width: 0;
   flex: 1;
   border: none;
   background: transparent;
   padding: 0 4px;
   font-size: 13px;
-  line-height: 36px;
+  line-height: 32px;
   color: var(--color-text-1);
   outline: none;
   box-sizing: border-box;

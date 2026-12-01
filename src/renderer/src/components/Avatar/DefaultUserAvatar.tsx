@@ -33,7 +33,7 @@ const avatarSurface = css<{ $size: number }>`
   width: ${(props) => props.$size}px;
   height: ${(props) => props.$size}px;
   padding: 0;
-  border: none;
+  border: 0.5px solid var(--color-border-soft);
   border-radius: 50%;
   background-color: var(--color-background-soft);
   color: var(--color-icon);

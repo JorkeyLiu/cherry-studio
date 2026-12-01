@@ -24,6 +24,10 @@ import { COMPOSER_FLOATING_CONTROL_BAND_PX } from './composerFloatingBand'
 export const ScrollContainer = styled.div`
   display: flex;
   flex-direction: column;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  box-sizing: border-box;
   // Top safe area: the overlay titlebar paints no flow height, so the flow
   // clears the band plus the fade tail from inside, both derived from the
   // --chat-band published on #chat-main (fullscreen-aware). Sides/tail

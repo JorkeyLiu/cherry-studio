@@ -2,7 +2,7 @@
 
 exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
 .c0 {
-  margin-bottom: 15px;
+  margin-bottom: 12px;
 }
 
 .c0 .ant-collapse-header {
@@ -10,10 +10,11 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
 }
 
 .c0 .ant-collapse-content-box {
-  padding: 16px!important;
+  padding: 12px 14px 14px!important;
+  background: var(--color-list-item-hover);
   border-width: 0 0.5px 0.5px 0.5px;
   border-style: solid;
-  border-color: var(--color-border);
+  border-color: var(--color-border-soft);
   border-radius: 0 0 12px 12px;
 }
 

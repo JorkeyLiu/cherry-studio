@@ -22,7 +22,6 @@ import { memo, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
-import MessageTokens from './MessageTokens'
 import { useIsHeadedFirstMessage } from './SegmentGroupPresentation'
 
 interface Props {
@@ -100,22 +99,22 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
         isLocalAi ? (
           <Avatar
             src={avatarSource}
-            size={35}
+            size={28}
             style={{
-              borderRadius: '25%',
-              border: '1px solid var(--color-border-soft)',
+              borderRadius: '8px',
+              border: '0.5px solid var(--color-border-soft)',
               filter: theme === 'dark' ? 'invert(0.05)' : undefined
             }}>
             {avatarName}
           </Avatar>
         ) : model ? (
-          <ModelAvatar model={model} size={35} />
+          <ModelAvatar model={model} size={28} />
         ) : avatarSource ? (
           <Avatar
             src={avatarSource}
-            size={35}
+            size={28}
             style={{
-              borderRadius: '25%',
+              borderRadius: '8px',
               border: 'none',
               filter: theme === 'dark' ? 'invert(0.05)' : undefined
             }}>
@@ -123,16 +122,16 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
           </Avatar>
         ) : (
           <Avatar
-            size={35}
+            size={28}
             style={{
-              borderRadius: '10px',
-              border: '0.5px solid var(--color-border)',
+              borderRadius: '8px',
+              border: '0.5px solid var(--color-border-soft)',
               background:
                 theme === 'dark'
-                  ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.04) 100%)'
-                  : 'linear-gradient(180deg, rgba(0, 0, 0, 0.06) 0%, rgba(0, 0, 0, 0.03) 100%)',
+                  ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.035) 100%)'
+                  : 'linear-gradient(180deg, rgba(0, 0, 0, 0.055) 0%, rgba(0, 0, 0, 0.025) 100%)',
               color: 'var(--color-text-2)',
-              fontSize: '14px',
+              fontSize: '12px',
               fontWeight: 500
             }}>
             {avatarName}
@@ -141,16 +140,16 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
       ) : (
         <>
           {isEmoji(avatar) ? (
-            <EmojiAvatar onClick={() => UserPopup.show()} size={35} fontSize={20}>
+            <EmojiAvatar onClick={() => UserPopup.show()} size={28} fontSize={16}>
               {avatar}
             </EmojiAvatar>
           ) : isDefaultUserAvatar(avatar) ? (
-            <DefaultUserAvatar size={35} onClick={() => UserPopup.show()} testId="message-user-default-avatar" />
+            <DefaultUserAvatar size={28} onClick={() => UserPopup.show()} testId="message-user-default-avatar" />
           ) : (
             <Avatar
               src={avatar}
-              size={35}
-              style={{ borderRadius: '25%', cursor: 'pointer' }}
+              size={28}
+              style={{ borderRadius: '50%', cursor: 'pointer' }}
               onClick={() => UserPopup.show()}
             />
           )}
@@ -158,7 +157,7 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
       )}
       {!isUserBubbleMessage && (
         <UserWrap>
-          <HStack alignItems="center" justifyContent={userNameJustifyContent}>
+          <HStack alignItems="center" justifyContent={userNameJustifyContent} style={{ minWidth: 0 }}>
             <UserName
               className="message-header-username"
               isBubbleStyle={isBubbleStyle && isUserMessage}
@@ -168,18 +167,12 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
             </UserName>
             {isGroupContextMessage && (
               <Tooltip title={t('chat.message.useful.tip')}>
-                <Sparkle fill="var(--color-primary)" strokeWidth={0} size={18} />
+                <Sparkle fill="var(--color-primary)" strokeWidth={0} size={16} />
               </Tooltip>
             )}
           </HStack>
-          <InfoWrap className="message-header-info-wrap text-(--color-text-3) text-[10px]">
+          <InfoWrap className="message-header-info-wrap text-(--color-text-3) text-[11px]">
             <MessageTime>{dayjs(message?.updatedAt ?? message.createdAt).format('MM/DD HH:mm')}</MessageTime>
-            {isBubbleStyle && message.usage !== undefined && (
-              <>
-                |
-                <MessageTokens message={message} />
-              </>
-            )}
           </InfoWrap>
         </UserWrap>
       )}
@@ -200,9 +193,9 @@ const Container = styled.div<{ $headedFirst?: boolean }>`
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   position: relative;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
   user-select: none;
   // Headed-first group message: the label pill shares this band, so the whole
   // header starts past it. The width is the pill's own measured box on the
@@ -229,9 +222,11 @@ const Container = styled.div<{ $headedFirst?: boolean }>`
 
 const UserWrap = styled.div`
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
   flex: 1;
+  min-width: 0;
 `
 
 const InfoWrap = styled.div`
@@ -239,19 +234,20 @@ const InfoWrap = styled.div`
   flex-direction: row;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 `
 
 const UserName = styled.span<{ isBubbleStyle?: boolean; theme?: string }>`
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
   color: ${(props) => (props.isBubbleStyle && props.theme === 'dark' ? 'white' : 'var(--color-text)')};
 `
 
 const MessageTime = styled.div`
-  font-size: 10px;
+  font-size: 11px;
   color: var(--color-text-3);
   font-variant-numeric: tabular-nums;
-  opacity: 0.8;
+  opacity: 0.72;
 `
 
 export default MessageHeader

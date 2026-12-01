@@ -147,8 +147,8 @@ ul {
 
 .bubble:not(.multi-select-mode) .message-user .message-header.user-bubble-header {
   position: absolute;
-  top: calc(10px + (1lh + 20px) / 2);
-  right: 10px;
+  top: calc(8px + (1lh + 20px) / 2);
+  right: 12px;
   transform: translateY(-50%);
   margin-bottom: 0;
   z-index: 1;
