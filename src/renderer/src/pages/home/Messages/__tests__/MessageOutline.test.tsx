@@ -105,7 +105,8 @@ describe('MessageOutline restored original presentation', () => {
     const norm = css.replace(/\s+/g, '')
     expect(norm).toContain('font-size:13px')
     // The two caps live on the body's hover halo, grown by its ring on each side.
-    expect(norm).toContain('max-width:calc(min(320px,calc(100%-24px))+20px)')
+    expect(norm).toContain('max-width:calc(min(320px,calc(100%-24px))+14px)')
+    expect(norm).toContain('max-height:calc(min(100%,28vh,213px)+20px)')
     expect(norm).toContain('max-height:calc(min(100%,45vh,420px)+20px)')
     expect(norm).not.toContain('font-size:15px')
 
@@ -129,7 +130,7 @@ describe('MessageOutline restored original presentation', () => {
       .join('\n')
     const norm = css.replace(/\s+/g, '')
     // Container covers the reading area and flex-centers the body vertically.
-    expect(norm).toContain('inset:00010px')
+    expect(norm).toContain('inset:0004px')
     expect(norm).toContain('display:flex')
     expect(norm).toContain('align-items:center')
     // Intrinsic body size is preserved (no cross-axis stretch).
@@ -138,7 +139,8 @@ describe('MessageOutline restored original presentation', () => {
     expect(norm).not.toContain('position:sticky')
     expect(norm).not.toContain('calc(50%-')
     // Caps and interaction invariants still hold: the caps sit on the halo.
-    expect(norm).toContain('max-width:calc(min(320px,calc(100%-24px))+20px)')
+    expect(norm).toContain('max-width:calc(min(320px,calc(100%-24px))+14px)')
+    expect(norm).toContain('max-height:calc(min(100%,28vh,213px)+20px)')
     expect(norm).toContain('max-height:calc(min(100%,45vh,420px)+20px)')
     expect(norm).toContain('pointer-events:none')
     expect(norm).toContain('pointer-events:auto')
@@ -231,37 +233,35 @@ describe('MessageOutline reading-anchor follow', () => {
       .map((el) => el.textContent ?? '')
       .join('\n')
     const norm = css.replace(/\s+/g, '')
-    expect(norm).toContain('color:var(--color-primary)')
-    expect(norm).toContain('font-weight:500')
-    expect(norm).toContain('background:var(--color-primary)')
+    expect(norm).toContain('color:var(--color-text-1)')
+    expect(norm).toContain('font-weight:600')
+    expect(norm).toContain('background:var(--color-text-1)')
     // No chip on the row itself: its own background stays fully transparent.
     // The dash tint is covered by the stylesheet assertion above.
     const activeRow = screen.getByTestId('conversation-nav-item-u2')
     expect(getComputedStyle(activeRow).backgroundColor).toBe('rgba(0, 0, 0, 0)')
     // The dash tint itself is stylesheet-level evidence above: jsdom cannot
     // resolve var() colors to a computed value (both dashes compute to
-    // transparent here), so the visible green-vs-gray difference is left to
-    // the Electron observation run, not claimed from this suite.
+    // transparent here), so the visible active-vs-inactive neutral contrast is
+    // left to the Electron observation run, not claimed from this suite.
   })
 
-  it('keeps the active text primary under row hover; hover brightens text only', () => {
+  it('keeps the active text high-contrast neutral under row hover; hover brightens text only', () => {
     // Approved hover form: the settled switch brightens the hovered row's
     // text alone (neutral, no background chip and no hover dot recolor — the
-    // only primary dash is the current row's own), and a hovered current row
-    // stays on its primary color. The plain active rule loses to the generic
-    // hover rule on specificity, so the current row carries its own
-    // aria-current hover rule — exactly the two primary-text rules below.
+    // only highlighted tick is the current row's own), and a hovered current
+    // row stays on its high-contrast neutral color.
     renderOutline('u2')
     const css = Array.from(document.querySelectorAll('style'))
       .map((el) => el.textContent ?? '')
       .join('\n')
     const norm = css.replace(/\s+/g, '')
-    const primaryTexts = norm.match(/color:var\(--color-primary\)/g) ?? []
-    expect(primaryTexts.length).toBeGreaterThanOrEqual(2)
-    // Neutral hover for non-current rows; the idle dot keeps its border fill
-    // while the current row's dash carries the primary rule restored above.
-    expect(norm).toContain('color:var(--color-text-1)')
-    expect(norm).toContain('background:var(--color-primary)')
+    const neutralActiveTexts = norm.match(/color:var\(--color-text-1\)/g) ?? []
+    expect(neutralActiveTexts.length).toBeGreaterThanOrEqual(3)
+    // Neutral hover for non-current rows; the idle tick keeps its muted neutral
+    // fill while the current row's tick changes color only without changing length.
+    expect(norm).toContain('background:var(--color-text-3)')
+    expect(norm).toContain('background:var(--color-text-1)')
   })
 
   it('leaves the outline scroll alone when the active row is fully visible', () => {
@@ -620,8 +620,9 @@ describe('MessageOutline textless dividers', () => {
     expect(norm).toContain(
       '[data-fork-dot]{width:2px;height:2px;flex-shrink:0;border-radius:50%;background:var(--color-text-3);}'
     )
-    // The dot column itself is untouched: still the 14px rail mark.
-    expect(norm).toContain('width:14px;height:4px;background:var(--color-border);border-radius:2px')
+    // The compact tick column uses the alternating 6px/12px ruler scale inside the 14px slot.
+    expect(norm).toContain('width:6px;height:1.5px;background:var(--color-text-3);border-radius:1px')
+    expect(norm).toContain('width:12px;margin-right:2px;')
     // No painted label anywhere in the new form: the old 11.5px fork name is
     // gone, and no divider grows or clips text on the switch.
     expect(norm).not.toContain('font-size:11.5px')
@@ -887,9 +888,9 @@ describe('MessageOutline textless dividers', () => {
       expect(getComputedStyle(divider).overflow).toBe('hidden')
       expect(getComputedStyle(divider).opacity).toBe('0')
     }
-    // The user rows keep the compact 12px rhythm around them.
+    // The user rows keep the compact 6px rhythm around them.
     for (const row of ['u1', 'u2', 'u3']) {
-      expect(getComputedStyle(screen.getByTestId(`conversation-nav-item-${row}`)).height).toBe('12px')
+      expect(getComputedStyle(screen.getByTestId(`conversation-nav-item-${row}`)).height).toBe('6px')
     }
     // The group overlay is an absolute layer: it never takes flex space, in
     // either state.
@@ -936,15 +937,14 @@ describe('MessageOutline textless dividers', () => {
     ])
   })
 
-  it('paints the current dash primary in the collapsed rail and keeps it across a reverse', () => {
+  it('paints the current tick high-contrast neutral in the collapsed rail and keeps it across a reverse', () => {
     vi.useFakeTimers()
     try {
       const { container } = render(<MessageOutline entries={ENTRIES} onNavigate={vi.fn()} activeId="u2" />)
       const body = bodyOf(container)
-      // The collapsed rail reads the dots alone, so the current row's dash
-      // takes primary here — the rule the rewrite dropped, leaving all
-      // dashes gray.
-      expect(normalizedCss()).toContain('background:var(--color-primary)')
+      // The collapsed rail reads the ticks alone, so the current row's tick
+      // switches color to high-contrast neutral without altering its length.
+      expect(normalizedCss()).toContain('background:var(--color-text-1)')
       expect(screen.getByTestId('conversation-nav-item-u2').getAttribute('aria-current')).toBe('true')
 
       // Expand and collapse again: the same prop-driven rule applies in both
@@ -957,7 +957,7 @@ describe('MessageOutline textless dividers', () => {
       })
       expect(body.getAttribute('data-expanded')).toBe('false')
       expect(screen.getByTestId('conversation-nav-item-u2').getAttribute('aria-current')).toBe('true')
-      expect(normalizedCss()).toContain('background:var(--color-primary)')
+      expect(normalizedCss()).toContain('background:var(--color-text-1)')
     } finally {
       vi.useRealTimers()
     }
@@ -1373,7 +1373,7 @@ describe('MessageOutline follow across the expand/collapse geometry switch', () 
     advance(COLLAPSE_GRACE_MS)
     expect(body.getAttribute('data-expanded')).toBe('false')
     // Settled compact geometry: the collapse's own reveal is only deferred.
-    stubRect(rowOf('u1'), 30, 42)
+    stubRect(rowOf('u1'), 30, 36)
     flushRaf()
     advance(EXPAND_TRANSITION_MS)
     flushRaf()
@@ -1629,18 +1629,18 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
 
   it('opens to the width its own content needs, not a state swap', () => {
     const { nav, body, panel, content } = renderOutline()
-    // Compact: the panel is exactly the dot column, whatever the text needs.
-    expect(panel.style.width).toBe('18px')
+    // Compact: the panel is exactly the 14px tick slot, whatever the text needs.
+    expect(panel.style.width).toBe('14px')
 
     // A 400px reading column, a 6px reserved scrollbar gutter and the body's own
-    // 10px padding either side: 320 - 20 - 6 is what the panel may use.
+    // 8px expanded padding either side: 320 - 16 - 6 is what the panel may use.
     stubBox(nav, 0, 100, 400)
     stubBox(content, 0, 100, 200)
     stubGutter(body, 6)
     fireEvent.mouseEnter(body)
     // Measured before paint: the first frame already animates to 200px.
     expect(panel.style.width).toBe('200px')
-    expect(content.style.maxWidth).toBe('294px')
+    expect(content.style.maxWidth).toBe('298px')
   })
 
   it('caps a long preview at the reading column instead of one fixed width', () => {
@@ -1649,16 +1649,16 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     stubBox(content, 0, 100, 900)
     stubGutter(body, 6)
     fireEvent.mouseEnter(body)
-    expect(panel.style.width).toBe('294px')
+    expect(panel.style.width).toBe('298px')
 
     // A narrower reading column lowers the cap the same content is measured
-    // against, and the panel follows it: 300 - 24 - 20 - 6.
+    // against, and the panel follows it: 300 - 24 - 16 - 6.
     stubBox(nav, 0, 100, 300)
     act(() => {
       for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
     })
-    expect(panel.style.width).toBe('250px')
-    expect(content.style.maxWidth).toBe('250px')
+    expect(panel.style.width).toBe('254px')
+    expect(content.style.maxWidth).toBe('254px')
   })
 
   it('floors a short preview at the 200px minimum so a current-row change never jitters the width', () => {
@@ -1674,15 +1674,15 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
   })
 
   it('yields to a narrow column cap below the floor instead of forcing 200px', () => {
-    // 200px host column: 200 - 24 host inset - 20 body padding - 6 reserved
-    // gutter leaves a 150px cap, and the floor follows it down.
+    // 200px host column: 200 - 24 host inset - 16 body padding - 6 reserved
+    // gutter leaves a 154px cap, and the floor follows it down.
     const { nav, body, panel, content } = renderOutline()
     stubBox(nav, 0, 100, 200)
     stubBox(content, 0, 100, 50)
     stubGutter(body, 6)
     fireEvent.mouseEnter(body)
-    expect(panel.style.width).toBe('150px')
-    expect(content.style.maxWidth).toBe('150px')
+    expect(panel.style.width).toBe('154px')
+    expect(content.style.maxWidth).toBe('154px')
   })
 
   it('reserves the group gutter while a run is drawn without moving the cap', () => {
@@ -1708,7 +1708,7 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     // Text alone would measure 200px; the gutter reserves the links' own
     // whitespace on top, and the column cap is untouched.
     expect(panel.style.width).toBe('218px')
-    expect(content.style.maxWidth).toBe('294px')
+    expect(content.style.maxWidth).toBe('298px')
   })
 
   it('turns a mid-collapse re-entry around at once, on the same single target', () => {
@@ -1720,7 +1720,7 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     fireEvent.mouseLeave(body)
     advance(COLLAPSE_GRACE_MS)
     expect(body.getAttribute('data-expanded')).toBe('false')
-    expect(panel.style.width).toBe('18px')
+    expect(panel.style.width).toBe('14px')
     fireEvent.mouseEnter(body)
     expect(body.getAttribute('data-expanded')).toBe('true')
     expect(panel.style.width).toBe('200px')
@@ -1988,15 +1988,17 @@ describe('MessageOutline navigation hover halo', () => {
     expect(nav.firstElementChild).toBe(zone)
     expect(nav.lastElementChild).toBe(zone)
     expect(zone.firstElementChild).toBe(body)
-    const zoneRule = rulesFor(zone).join('\n')
-    expect(zoneRule).not.toBe('')
-    for (const declaration of ['padding:10px', 'margin:-10px', 'pointer-events:auto']) {
-      expect(zoneRule).toContain(declaration)
+    const zoneBaseRule = rulesFor(zone)
+      .filter((rule) => !rule.includes('::before') && !rule.includes('::after'))
+      .join('\n')
+    expect(zoneBaseRule).not.toBe('')
+    for (const declaration of ['padding:10px10px10px4px', 'margin:-10px-10px-10px-4px', 'pointer-events:auto']) {
+      expect(zoneBaseRule).toContain(declaration)
     }
     // The full-height lane is what this is not: nothing out of flow, nothing
     // stretching to the reading area's top and bottom.
     for (const declaration of ['position:absolute', 'top:0', 'bottom:0', 'z-index:-1']) {
-      expect(zoneRule).not.toContain(declaration)
+      expect(zoneBaseRule).not.toContain(declaration)
     }
     expect(body.getAttribute('data-expanded')).toBe('false')
   })
@@ -2037,6 +2039,35 @@ describe('MessageOutline navigation hover halo', () => {
       vi.advanceTimersByTime(1)
     })
     expect(expanded()).toBe('false')
+  })
+  it('renders an alternating long/short ruler scale and exposes overflow dashed continuation flags', () => {
+    const entries = Array.from({ length: 7 }, (_, i) => ({ id: `u${i}`, text: `Question ${i}` }))
+    const { container } = render(<MessageOutline entries={entries} onNavigate={vi.fn()} />)
+    expect(
+      entries.map((e) => screen.getByTestId(`conversation-nav-item-${e.id}`).getAttribute('data-tick-scale'))
+    ).toEqual(['major', 'minor', 'major', 'minor', 'major', 'minor', 'major'])
+
+    const zone = screen.getByTestId('conversation-nav-hitzone')
+    const body = outlineBody(container.querySelector('[data-testid="conversation-navigation"]'))
+    expect(zone.getAttribute('data-overflow-top')).toBe('false')
+    expect(zone.getAttribute('data-overflow-bottom')).toBe('false')
+
+    Object.defineProperty(body, 'scrollHeight', { value: 400, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
+    body.scrollTop = 0
+    fireEvent.scroll(body)
+    expect(zone.getAttribute('data-overflow-top')).toBe('false')
+    expect(zone.getAttribute('data-overflow-bottom')).toBe('true')
+
+    body.scrollTop = 60
+    fireEvent.scroll(body)
+    expect(zone.getAttribute('data-overflow-top')).toBe('true')
+    expect(zone.getAttribute('data-overflow-bottom')).toBe('true')
+
+    body.scrollTop = 200
+    fireEvent.scroll(body)
+    expect(zone.getAttribute('data-overflow-top')).toBe('true')
+    expect(zone.getAttribute('data-overflow-bottom')).toBe('false')
   })
 })
 

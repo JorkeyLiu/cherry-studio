@@ -2,23 +2,23 @@
  * Shared navigation-rail axis geometry.
  *
  * Single source for the horizontal axis the MessageOutline compact rail's
- * level-1 dash is visually centered on, and the bottom drawer trigger
- * alignment derived from it. Both surfaces share the chat-column origin, so
- * the trigger's in-flow anchor is shifted left by exactly the gap between
- * the two centers — never by a duplicated magic offset.
+ * tick is visually centered on, and the bottom drawer trigger alignment derived
+ * from it. Both surfaces share the chat-column origin, so the trigger's
+ * in-flow anchor is shifted left by exactly the gap between the two centers —
+ * never by a duplicated magic offset.
  *
  * Static CSS provenance (no measurement subscriptions):
  * - Rail center: `NAV_GUTTER_INSET_PX` (outline container left inset) +
- *   `NAV_RAIL_BODY_INLINE_PAD_PX` (outline body left padding) + half of the
- *   level-1 dot (`16 - 1 * 2 = 14px` wide, see `MessageOutlineItemDot`) =
- *   10 + 10 + 7 = 27. The halo's padding/margin pair nets to zero, so it
- *   contributes nothing. Matches the inspector-measured rail center.
+ *   `NAV_RAIL_BODY_INLINE_PAD_PX` (collapsed outline body left padding) +
+ *   `NAV_RAIL_DOT_HALF_PX` (half of the 12px major tick) =
+ *   4 + 4 + 6 = 14. The halo's left padding/margin matches
+ *   `NAV_GUTTER_INSET_PX`, keeping the halo's left edge flush with the chat
+ *   column (`x = 0`) and clear of the adjacent sidebar resize handle.
  * - Drawer center (unaligned): `INPUTBAR_OUTER_SIDE_PAD_PX` (InputbarCore
  *   outer container side padding) + `COMPOSER_FLOATING_CONTROL_INSET_PX`
  *   (in-flow anchor left inside the input container) + half of
- *   `COMPOSER_FLOATING_CONTROL_SIZE_PX` = 18 + 8 + 12 = 38. Matches the
- *   inspector-measured drawer center (11px right of the rail).
- * - Alignment shift: 38 - 27 = 11, applied as a leftward move of the
+ *   `COMPOSER_FLOATING_CONTROL_SIZE_PX` = 18 + 8 + 12 = 38.
+ * - Alignment shift: 38 - 14 = 24, applied as a leftward move of the
  *   anchor only while the navigation rail is mounted (`messageNavigation`
  *   on). With navigation off the anchor keeps its historical inset and the
  *   drawer keeps its existing availability.
@@ -27,13 +27,13 @@
 import { COMPOSER_FLOATING_CONTROL_INSET_PX, COMPOSER_FLOATING_CONTROL_SIZE_PX } from './composerFloatingBand'
 
 /** Outline container left inset inside the navigation gutter. */
-export const NAV_GUTTER_INSET_PX = 10
+export const NAV_GUTTER_INSET_PX = 4
 
-/** Outline body left padding the compact rail sits inside. */
-export const NAV_RAIL_BODY_INLINE_PAD_PX = 10
+/** Collapsed outline body left padding the compact rail sits inside. */
+export const NAV_RAIL_BODY_INLINE_PAD_PX = 4
 
-/** Half of the level-1 compact dot width (`16 - 1 * 2 = 14px`). */
-export const NAV_RAIL_DOT_HALF_PX = 7
+/** Half of the major tick width (12px major tick / 2). */
+export const NAV_RAIL_DOT_HALF_PX = 6
 
 /**
  * Visual center of the compact rail's dash, from the shared chat-column

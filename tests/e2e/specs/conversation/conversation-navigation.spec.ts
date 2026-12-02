@@ -1884,11 +1884,11 @@ test.describe('conversation navigation redesign', () => {
     expect(await navItemIds(page)).toEqual(sentUserIds.map((id) => `conversation-nav-item-${id}`))
 
     // Compact geometry with no hover: three collapsed rows at the compact
-    // 12px height (`MessageOutlineItem` base, MessageOutline.tsx:1045; the
-    // panel only sets 24px under `[data-expanded='true']`, :1282-1292), with
-    // the compact 2px gap (3*12 + gaps + padding, no blank filler, no large
-    // lower void), so the strip stays a narrow dot rail. Centering comes from
-    // the container's pure-CSS flex layout, not a per-count top offset.
+    // 6px height (`MessageOutlineItem` base; the panel only sets 24px under
+    // `[data-expanded='true']`), with the compact 2px gap (3*6 + gaps +
+    // padding, no blank filler, no large lower void), so the strip stays a
+    // narrow tick rail. Centering comes from the container's pure-CSS flex
+    // layout, not a per-count top offset.
     // (The hover leg below asserts the wider text body, not row heights.)
     const collapsed = await page.evaluate(() => {
       const landmark = document.querySelector('[data-testid="conversation-navigation"]')
@@ -1911,7 +1911,7 @@ test.describe('conversation navigation redesign', () => {
     })
     expect(collapsed).not.toBeNull()
     expect(collapsed!.rowCount).toBe(3)
-    expect(collapsed!.rowHeights.every((h) => h === '12px')).toBe(true)
+    expect(collapsed!.rowHeights.every((h) => h === '6px')).toBe(true)
     expect(collapsed!.w, 'collapsed original strip stays discreet').toBeLessThan(80)
     expect(collapsed!.h, 'three short original rows fit with no large void').toBeLessThan(200)
     expect(collapsed!.h).toBeLessThanOrEqual(collapsed!.viewportHeight * 0.6 + 1)

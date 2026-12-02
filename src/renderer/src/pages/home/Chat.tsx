@@ -423,27 +423,29 @@ const ChatInner: FC<Props> = (props) => {
                   {/*
                       Message/composer plane boundary (single contract, no per-component
                       z-fix). MessagePlane fills the canvas; ComposerPlane floats above it.
-                      While the navigator is mounted the message column is offset by the
-                      nav gutter as this row's own padding, so no message box ever covers
-                      the rail strip; the overlay nav sorts
-                      before the column with no layer of its own while collapsed, so
-                      sibling order paints all ordinary content above it (overlapping
-                      pixels hit the message, only the exposed rail hovers) and its
-                      expanded panel rises above content by its own rule. The gutter
-                      strip belongs to this host's box (below the overlay), with
-                      wheel forwarded so the strip keeps scrolling the chat. With
-                      navigation off there is no padding and no forwarder: native
-                      content width is restored and no dead indent remains.
+                      While the navigator is mounted the message column reserves only the
+                      left nav gutter so no message box covers the rail strip, while the
+                      matching right-side centering balance is applied inside ScrollContainer
+                      (`--nav-balance-right`) so the `#messages` scrollbar stays flush on the
+                      window's right edge and the reading column remains centered with
+                      ComposerPlane. The overlay nav sorts before the column with no layer
+                      of its own while collapsed, so sibling order paints all ordinary
+                      content above it (overlapping pixels hit the message, only the
+                      exposed rail hovers) and its expanded panel rises above content by
+                      its own rule.
                     */}
                   <ChatRouteStructureProvider topicId={props.activeTopic.id}>
                     <div
-                      style={{
-                        position: 'relative',
-                        display: 'flex',
-                        flex: 1,
-                        minHeight: 0,
-                        paddingLeft: messageNavigation ? NAV_GUTTER_WIDTH_PX : 0
-                      }}
+                      style={
+                        {
+                          position: 'relative',
+                          display: 'flex',
+                          flex: 1,
+                          minHeight: 0,
+                          paddingLeft: messageNavigation ? NAV_GUTTER_WIDTH_PX : 0,
+                          '--nav-balance-right': `${messageNavigation ? NAV_GUTTER_WIDTH_PX : 0}px`
+                        } as React.CSSProperties
+                      }
                       onWheel={messageNavigation ? handleNavGutterWheel : undefined}>
                       {messageNavigation && (
                         <RouteScopedConversationNavigation

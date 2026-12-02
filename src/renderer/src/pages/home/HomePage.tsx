@@ -122,7 +122,7 @@ const HomeViewportScope: FC<HomeViewportScopeProps> = ({
   // plus the nav gutter when the navigator is mounted). Window minimum sums
   // the sidebar + the measured fixed chrome + the chat floor — each counted once.
   const chatColumnMin =
-    pairedMinPair > 0 ? pairedMinPair + PAIRED_AXIS_FIXED_PX + (messageNavigation ? NAV_GUTTER_WIDTH_PX : 0) : 0
+    pairedMinPair > 0 ? pairedMinPair + PAIRED_AXIS_FIXED_PX + (messageNavigation ? NAV_GUTTER_WIDTH_PX * 2 : 0) : 0
   const sidebarVisibleWidth = visible ? width : 0
   // Live window width (resize-subscribed): the drag clamp is a fixed-window
   // budget, never a render-time snapshot.

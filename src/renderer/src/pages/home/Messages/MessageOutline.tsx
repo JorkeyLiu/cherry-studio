@@ -54,7 +54,7 @@ interface MessageOutlineProps {
 const FOLLOW_RESUME_IDLE_MS = 800
 
 /**
- * Expand/collapse transition: compact rows are 12px high with a 2px gap;
+ * Expand/collapse transition: compact rows are 6px high with a 2px gap;
  * expansion grows rows to 24px with a 4px gap, and carries the panel's measured
  * width, the text and fork-label fades and the body's padding/background/shadow
  * over the same 180ms ease-out — one timeline for the whole switch, so an
@@ -82,7 +82,7 @@ const CONTENT_FADE_IN_MS = 140
  * measured from the pointer event cannot work — the render, the style change
  * and the animation all start later than the event that triggered them.
  */
-const ROW_HEIGHT_COLLAPSED_PX = 12
+const ROW_HEIGHT_COLLAPSED_PX = 6
 const ROW_HEIGHT_EXPANDED_PX = 24
 /** Row-height match that counts as "the switch has settled". */
 const ROW_HEIGHT_SETTLE_TOLERANCE_PX = 0.05
@@ -124,25 +124,34 @@ const EXPAND_SETTLE_SLACK_MS = 16
 const EXPAND_SETTLE_DELAY_MS = EXPAND_TRANSITION_MS + EXPAND_SETTLE_SLACK_MS
 
 /**
- * Compact rail width, as a content width: the collapsed panel is exactly the
- * dot column the collapsed rows sit in — the 14px level-1 dot plus its 4px
- * right margin. The body's own 10px left padding and the reserved scrollbar
- * gutter sit around it, so the rail keeps the 34px visual strip it has always
- * been. Content, because that is the one box the width below animates without
- * measuring the body's padding or the platform's gutter.
+ * Compact rail width, as a content width: the collapsed panel is the tick slot
+ * the collapsed rows sit in — the 12px major tick plus its 2px right margin
+ * (matching 6px minor ticks + 8px right margin so row text never shifts). The
+ * body's own 4px left padding sits beside it (4px inset + 4px padding + 14px
+ * slot = 22px rail, plus 2px clearance = 24px gutter).
  *
  * The visual strip is not the hover target: that is the whole gutter below.
  */
-const RAIL_CONTENT_WIDTH_PX = 18
+const TICK_MINOR_WIDTH_PX = 6
+const TICK_MAJOR_WIDTH_PX = 12
+const TICK_THICKNESS_PX = 1.5
+const TICK_SLOT_WIDTH_PX = 14
+const TICK_MAJOR_INTERVAL = 2
+const COLLAPSED_ROW_GAP_PX = 3
+const RAIL_CONTENT_WIDTH_PX = TICK_SLOT_WIDTH_PX
+const EXPANDED_BODY_PADDING_PX = 8
+const COLLAPSED_MAX_HEIGHT_VH = 28
+// Exact 24 collapsed rows (24 * 6 + 23 * 3 = 213px) so the box stops cleanly
+// on a full row boundary without slicing the bottom visible tick.
+const COLLAPSED_MAX_HEIGHT_PX = 213
 /**
  * The navigation gutter the reading area reserves on its left: the Chat
- * message row owns it as real layout space (its own padding), so the chat
- * column starts right of it and no message box ever covers the rail strip.
- * The strip itself belongs to the row host's own box, which paints below
- * this overlay, so only the exposed rail answers the pointer there. Gutter
- * regions well above or below the rail stay conversation territory.
+ * message row owns it as its own left padding so no message box ever covers
+ * the rail strip, while ScrollContainer balances the right inset inside
+ * `#messages` so the scrollbar stays on the right edge and the reading column
+ * stays centered with ComposerPlane.
  */
-export const NAV_GUTTER_WIDTH_PX = 46
+export const NAV_GUTTER_WIDTH_PX = 24
 /**
  * The outline's hover halo: how far the pointer surface reaches past the body's
  * own box, on every side. The body is the drawn navigator — the compact rail, or
@@ -464,6 +473,49 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   // the ResizeObserver on every row list change.
   const groupRunsCountRef = useRef(0)
   groupRunsCountRef.current = groupRuns.length
+  // Overflow edge state for the collapsed dashed continuation cues: true when
+  // items extend above (`top`) or below (`bottom`) the current scroll box.
+  // Also tracks the exact visual edge offsets from the first/last visible tick
+  // inside the scrollport so the dashed line always keeps the exact same pitch
+  // as the ticks at any scrollTop or viewport height.
+  const [overflowEdges, setOverflowEdges] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false })
+  const updateOverflowEdges = useCallback(() => {
+    const container = containerRef.current
+    if (!container) return
+    const hasOverflow = container.scrollHeight > container.clientHeight + 2
+    const top = hasOverflow && container.scrollTop > 2
+    const bottom = hasOverflow && container.scrollHeight - container.clientHeight - container.scrollTop > 2
+    const halo = container.parentElement
+    if (halo && hasOverflow) {
+      const haloRect = halo.getBoundingClientRect()
+      const bodyRect = container.getBoundingClientRect()
+      if (haloRect.height > 0 && bodyRect.height > 0) {
+        const pitch = ROW_HEIGHT_COLLAPSED_PX + COLLAPSED_ROW_GAP_PX
+        const dots = rowOrderRef.current
+          .map((row) => row.firstElementChild as HTMLElement | null)
+          .filter((dot): dot is HTMLElement => dot !== null && dot.isConnected)
+        const firstDot = dots.find((dot) => {
+          const r = dot.getBoundingClientRect()
+          return r.height > 0 && r.bottom > bodyRect.top + 0.5
+        })
+        const lastDot = [...dots].reverse().find((dot) => {
+          const r = dot.getBoundingClientRect()
+          return r.height > 0 && r.top < bodyRect.bottom - 0.5
+        })
+        if (firstDot) {
+          const topY = Math.max(firstDot.getBoundingClientRect().top, bodyRect.top) - haloRect.top - pitch
+          halo.style.setProperty('--nav-overflow-top-y', `${topY}px`)
+        }
+        if (lastDot) {
+          const bottomOffset =
+            haloRect.bottom - Math.min(lastDot.getBoundingClientRect().bottom, bodyRect.bottom) - pitch
+          halo.style.setProperty('--nav-overflow-bottom-offset', `${bottomOffset}px`)
+        }
+      }
+    }
+    setOverflowEdges((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }))
+  }, [])
+
   // Render-batch row index: no state, no observers, no timers, no global
   // cache. One `querySelectorAll` per commit rebuilds id -> row plus a
   // document-order array; every hot path below reads it O(1). The
@@ -490,7 +542,8 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     }
     rowIndexRef.current = next
     rowOrderRef.current = order
-  }, [entries, expanded, forkAfter, contextRowId, groupRuns])
+    updateOverflowEdges()
+  }, [entries, expanded, forkAfter, contextRowId, groupRuns, updateOverflowEdges])
   // Overlay geometry loop handle: the single transient group-geometry tick in
   // flight, if any (see `startGroupGeometryTick`). Static geometry writes no
   // frames — the loop only runs across the expand/collapse switch.
@@ -556,7 +609,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     const hostWidth = host.getBoundingClientRect().width
     if (hostWidth <= 0) return
     const bodyCap = Math.min(OUTLINE_MAX_WIDTH_PX, hostWidth - OUTLINE_MAX_WIDTH_INSET_PX)
-    const bodyChrome = 2 * BODY_INLINE_PADDING_PX + Math.max(container.offsetWidth - container.clientWidth, 0)
+    const bodyChrome = 2 * EXPANDED_BODY_PADDING_PX + Math.max(container.offsetWidth - container.clientWidth, 0)
     const cap = Math.max(RAIL_CONTENT_WIDTH_PX, bodyCap - bodyChrome)
     setPanelCapPx((previous) => (previous === cap ? previous : cap))
     if (!expandedTarget) return
@@ -753,29 +806,33 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   // first/last rows rest at the boundary instead of centering.
   // The target is always the reading anchor — never the hovered row — so
   // expansion can never scroll to a wrong item.
-  const revealActiveRow = useCallback((targetId: string) => {
-    if (followPausedRef.current) return
-    // A geometry switch owns the scroll for its own duration: a mid-transition
-    // follow would measure half-grown rows and fight the compensation.
-    if (geometryCompensationRef.current) return
-    const container = containerRef.current
-    if (!container) return
-    // O(1) render-batch index read: no `querySelectorAll` scan per follow. A
-    // row removed by entries/fold/route cleanup is already absent, and the
-    // `isConnected` guard covers the commit in between — never stale.
-    const row = rowIndexRef.current.get(targetId) ?? null
-    if (!row || !row.isConnected) return
-    const containerRect = container.getBoundingClientRect()
-    const containerHeight = containerRect.height || containerRect.bottom - containerRect.top
-    if (containerHeight <= 0) return
-    // No scrollable overflow (short list): centering is meaningless.
-    if (container.scrollHeight <= container.clientHeight + 1) return
-    if (isFullyVisible(row, containerRect)) return
-    const rowRect = row.getBoundingClientRect()
-    const rowCenter = (rowRect.top + rowRect.bottom) / 2
-    const containerCenter = (containerRect.top + containerRect.bottom) / 2
-    container.scrollTop += rowCenter - containerCenter
-  }, [])
+  const revealActiveRow = useCallback(
+    (targetId: string) => {
+      if (followPausedRef.current) return
+      // A geometry switch owns the scroll for its own duration: a mid-transition
+      // follow would measure half-grown rows and fight the compensation.
+      if (geometryCompensationRef.current) return
+      const container = containerRef.current
+      if (!container) return
+      // O(1) render-batch index read: no `querySelectorAll` scan per follow. A
+      // row removed by entries/fold/route cleanup is already absent, and the
+      // `isConnected` guard covers the commit in between — never stale.
+      const row = rowIndexRef.current.get(targetId) ?? null
+      if (!row || !row.isConnected) return
+      const containerRect = container.getBoundingClientRect()
+      const containerHeight = containerRect.height || containerRect.bottom - containerRect.top
+      if (containerHeight <= 0) return
+      // No scrollable overflow (short list): centering is meaningless.
+      if (container.scrollHeight <= container.clientHeight + 1) return
+      if (isFullyVisible(row, containerRect)) return
+      const rowRect = row.getBoundingClientRect()
+      const rowCenter = (rowRect.top + rowRect.bottom) / 2
+      const containerCenter = (containerRect.top + containerRect.bottom) / 2
+      container.scrollTop += rowCenter - containerCenter
+      updateOverflowEdges()
+    },
+    [updateOverflowEdges]
+  )
 
   /** Run the follow on the next frame, replacing any still-scheduled frame. */
   const scheduleFollow = useCallback(
@@ -923,7 +980,10 @@ const MessageOutline: FC<MessageOutlineProps> = ({
           geometryCompensationRef.current = null
           if (current.raf) cancelAnimationFrame(current.raf)
           // Settled geometry: the last correction of the switch.
-          if (liveContainer) applyGeometryAnchor(liveContainer, current.anchor)
+          if (liveContainer) {
+            applyGeometryAnchor(liveContainer, current.anchor)
+            updateOverflowEdges()
+          }
         }
         requestFollow(latestActiveIdRef.current)
       }
@@ -934,6 +994,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
         const liveContainer = containerRef.current
         if (anchor && liveContainer && liveContainer.scrollHeight > liveContainer.clientHeight + 1) {
           applyGeometryAnchor(liveContainer, anchor)
+          updateOverflowEdges()
         }
         requestFollow(latestActiveIdRef.current)
         return
@@ -962,7 +1023,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
       }
       state.raf = requestAnimationFrame(tick)
     },
-    [requestFollow, stopGeometryCompensation]
+    [requestFollow, stopGeometryCompensation, updateOverflowEdges]
   )
 
   // Drag release anywhere releases the pause via the idle window; RAF, timers
@@ -1024,14 +1085,17 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     let raf = 0
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => revealActiveRow(activeId))
+      raf = requestAnimationFrame(() => {
+        revealActiveRow(activeId)
+        updateOverflowEdges()
+      })
     })
     observer.observe(container)
     return () => {
       observer.disconnect()
       cancelAnimationFrame(raf)
     }
-  }, [activeId, revealActiveRow])
+  }, [activeId, revealActiveRow, updateOverflowEdges])
 
   if (!entries.length) return null
 
@@ -1090,13 +1154,18 @@ const MessageOutline: FC<MessageOutlineProps> = ({
         size — and the container's handlers still own entering and leaving, so
         the ring, the rail and the open panel are one surface for the pointer.
       */}
-      <MessageOutlineHalo data-testid="conversation-nav-hitzone">
+      <MessageOutlineHalo
+        data-testid="conversation-nav-hitzone"
+        data-expanded={expanded ? 'true' : 'false'}
+        data-overflow-top={overflowEdges.top ? 'true' : 'false'}
+        data-overflow-bottom={overflowEdges.bottom ? 'true' : 'false'}>
         <MessageOutlineBody
           ref={containerRef}
           $expanded={expanded}
           // Painted only where the switch has finished: compact never paints one,
           // and an open panel only once its final width is on screen.
           $scrollbarVisible={expanded && scrollbarSettled}
+          onScroll={updateOverflowEdges}
           onWheel={pauseFollow}
           onPointerDown={pauseFollow}
           onKeyDownCapture={pauseFollow}>
@@ -1176,8 +1245,9 @@ const MessageOutline: FC<MessageOutlineProps> = ({
                   </g>
                 ))}
               </MessageOutlineGroupOverlay>
-              {entries.map((entry) => {
+              {entries.map((entry, index) => {
                 const isActive = activeId != null && entry.id === activeId
+                const isMajor = index % TICK_MAJOR_INTERVAL === 0
                 const fork = forkAfter?.get(entry.id)
                 const hasContext = contextRowId != null && entry.id === contextRowId
                 return (
@@ -1192,6 +1262,8 @@ const MessageOutline: FC<MessageOutlineProps> = ({
                     ) : null}
                     <MessageOutlineItem
                       $active={isActive}
+                      $major={isMajor}
+                      data-tick-scale={isMajor ? 'major' : 'minor'}
                       // Pointer navigation waits for the settled switch. The
                       // pointer-events gate already keeps a real click off the row
                       // while it is closed; this guard covers the one window hit
@@ -1303,6 +1375,7 @@ const MessageOutlineContainer = styled.div`
  * it (see `MessageOutlineBody`).
  */
 const MessageOutlineHalo = styled.div`
+  position: relative;
   align-self: center;
   flex: 0 1 auto;
   display: flex;
@@ -1310,22 +1383,64 @@ const MessageOutlineHalo = styled.div`
   align-items: flex-start;
   min-width: 0;
   min-height: 0;
-  padding: ${OUTLINE_HALO_PAD_PX}px;
-  margin: -${OUTLINE_HALO_PAD_PX}px;
-  max-width: calc(min(${OUTLINE_MAX_WIDTH_PX}px, calc(100% - ${OUTLINE_MAX_WIDTH_INSET_PX}px)) + ${2 * OUTLINE_HALO_PAD_PX}px);
-  max-height: calc(min(100%, 45vh, 420px) + ${2 * OUTLINE_HALO_PAD_PX}px);
+  padding: ${OUTLINE_HALO_PAD_PX}px ${OUTLINE_HALO_PAD_PX}px ${OUTLINE_HALO_PAD_PX}px ${NAV_GUTTER_INSET_PX}px;
+  margin: -${OUTLINE_HALO_PAD_PX}px -${OUTLINE_HALO_PAD_PX}px -${OUTLINE_HALO_PAD_PX}px -${NAV_GUTTER_INSET_PX}px;
+  max-width: calc(min(${OUTLINE_MAX_WIDTH_PX}px, calc(100% - ${OUTLINE_MAX_WIDTH_INSET_PX}px)) + ${NAV_GUTTER_INSET_PX + OUTLINE_HALO_PAD_PX}px);
+  max-height: calc(min(100%, ${COLLAPSED_MAX_HEIGHT_VH}vh, ${COLLAPSED_MAX_HEIGHT_PX}px) + ${2 * OUTLINE_HALO_PAD_PX}px);
   pointer-events: auto;
+  transition: max-height ${EXPAND_TRANSITION_MS}ms ease-out;
+  &[data-expanded='true'] {
+    max-height: calc(min(100%, 45vh, 420px) + ${2 * OUTLINE_HALO_PAD_PX}px);
+  }
+  &::before,
+  &::after {
+    content: '';
+    position: absolute;
+    left: ${NAV_GUTTER_INSET_PX + BODY_INLINE_PADDING_PX}px;
+    width: ${TICK_MAJOR_WIDTH_PX}px;
+    height: ${TICK_THICKNESS_PX}px;
+    pointer-events: none;
+    opacity: 0;
+    background: repeating-linear-gradient(to right, var(--color-text-3) 0 2px, transparent 2px 5px);
+    transition: opacity ${MARKER_FADE_OUT_MS}ms ease-out;
+  }
+  &::before {
+    top: var(
+      --nav-overflow-top-y,
+      ${OUTLINE_HALO_PAD_PX + ROW_HEIGHT_COLLAPSED_PX / 2 - (ROW_HEIGHT_COLLAPSED_PX + COLLAPSED_ROW_GAP_PX) - TICK_THICKNESS_PX / 2}px
+    );
+  }
+  &::after {
+    bottom: var(
+      --nav-overflow-bottom-offset,
+      ${OUTLINE_HALO_PAD_PX + ROW_HEIGHT_COLLAPSED_PX / 2 - (ROW_HEIGHT_COLLAPSED_PX + COLLAPSED_ROW_GAP_PX) - TICK_THICKNESS_PX / 2}px
+    );
+  }
+  &[data-expanded='false'][data-overflow-top='true']::before,
+  &[data-expanded='false'][data-overflow-bottom='true']::after {
+    opacity: 1;
+    transition: opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    &::before,
+    &::after {
+      transition: none;
+    }
+  }
 `
 
 const MessageOutlineItemDot = styled.div<{ $level: number }>`
-   width: ${({ $level }) => 16 - $level * 2}px;
-   height: 4px;
-   background: var(--color-border);
-   border-radius: 2px;
-   margin-right: 4px;
+   width: ${TICK_MINOR_WIDTH_PX}px;
+   height: ${TICK_THICKNESS_PX}px;
+   background: var(--color-text-3);
+   border-radius: 1px;
+   margin-right: ${TICK_SLOT_WIDTH_PX - TICK_MINOR_WIDTH_PX}px;
    flex-shrink: 0;
    opacity: 1;
-   transition: opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms;
+   transition:
+     opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms,
+     background-color ${EXPAND_TRANSITION_MS}ms ease-out;
  `
 
 /**
@@ -1333,7 +1448,7 @@ const MessageOutlineItemDot = styled.div<{ $level: number }>`
  * `display` cannot animate, so a `display: none` collapse would replace the fade
  * with a pop, and the row would lose the text's width while the panel measures
  * itself. Compact it is fully transparent, and the panel's own clip keeps it out
- * of the 34px rail, so nothing about it is visible before its fade starts.
+ * of the compact rail, so nothing about it is visible before its fade starts.
  * Handoff: collapsed the text fades out in 40ms; expanded it waits 40ms then
  * fades over 140ms, so the dot and the text are never both clearly visible.
  */
@@ -1350,8 +1465,8 @@ const MessageOutlineItemText = styled.div<{ $level: number; $miniLevel: number }
    text-overflow: ellipsis;
  `
 
-const MessageOutlineItem = styled.div<{ $active?: boolean }>`
-   height: 12px;
+const MessageOutlineItem = styled.div<{ $active?: boolean; $major?: boolean }>`
+   height: ${ROW_HEIGHT_COLLAPSED_PX}px;
    display: flex;
    align-items: center;
    gap: 8px;
@@ -1372,7 +1487,7 @@ const MessageOutlineItem = styled.div<{ $active?: boolean }>`
    * panel, and the gate is the only thing that ever writes it.
    *
    * Hover brightens the text alone (neutral, no background, no dot recolor);
-   * the current row stays on its primary color even while hovered.
+   * the current row stays high-contrast neutral even while hovered.
    */
   [data-outline-interactive='ready'] & {
     cursor: pointer;
@@ -1383,25 +1498,31 @@ const MessageOutlineItem = styled.div<{ $active?: boolean }>`
     }
     &[aria-current='true']:hover {
       ${MessageOutlineItemText} {
-        color: var(--color-primary);
+        color: var(--color-text-1);
       }
     }
   }
-  // The current row stays identifiable in both states through the same prop:
-  // expanded the text above takes primary (the dots are fully transparent
-  // there), while the collapsed rail reads the dots alone, so the current
-  // dash takes primary here too. No hover recolor on the dots — hover stays
-  // a text-only brightening, and the collapsed rail never hovers at all
-  // (see the pointer gate above).
+  ${({ $major }) =>
+    $major &&
+    `
+    ${MessageOutlineItemDot} {
+      width: ${TICK_MAJOR_WIDTH_PX}px;
+      margin-right: ${TICK_SLOT_WIDTH_PX - TICK_MAJOR_WIDTH_PX}px;
+    }
+  `}
+  // The current row stays identifiable in both states through neutral contrast
+  // alone: expanded the text takes high-contrast neutral with heavier weight,
+  // while the collapsed rail keeps the tick's own alternating major/minor
+  // length and changes only its color to --color-text-1.
   ${({ $active }) =>
     $active &&
     `
     ${MessageOutlineItemText} {
-      color: var(--color-primary);
-      font-weight: 500;
+      color: var(--color-text-1);
+      font-weight: 600;
     }
     ${MessageOutlineItemDot} {
-      background: var(--color-primary);
+      background: var(--color-text-1);
     }
   `}
 `
@@ -1450,7 +1571,7 @@ const MessageOutlineContent = styled.div`
   flex-direction: column;
   width: max-content;
   position: relative;
-  gap: 2px;
+  gap: ${COLLAPSED_ROW_GAP_PX}px;
   transition: gap ${EXPAND_TRANSITION_MS}ms ease-out;
   ${MessageOutlinePanel}[data-outline-interactive='blocked'] & {
     pointer-events: none;
@@ -1581,7 +1702,7 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
    overflow-y: hidden;
    display: inline-flex;
    flex-direction: column;
-   padding: ${BODY_INLINE_PADDING_PX}px 0 ${BODY_INLINE_PADDING_PX}px ${BODY_INLINE_PADDING_PX}px;
+   padding: 0 0 0 ${BODY_INLINE_PADDING_PX}px;
    border-radius: 10px;
    pointer-events: auto;
    background-color: transparent;
@@ -1607,7 +1728,7 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
      transition: none;
    }
    &[data-expanded='true'] {
-     padding: ${BODY_INLINE_PADDING_PX}px ${BODY_INLINE_PADDING_PX}px ${BODY_INLINE_PADDING_PX}px ${BODY_INLINE_PADDING_PX}px;
+     padding: ${EXPANDED_BODY_PADDING_PX}px ${EXPANDED_BODY_PADDING_PX}px ${EXPANDED_BODY_PADDING_PX}px ${EXPANDED_BODY_PADDING_PX}px;
      overflow-y: auto;
      border-radius: 12px;
      ${frostedPopoverSurface}
