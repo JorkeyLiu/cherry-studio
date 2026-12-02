@@ -54,8 +54,8 @@ export class WindowService {
     const windowsBackgroundMaterial = getWindowsBackgroundMaterial()
     let mainWindowBackgroundColor: string | undefined
 
-    if (!isMac && !windowsBackgroundMaterial) {
-      mainWindowBackgroundColor = nativeTheme.shouldUseDarkColors ? '#181818' : '#FFFFFF'
+    if (!windowsBackgroundMaterial) {
+      mainWindowBackgroundColor = nativeTheme.shouldUseDarkColors ? '#141414' : '#FFFFFF'
     }
 
     this.mainWindow = new BrowserWindow({
@@ -68,8 +68,6 @@ export class WindowService {
       show: false,
       autoHideMenuBar: true,
       transparent: false,
-      vibrancy: 'sidebar',
-      visualEffectState: 'active',
       // For Windows and Linux, we use frameless window with custom controls
       // For Mac, we keep the native title bar style
       ...(isMac
