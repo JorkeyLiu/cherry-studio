@@ -20,6 +20,10 @@ const SERVICE_CONFIG = {
     MAX_SIZE: 100, // 最大缓存数量
     TTL: 1000 * 60 * 30 // 30 分钟过期时间（毫秒）
   },
+  // pre 标签属性缓存：结果只由 language/theme 决定，且体积极小
+  PRE_PROPERTIES_CACHE: {
+    MAX_SIZE: 64
+  },
 
   // 降级策略配置
   DEGRADATION_CACHE: {
@@ -80,6 +84,11 @@ class ShikiStreamService {
     max: SERVICE_CONFIG.TOKENIZER_CACHE.MAX_SIZE,
     ttl: SERVICE_CONFIG.TOKENIZER_CACHE.TTL,
     updateAgeOnGet: true
+  })
+
+  // 缓存 codeToHast('1') 得到的 pre 属性，键为实际加载的 language 与 theme
+  private prePropertiesCache = new LRUCache<string, ShikiPreProperties>({
+    max: SERVICE_CONFIG.PRE_PROPERTIES_CACHE.MAX_SIZE
   })
 
   // Worker 相关资源
@@ -282,6 +291,11 @@ class ShikiStreamService {
   async getShikiPreProperties(language: string, theme: string): Promise<ShikiPreProperties> {
     const { loadedLanguage, loadedTheme } = await this.ensureHighlighterConfigured(language, theme)
 
+    // 键使用实际加载的 language/theme，主题回退时也不会复用错误结果
+    const cacheKey = `${loadedLanguage}\u0000${loadedTheme}`
+    const cached = this.prePropertiesCache.get(cacheKey)
+    if (cached) return cached
+
     if (!this.highlighter) {
       throw new Error('Highlighter not initialized')
     }
@@ -292,7 +306,9 @@ class ShikiStreamService {
     })
 
     // @ts-ignore hack
-    return hast.children[0].properties as ShikiPreProperties
+    const properties = hast.children[0].properties as ShikiPreProperties
+    this.prePropertiesCache.set(cacheKey, properties)
+    return properties
   }
 
   /**
@@ -537,6 +553,7 @@ class ShikiStreamService {
     this.workerDegradationCache.clear()
     this.tokenizerCache.clear()
     this.codeCache.clear()
+    this.prePropertiesCache.clear()
 
     // Don't dispose the highlighter directly since it's managed by AsyncInitializer
     // Just clear the reference

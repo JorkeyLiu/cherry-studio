@@ -49,8 +49,8 @@ const { emitMock, state, settingsState } = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('@renderer/hooks/useRouteScopedSegments', () => ({
-  useRouteScopedSegments: () => state
+vi.mock('../../ChatRouteStructure', () => ({
+  useChatRouteStructure: () => state
 }))
 vi.mock('@renderer/hooks/useSettings', () => ({
   useSettings: () => ({ messageNavigation: settingsState.messageNavigation })

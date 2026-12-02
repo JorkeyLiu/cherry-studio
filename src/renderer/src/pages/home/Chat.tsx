@@ -419,8 +419,9 @@ const ChatInner: FC<Props> = (props) => {
                 constant collapsed-capsule projection (30 + 32 = 62px), never
                 the live expanded footprint. No per-frame update, no keeper
                 settle: the expanded island floats above the tail. */}
-                <MessagePlane>
-                  {/*
+                <ChatRouteStructureProvider topicId={props.activeTopic.id}>
+                  <MessagePlane>
+                    {/*
                       Message/composer plane boundary (single contract, no per-component
                       z-fix). MessagePlane fills the canvas; ComposerPlane floats above it.
                       While the navigator is mounted the message column reserves only the
@@ -434,7 +435,6 @@ const ChatInner: FC<Props> = (props) => {
                       exposed rail hovers) and its expanded panel rises above content by
                       its own rule.
                     */}
-                  <ChatRouteStructureProvider topicId={props.activeTopic.id}>
                     <div
                       style={
                         {
@@ -466,21 +466,21 @@ const ChatInner: FC<Props> = (props) => {
                         onReadingAnchor={setReadingAnchor}
                       />
                     </div>
-                  </ChatRouteStructureProvider>
-                </MessagePlane>
-                {isContentSearchActive && (
-                  <ContentSearch
-                    ref={contentSearchRef}
-                    searchTarget={mainRef as React.RefObject<HTMLElement>}
-                    filter={contentSearchFilter}
-                    includeUser={filterIncludeUser}
-                    onIncludeUserChange={userOutlinedItemClickHandler}
-                    initialText={pendingSearchText}
-                    onLocateMatch={locateContentSearchMatch}
-                    onClose={disableContentSearch}
-                  />
-                )}
-                <TopicSegmentDrawer topicId={props.activeTopic.id} />
+                  </MessagePlane>
+                  {isContentSearchActive && (
+                    <ContentSearch
+                      ref={contentSearchRef}
+                      searchTarget={mainRef as React.RefObject<HTMLElement>}
+                      filter={contentSearchFilter}
+                      includeUser={filterIncludeUser}
+                      onIncludeUserChange={userOutlinedItemClickHandler}
+                      initialText={pendingSearchText}
+                      onLocateMatch={locateContentSearchMatch}
+                      onClose={disableContentSearch}
+                    />
+                  )}
+                  <TopicSegmentDrawer topicId={props.activeTopic.id} />
+                </ChatRouteStructureProvider>
                 <ComposerPlane>
                   <Inputbar
                     assistant={assistant}

@@ -112,6 +112,25 @@ vi.mock('i18n', () => ({
   default: { use: vi.fn().mockReturnThis(), init: vi.fn(), t: (k: string) => k } as Any,
   t: (k: string) => k
 }))
+// The drawer is a real second chat surface; render it to prove it does not
+// own a second structural read alongside the provider.
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: vi.fn() }
+}))
+vi.mock('antd', () => ({
+  Popover: ({ content, children }: Any) => (
+    <div data-testid="drawer-popover">
+      <div data-testid="drawer-trigger">{children}</div>
+      <div data-testid="drawer-content">{content}</div>
+    </div>
+  )
+}))
+vi.mock('@renderer/hooks/useSettings', () => ({ useSettings: () => ({ messageNavigation: false }) }))
+vi.mock('@renderer/services/EventService', () => ({
+  EVENT_NAMES: { NAVIGATE_TO_MESSAGE: 'NAVIGATE_TO_MESSAGE' },
+  EventEmitter: { emit: vi.fn() }
+}))
 
 import {
   ROUTE_SEGMENTS_REFRESH_DEBOUNCE_MS,
@@ -129,6 +148,7 @@ import { dispatchDeferredRouteWindowRead } from '@renderer/store/thunk/messageTh
 import { updateTopicUpdatedAt } from '@renderer/store/topicActivity'
 
 import { ChatRouteStructureProvider, useChatRouteStructure } from '../ChatRouteStructure'
+import TopicSegmentDrawer from '../Messages/TopicSegmentDrawer'
 
 type Any = any
 
@@ -587,5 +607,33 @@ describe('topic activation read ownership (republication and route currency)', (
     await waitFor(() => expect(screen.getByTestId('route-probe').textContent).toBe('T::main:true:s-main'), WAIT)
     expect(requests()[1]).toMatchObject({ kind: 'latest', limit: ROUTE_STRUCTURE_WINDOW_LIMIT })
     expect(readCount()).toBe(2)
+  })
+})
+
+describe('chat surface single owner (drawer shares the provider read)', () => {
+  it('issues exactly one structural window read with the drawer mounted inside the provider', async () => {
+    const store = makeStore()
+    const groups: GroupSpec[] = [{ id: 's-main', members: ['u1', 'a1'] }]
+    mocks.fetchMessagesWindow.mockImplementation(async (request: FetchMessagesWindowRequest) =>
+      windowResponse(request, ['u1', 'a1'], groups)
+    )
+
+    render(
+      <Provider store={store}>
+        <ChatRouteStructureProvider topicId={TOPIC}>
+          <TopicSegmentDrawer topicId={TOPIC} />
+        </ChatRouteStructureProvider>
+      </Provider>
+    )
+
+    await waitFor(() => expect(screen.getByTestId('topic-segment-drawer-trigger')).toBeTruthy(), WAIT)
+    await waitFor(() => expect(store.getState().topicSegments.segmentsByTopic[TOPIC]).toEqual(['s-main']), WAIT)
+    await act(() => new Promise((resolve) => setTimeout(resolve, ROUTE_SEGMENTS_REFRESH_DEBOUNCE_MS + 150)))
+
+    // The drawer must consume the provider's accepted structure, not own a
+    // second hook instance that re-reads the same route at probe size.
+    expect(readCount()).toBe(1)
+    expect((requests()[0] as Any).limit).toBe(10)
+    expect(requests().some((request) => (request as Any).limit === ROUTE_STRUCTURE_WINDOW_LIMIT)).toBe(false)
   })
 })

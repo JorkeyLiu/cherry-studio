@@ -1,5 +1,4 @@
 import { mutedIconForegroundStyles } from '@renderer/assets/styles/controlLuminance'
-import { useRouteScopedSegments } from '@renderer/hooks/useRouteScopedSegments'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
 import { getSegmentColor } from '@renderer/utils/topicSegmentColor'
@@ -10,6 +9,7 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
+import { useChatRouteStructure } from '../ChatRouteStructure'
 import { COMPOSER_FLOATING_CONTROL_SIZE_PX } from './composerFloatingBand'
 import { COMPOSER_OVERLAY_BOTTOM_GAP_PX } from './composerOverlayGeometry'
 import { resolveTopicSegmentDrawerCanvasLeft } from './navRailGeometry'
@@ -41,19 +41,21 @@ interface TopicSegmentDrawerProps {
   topicId: string
 }
 
-const TopicSegmentDrawer: React.FC<TopicSegmentDrawerProps> = ({ topicId }) => {
-  // Route-scoped projection of the topic-wide catalog: only the active route's
-  // reachable members/counts. A row is listed ONLY when the group's stable head
-  // resolves inside the full current route history (`headerInRoute`): a
-  // headless residual keeps its members naturally rendered in the rail but gets
-  // no navigation entry. (`!== false` keeps legacy callers that predate the
-  // authority overlay pass-through instead of blanking them.)
+const TopicSegmentDrawer: React.FC<TopicSegmentDrawerProps> = () => {
+  // Route-scoped projection of the topic-wide catalog, read from the chat
+  // surface's single owner (ChatRouteStructureProvider): no second hook
+  // instance and no second structural read of the same route. It carries only
+  // the active route's reachable members/counts. A row is listed ONLY when the
+  // group's stable head resolves inside the full current route history
+  // (`headerInRoute`): a headless residual keeps its members naturally rendered
+  // in the rail but gets no navigation entry. (`!== false` keeps legacy callers
+  // that predate the authority overlay pass-through instead of blanking them.)
   // The navigation target is the stable head (`headerMessageId`), never the
   // first reachable member: head presence alone navigates even when the head
   // is not loaded (the unified path loads its window, settling on the fold
   // marker when the head is folded). The projected `firstMessageId` stays the
   // window complement only.
-  const { segments, routeKey } = useRouteScopedSegments(topicId)
+  const { segments, routeKey } = useChatRouteStructure()
   const listedSegments = useMemo(() => segments.filter((segment) => segment.headerInRoute !== false), [segments])
   const { t } = useTranslation()
 

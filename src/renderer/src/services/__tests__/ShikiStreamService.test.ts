@@ -298,4 +298,96 @@ describe('ShikiStreamService', () => {
       }).not.toThrow()
     })
   })
+
+  describe('getShikiPreProperties cache', () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    const propertiesFor = (highlighter: any, lang: string, loadedTheme: string) => {
+      const hast = highlighter.codeToHast('1', { lang, theme: loadedTheme })
+      return hast.children[0].properties
+    }
+
+    it('does not initialize resources before the first request', async () => {
+      expect((shikiStreamService as any).highlighter).toBeNull()
+      expect((shikiStreamService as any).prePropertiesCache.size).toBe(0)
+
+      await shikiStreamService.getShikiPreProperties(language, theme)
+
+      expect((shikiStreamService as any).highlighter).not.toBeNull()
+      expect((shikiStreamService as any).prePropertiesCache.size).toBe(1)
+    })
+
+    it('reuses the cached result for repeated language/theme requests', async () => {
+      const first = await shikiStreamService.getShikiPreProperties(language, theme)
+      const highlighter = (shikiStreamService as any).highlighter
+      const codeToHast = vi.spyOn(highlighter, 'codeToHast')
+
+      const second = await shikiStreamService.getShikiPreProperties(language, theme)
+
+      expect(second).toBe(first)
+      expect(codeToHast).not.toHaveBeenCalled()
+    })
+
+    it('does not reuse cached results across themes or languages', async () => {
+      const base = await shikiStreamService.getShikiPreProperties(language, 'one-light')
+      const highlighter = (shikiStreamService as any).highlighter
+      const codeToHast = vi.spyOn(highlighter, 'codeToHast')
+
+      const otherTheme = await shikiStreamService.getShikiPreProperties(language, 'material-theme-darker')
+      const otherLanguage = await shikiStreamService.getShikiPreProperties('python', 'one-light')
+
+      expect(codeToHast).toHaveBeenCalledTimes(2)
+      expect(otherTheme).toEqual(propertiesFor(highlighter, language, 'material-theme-darker'))
+      expect(otherLanguage).toEqual(propertiesFor(highlighter, 'python', 'one-light'))
+      expect(otherTheme).not.toEqual(base)
+      expect((shikiStreamService as any).prePropertiesCache.has(`${language}\u0000one-light`)).toBe(true)
+      expect((shikiStreamService as any).prePropertiesCache.has(`${language}\u0000material-theme-darker`)).toBe(true)
+      expect((shikiStreamService as any).prePropertiesCache.has(`python\u0000one-light`)).toBe(true)
+    })
+
+    it('keys the cache by the effective theme after a theme fallback', async () => {
+      const oneLight = await shikiStreamService.getShikiPreProperties(language, 'one-light')
+      const highlighter = (shikiStreamService as any).highlighter
+      const codeToHast = vi.spyOn(highlighter, 'codeToHast')
+
+      const fallback = await shikiStreamService.getShikiPreProperties(language, 'theme-that-does-not-exist')
+
+      expect(fallback).toBe(oneLight)
+      expect(codeToHast).not.toHaveBeenCalled()
+      expect((shikiStreamService as any).prePropertiesCache.size).toBe(1)
+    })
+
+    it('bounds the cache to a fixed number of language/theme pairs', async () => {
+      const service = shikiStreamService as any
+      const codeToHast = vi.fn(() => ({
+        children: [{ properties: { class: 'shiki', style: '', tabindex: 0 } }]
+      }))
+      service.highlighter = { codeToHast }
+      vi.spyOn(service, 'ensureHighlighterConfigured').mockImplementation(async (...args: unknown[]) => ({
+        loadedLanguage: args[0] as string,
+        loadedTheme: args[1] as string
+      }))
+
+      const max = service.prePropertiesCache.max
+      for (let i = 0; i < max + 1; i++) {
+        await shikiStreamService.getShikiPreProperties(`lang-${i}`, `theme-${i}`)
+      }
+
+      expect(service.prePropertiesCache.size).toBe(max)
+      expect(service.prePropertiesCache.has(`lang-0\u0000theme-0`)).toBe(false)
+      expect(service.prePropertiesCache.has(`lang-${max}\u0000theme-${max}`)).toBe(true)
+      expect(codeToHast).toHaveBeenCalledTimes(max + 1)
+    })
+
+    it('clears the pre properties cache on dispose', async () => {
+      await shikiStreamService.getShikiPreProperties(language, theme)
+      expect((shikiStreamService as any).prePropertiesCache.size).toBeGreaterThan(0)
+
+      shikiStreamService.dispose()
+
+      expect((shikiStreamService as any).prePropertiesCache.size).toBe(0)
+    })
+  })
 })
