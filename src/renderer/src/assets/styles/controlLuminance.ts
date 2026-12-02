@@ -11,7 +11,7 @@ import { css } from 'styled-components'
 
 /** Foreground-only muted icon control (for controls that own their own surface, e.g. frosted pills). */
 export const mutedIconForegroundStyles = css`
-  color: var(--color-text-3);
+  color: var(--color-icon);
   transition: color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 
   .anticon,
@@ -29,7 +29,7 @@ export const mutedIconForegroundStyles = css`
 
 /** Muted icon control with standard hover wash (`--color-list-item-hover`). */
 export const mutedIconControlStyles = css`
-  color: var(--color-text-3);
+  color: var(--color-icon);
   transition:
     background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
     border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),

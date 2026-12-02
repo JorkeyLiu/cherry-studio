@@ -59,6 +59,11 @@ describe('TopicTrashPanel', () => {
     )
 
     await waitFor(() => expect(screen.getByText('chat.topics.trash.label:0')).toBeInTheDocument())
+    expect(screen.queryByText('0')).not.toBeInTheDocument()
+    const collapsedBar = screen.getByTestId('trash-collapsed-bar')
+    expect(collapsedBar).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(collapsedBar)
+    expect(screen.queryByTestId('trash-expanded-header')).not.toBeInTheDocument()
 
     rerender(
       <TopicTrashPanel
@@ -71,6 +76,8 @@ describe('TopicTrashPanel', () => {
     )
 
     await waitFor(() => expect(screen.getByText('chat.topics.trash.label:1')).toBeInTheDocument())
+    expect(screen.getByText('1')).toBeInTheDocument()
+    expect(screen.getByTestId('trash-collapsed-bar')).toHaveAttribute('aria-disabled', 'false')
     expect(mocks.listOrdinaryTrashTopics).toHaveBeenCalledTimes(2)
     expect(mocks.listOrdinaryTrashTopics).toHaveBeenLastCalledWith('assistant-1')
   })

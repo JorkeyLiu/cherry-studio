@@ -1,5 +1,4 @@
 import { mutedIconForegroundStyles } from '@renderer/assets/styles/controlLuminance'
-import { frostedGlassRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import { useRouteScopedSegments } from '@renderer/hooks/useRouteScopedSegments'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
@@ -164,7 +163,7 @@ const TopicSegmentDrawer: React.FC<TopicSegmentDrawerProps> = ({ topicId }) => {
             zIndex={DRAWER_POPOVER_Z_INDEX}
             overlayInnerStyle={{ padding: '4px 0' }}>
             <TriggerWrapper $left={triggerBox.left} $top={triggerBox.top} data-testid="topic-segment-drawer-trigger">
-              <Layers size={15} />
+              <Layers size={18} />
             </TriggerWrapper>
           </ZIndexPopover>,
           document.body
@@ -202,10 +201,7 @@ const TriggerWrapper = styled.div<{ $left: number; $top: number }>`
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 9999px;
-  overflow: clip;
-  ${frostedPillSurface}
-  ${frostedGlassRim}
+  background: transparent;
   ${mutedIconForegroundStyles}
   transition:
     color 0.2s cubic-bezier(0.22, 1, 0.36, 1),

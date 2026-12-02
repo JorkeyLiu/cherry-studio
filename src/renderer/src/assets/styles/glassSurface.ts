@@ -6,7 +6,7 @@ import { css } from 'styled-components'
  * material language without competing with its larger hero presence.
  */
 export const frostedPillSurface = css`
-  background: linear-gradient(180deg, rgba(36, 36, 39, 0.62) 0%, rgba(24, 24, 27, 0.56) 100%);
+  background: linear-gradient(180deg, rgba(44, 44, 44, 0.66) 0%, rgba(34, 34, 34, 0.6) 100%);
   backdrop-filter: blur(18px) saturate(170%);
   -webkit-backdrop-filter: blur(18px) saturate(170%);
 
@@ -22,7 +22,7 @@ export const frostedPillSurface = css`
  * Slightly higher opacity keeps dense text legible over scrolling messages.
  */
 export const frostedPopoverSurface = css`
-  background: linear-gradient(180deg, rgba(30, 30, 33, 0.84) 0%, rgba(22, 22, 25, 0.82) 100%);
+  background: linear-gradient(180deg, rgba(42, 42, 42, 0.86) 0%, rgba(33, 33, 33, 0.84) 100%);
   backdrop-filter: blur(22px) saturate(175%);
   -webkit-backdrop-filter: blur(22px) saturate(175%);
 

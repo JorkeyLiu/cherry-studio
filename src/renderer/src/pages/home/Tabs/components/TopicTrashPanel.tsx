@@ -91,28 +91,33 @@ export const TopicTrashPanel: React.FC<TopicTrashPanelProps> = ({
   }, [onEmptyTrash])
 
   const handleToggle = useCallback(() => {
+    if (!isExpanded && trashTopics.length === 0) return
     if (!isExpanded) {
       void fetchTrashTopics()
     }
     setIsExpanded((prev) => !prev)
-  }, [isExpanded, fetchTrashTopics])
+  }, [isExpanded, trashTopics.length, fetchTrashTopics])
 
   const count = trashTopics.length
+  const isEmpty = count === 0
 
   // Collapsed bar
   if (!isExpanded) {
     return (
       <PanelWrapper>
         <CollapsedBar
-          $empty={count === 0}
+          $disabled={isEmpty}
           data-testid="trash-collapsed-bar"
-          onClick={handleToggle}
+          onClick={isEmpty ? undefined : handleToggle}
           role="button"
-          tabIndex={0}
-          onKeyDown={(e) => e.key === 'Enter' && handleToggle()}>
+          aria-disabled={isEmpty}
+          tabIndex={isEmpty ? -1 : 0}
+          onKeyDown={(e) => {
+            if (!isEmpty && e.key === 'Enter') handleToggle()
+          }}>
           <Trash2 size={12} className="shrink-0" />
           <TrashLabel>{t('chat.topics.trash.label', { count })}</TrashLabel>
-          <CountBadge>{count}</CountBadge>
+          {count > 0 && <CountBadge>{count}</CountBadge>}
         </CollapsedBar>
       </PanelWrapper>
     )
@@ -131,7 +136,7 @@ export const TopicTrashPanel: React.FC<TopicTrashPanelProps> = ({
           onKeyDown={(e) => e.key === 'Enter' && handleToggle()}>
           <DragHandle />
           <TrashLabel>{t('chat.topics.trash.label', { count })}</TrashLabel>
-          <CountBadge>{count}</CountBadge>
+          {count > 0 && <CountBadge>{count}</CountBadge>}
         </PanelHeader>
 
         {/* Content area */}
@@ -191,17 +196,19 @@ const PanelWrapper: FC<PropsWithChildren> = ({ children }) => (
   <div className="relative mt-auto w-full shrink-0 px-3 pb-2">{children}</div>
 )
 
-const CollapsedBar: FC<PropsWithChildren<React.HTMLAttributes<HTMLDivElement> & { $empty?: boolean }>> = ({
+const CollapsedBar: FC<PropsWithChildren<React.HTMLAttributes<HTMLDivElement> & { $disabled?: boolean }>> = ({
   children,
   className,
-  $empty,
+  $disabled,
   ...props
 }) => (
   <div
     {...props}
     className={cn(
-      'mx-auto flex w-fit max-w-full cursor-pointer flex-row items-center justify-center gap-1.5 rounded-full px-3 py-1 text-[var(--color-text-3)] transition-all duration-150 hover:bg-[var(--color-list-item-hover)] hover:text-[var(--color-text-1)] [&_.lucide]:text-inherit',
-      $empty ? 'bg-transparent' : 'bg-[var(--color-list-item-hover)]',
+      'mx-auto flex w-fit max-w-full flex-row items-center justify-center gap-1.5 rounded-full bg-transparent px-3 py-1 transition-all duration-150 [&_.lucide]:text-inherit',
+      $disabled
+        ? 'cursor-default text-[var(--color-text-3)]'
+        : 'cursor-pointer text-[var(--color-text-2)] hover:bg-[var(--color-list-item-hover)] hover:text-[var(--color-text-1)]',
       className
     )}>
     {children}
@@ -303,7 +310,7 @@ const IconButton: FC<PropsWithChildren<IconButtonProps>> = ({ children, classNam
       'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-none bg-transparent text-[var(--color-text-2)] transition-all duration-200',
       disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer',
       !disabled && !danger && 'hover:bg-[var(--color-background-mute)] hover:text-[var(--color-text-1)]',
-      danger && 'text-[var(--color-text-3)]',
+      danger && 'text-[var(--color-text-2)]',
       danger && !disabled && 'hover:bg-[var(--color-error)] hover:text-white',
       className
     )}>
@@ -320,7 +327,7 @@ const EmptyTrashButton: FC<PropsWithChildren<React.HTMLAttributes<HTMLButtonElem
     {...props}
     type="button"
     className={cn(
-      'flex cursor-pointer flex-row items-center gap-1.5 rounded-lg border-none bg-transparent px-3 py-1.5 text-[12px] text-[var(--color-text-3)] transition-all duration-200 hover:bg-[var(--color-error-bg,var(--color-background-mute))] hover:text-[var(--color-error)]',
+      'flex cursor-pointer flex-row items-center gap-1.5 rounded-lg border-none bg-transparent px-3 py-1.5 text-[12px] text-[var(--color-text-2)] transition-all duration-200 hover:bg-[var(--color-error-bg,var(--color-background-mute))] hover:text-[var(--color-error)]',
       className
     )}>
     {children}

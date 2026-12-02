@@ -102,7 +102,7 @@
 }
 
 .ant-dropdown {
-  background-color: rgba(28, 28, 31, 0.84);
+  background-color: rgba(38, 38, 38, 0.86);
   backdrop-filter: blur(20px) saturate(170%);
   -webkit-backdrop-filter: blur(20px) saturate(170%);
   overflow: hidden;
@@ -140,7 +140,7 @@ body[theme-mode='light'] .ant-dropdown {
 .ant-select-dropdown {
   border: 0.5px solid var(--color-border);
   border-radius: 12px;
-  background-color: rgba(28, 28, 31, 0.84);
+  background-color: rgba(38, 38, 38, 0.86);
   backdrop-filter: blur(20px) saturate(170%);
   -webkit-backdrop-filter: blur(20px) saturate(170%);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
@@ -152,7 +152,7 @@ body[theme-mode='light'] .ant-select-dropdown {
 }
 
 .ant-dropdown-menu-submenu {
-  background-color: rgba(28, 28, 31, 0.84);
+  background-color: rgba(38, 38, 38, 0.86);
   backdrop-filter: blur(20px) saturate(170%);
   -webkit-backdrop-filter: blur(20px) saturate(170%);
   overflow: visible;
@@ -201,7 +201,7 @@ body[theme-mode='light'] .ant-dropdown-menu-submenu {
 .ant-popover .ant-popover-inner {
   border: 0.5px solid var(--color-border);
   border-radius: 12px;
-  background-color: rgba(28, 28, 31, 0.84);
+  background-color: rgba(38, 38, 38, 0.86);
   backdrop-filter: blur(22px) saturate(175%);
   -webkit-backdrop-filter: blur(22px) saturate(175%);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);

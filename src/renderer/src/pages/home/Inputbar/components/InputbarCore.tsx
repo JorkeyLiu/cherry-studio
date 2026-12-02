@@ -706,8 +706,8 @@ const InputBarContainer = styled(motion.div)<{ $collapsed?: boolean }>`
   padding-top: ${(props) => (props.$collapsed ? '0' : '6px')};
   background: ${(props) =>
     props.$collapsed
-      ? 'linear-gradient(180deg, rgba(34, 34, 36, 0.48) 0%, rgba(24, 24, 26, 0.44) 100%)'
-      : 'linear-gradient(180deg, rgba(34, 34, 36, 0.72) 0%, rgba(24, 24, 26, 0.68) 100%)'};
+      ? 'linear-gradient(180deg, rgba(44, 44, 44, 0.56) 0%, rgba(34, 34, 34, 0.52) 100%)'
+      : 'linear-gradient(180deg, rgba(42, 42, 42, 0.74) 0%, rgba(33, 33, 33, 0.7) 100%)'};
   backdrop-filter: ${(props) => (props.$collapsed ? 'blur(18px) saturate(180%)' : 'blur(22px) saturate(180%)')};
   -webkit-backdrop-filter: ${(props) => (props.$collapsed ? 'blur(18px) saturate(180%)' : 'blur(22px) saturate(180%)')};
   ${(props) => (props.$collapsed ? 'border-radius: 9999px; cursor: pointer;' : '')}

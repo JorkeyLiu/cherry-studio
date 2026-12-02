@@ -81,7 +81,7 @@ export const TitlebarChipRight = styled.div`
     padding: 0 6px;
     border-radius: 9999px;
     box-shadow: none;
-    color: var(--color-text-3);
+    color: var(--color-icon);
     transition:
       background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
       color 0.16s cubic-bezier(0.22, 1, 0.36, 1);

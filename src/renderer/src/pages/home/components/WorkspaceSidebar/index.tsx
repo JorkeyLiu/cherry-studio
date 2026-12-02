@@ -120,7 +120,7 @@ const SwitcherButton = styled.button`
   transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-app-region: no-drag;
   .lucide {
-    color: var(--color-text-3);
+    color: var(--color-icon);
     transition: color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   }
   &:hover {

@@ -887,7 +887,7 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
                       {isSelected ? (
                         <CheckSquare size={16} color="var(--color-primary)" />
                       ) : (
-                        <Square size={16} color="var(--color-text-3)" />
+                        <Square size={16} color="var(--color-icon)" />
                       )}
                     </SelectIcon>
                   )}
@@ -933,14 +933,14 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
                         {deletingTopicId === topic.id ? (
                           <DeleteIcon size={14} color="var(--color-error)" style={{ pointerEvents: 'none' }} />
                         ) : (
-                          <XIcon size={14} color="var(--color-text-3)" style={{ pointerEvents: 'none' }} />
+                          <XIcon size={14} color="var(--color-icon)" style={{ pointerEvents: 'none' }} />
                         )}
                       </MenuButton>
                     </Tooltip>
                   )}
                   {topic.pinned && (
                     <MenuButton className="pin">
-                      <PinIcon size={14} color="var(--color-text-3)" />
+                      <PinIcon size={14} color="var(--color-icon)" />
                     </MenuButton>
                   )}
                 </TopicNameContainer>
@@ -1017,7 +1017,7 @@ const TopicListItem = styled.div`
 
   .menu {
     opacity: 0;
-    color: var(--color-text-3);
+    color: var(--color-icon);
     transition: opacity 0.15s ease, color 0.15s ease;
   }
 
@@ -1043,7 +1043,7 @@ const TopicListItem = styled.div`
       opacity: 1;
 
       &:hover {
-        color: var(--color-text-2);
+        color: var(--color-text-1);
       }
     }
   }
@@ -1072,7 +1072,7 @@ const TopicName = styled.div`
   -webkit-box-orient: vertical;
   overflow: hidden;
   font-size: 13px;
-  color: var(--color-text-2);
+  color: var(--color-text-1);
   position: relative;
   flex: 1;
   text-align: left;
@@ -1147,7 +1147,6 @@ const TopicTime = styled.div`
   color: var(--color-text-3);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  opacity: 0.78;
 `
 
 const MenuButton = styled.div`
