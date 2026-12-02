@@ -2078,8 +2078,7 @@
       "delete": {
         "content": "Eliminar el mensaje del grupo eliminará la pregunta del usuario y todas las respuestas del asistente",
         "title": "Eliminar mensaje del grupo"
-      },
-      "retry_failed": "Reintentar el mensaje con error"
+      }
     },
     "ignore": {
       "knowledge": {
@@ -2100,8 +2099,6 @@
       },
       "multi_model_style": {
         "fold": {
-          "compress": "Cambiar a disposición compacta",
-          "expand": "Cambiar a disposición expandida",
           "label": "Modo de etiquetas"
         },
         "grid": "Diseño de tarjetas",

@@ -610,20 +610,21 @@ test.describe('edit-mode scroll host — integrated UI', () => {
     await expect(tabs.nth(0), 'first tab visible').toBeVisible()
     await expect(tabs.nth(1), 'second tab visible').toBeVisible()
 
-    // Real geometry: expanded segmented labels share one row (same Y)
-    // with increasing x; the bar keeps its 40px height.
+    // Real geometry: segmented labels share one row (same Y) with
+    // increasing x and a non-zero single-row height.
     const tabBox0Before = await tabs.nth(0).boundingBox()
     const tabBox1Before = await tabs.nth(1).boundingBox()
     const barBoxBefore = await bar.boundingBox()
     expect(tabBox0Before, 'first tab geometry must be measurable').not.toBeNull()
     expect(tabBox1Before, 'second tab geometry must be measurable').not.toBeNull()
     expect(barBoxBefore, 'bar geometry must be measurable').not.toBeNull()
-    expect(Math.abs((barBoxBefore?.height ?? 0) - 40)).toBeLessThan(4)
+    expect(barBoxBefore?.height ?? 0).toBeGreaterThanOrEqual(20)
+    expect(barBoxBefore?.height ?? 0).toBeLessThanOrEqual(48)
     expect(Math.abs((tabBox0Before?.y ?? 0) - (tabBox1Before?.y ?? 0))).toBeLessThan(6)
     expect(tabBox1Before?.x ?? 0).toBeGreaterThan(tabBox0Before?.x ?? 0)
 
-    // Footer starts visible (grouped answers always show the toolbar) with
-    // a stable occupied size.
+    // Footer reserves its occupied size even while the menubar stays hover-only
+    // (opacity 0 before hover).
     const footer = page.locator('#messages .MessageFooter').first()
     await expect(footer, 'message footer must be visible before edit mode').toBeVisible({ timeout: 15000 })
     const footerBoxBefore = await footer.boundingBox()
@@ -638,7 +639,7 @@ test.describe('edit-mode scroll host — integrated UI', () => {
       const el = document.querySelector('#messages .MessageFooter .menubar') as HTMLElement | null
       return el ? window.getComputedStyle(el).opacity : null
     })
-    expect(menubarOpacityBefore).toBe('1')
+    expect(menubarOpacityBefore).toBe('0')
 
     const readActive = () =>
       page.evaluate(
@@ -658,7 +659,6 @@ test.describe('edit-mode scroll host — integrated UI', () => {
       const s = (window as any).store.getState()
       return [...(s.messages?.messageIdsByTopic?.[tid] ?? [])]
     }, topicId)
-    const displayBefore = await page.evaluate(() => (window as any).store.getState().settings?.foldDisplayMode)
     const requestSeqBefore = await page.evaluate(() => {
       const w = window as any
       return typeof w.__mockRequestSequence === 'number' ? w.__mockRequestSequence : -1
@@ -739,7 +739,7 @@ test.describe('edit-mode scroll host — integrated UI', () => {
     const barBoxEntered = await bar.boundingBox()
     const tabBox0Entered = await tabs.nth(0).boundingBox()
     const tabBox1Entered = await tabs.nth(1).boundingBox()
-    expect(Math.abs((barBoxEntered?.height ?? 0) - (barBoxBefore?.height ?? 40))).toBeLessThan(3)
+    expect(Math.abs((barBoxEntered?.height ?? 0) - (barBoxBefore?.height ?? 0))).toBeLessThan(3)
     expect(Math.abs((tabBox0Entered?.y ?? 0) - (tabBox1Entered?.y ?? 0))).toBeLessThan(6)
     expect(tabBox1Entered?.x ?? 0).toBeGreaterThan(tabBox0Entered?.x ?? 0)
     for (const [before, entered] of [
@@ -749,13 +749,6 @@ test.describe('edit-mode scroll host — integrated UI', () => {
       expect(Math.abs((entered?.x ?? 0) - (before?.x ?? 0))).toBeLessThan(3)
       expect(Math.abs((entered?.y ?? 0) - (before?.y ?? 0))).toBeLessThan(3)
     }
-    // Ordinary retry stays absent (seed has no failures); the display-mode
-    // toggle keeps its mount behind the shield.
-    await expect(
-      page.locator('#messages [data-testid="group-retry-all-btn"]'),
-      'ordinary retry absent in edit mode'
-    ).toHaveCount(0, { timeout: 15000 })
-
     // Hit testing at the visible inactive tab lands on the cover, not the tab.
     const inactiveBox = await tabs.nth(1).boundingBox()
     expect(inactiveBox).not.toBeNull()
@@ -802,8 +795,6 @@ test.describe('edit-mode scroll host — integrated UI', () => {
     expect(orderAfterDrag).toEqual(orderBefore)
     const activeAfterDrag = await readActive()
     expect(activeAfterDrag).toEqual(activeBefore)
-    const displayAfterDrag = await page.evaluate(() => (window as any).store.getState().settings?.foldDisplayMode)
-    expect(displayAfterDrag).toBe(displayBefore)
     // Post-drag CURRENT geometry/state (stale clickX/clickY no longer trusted).
     const diagAfterDrag = await page.evaluate(
       ({ x, y }: { x: number; y: number }) => {

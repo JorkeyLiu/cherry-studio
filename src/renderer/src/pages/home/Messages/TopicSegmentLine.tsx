@@ -1,4 +1,5 @@
 import { loggerService } from '@logger'
+import { interactiveMutedTextStyles, mutedIconForegroundStyles } from '@renderer/assets/styles/controlLuminance'
 import { ConfirmPopover, getConfirmPopoverStyleParts } from '@renderer/components/ConfirmPopover'
 import { useTopicSegments } from '@renderer/hooks/useTopicSegments'
 import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
@@ -1276,15 +1277,11 @@ const TabName = styled.span<{ $hovered?: boolean }>`
   font-size: 11px;
   font-weight: 400;
   letter-spacing: 0.04em;
-  color: ${(props) => (props.$hovered ? 'var(--color-text-1)' : 'var(--color-text-3)')};
-  opacity: ${(props) => (props.$hovered ? 1 : 0.72)};
+  ${(props) => interactiveMutedTextStyles(props.$hovered)}
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition:
-    color 0.16s ease,
-    opacity 0.16s ease;
 
   &:hover {
     text-decoration: underline;
@@ -1343,12 +1340,7 @@ const TabActionBtn = styled.button`
   padding: 2px;
   display: flex;
   align-items: center;
-  color: var(--color-text-3);
-  transition: color 0.15s;
-
-  &:hover {
-    color: var(--color-text-1);
-  }
+  ${mutedIconForegroundStyles}
 `
 
 /**

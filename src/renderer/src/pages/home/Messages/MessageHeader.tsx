@@ -1,3 +1,4 @@
+import { mutedAuxiliaryTextStyles } from '@renderer/assets/styles/controlLuminance'
 import DefaultUserAvatar, { isDefaultUserAvatar } from '@renderer/components/Avatar/DefaultUserAvatar'
 import EmojiAvatar from '@renderer/components/Avatar/EmojiAvatar'
 import ModelAvatar from '@renderer/components/Avatar/ModelAvatar'
@@ -209,14 +210,13 @@ const InfoWrap = styled.div`
 const UserName = styled.span<{ isBubbleStyle?: boolean; theme?: string }>`
   font-size: 14px;
   font-weight: 500;
-  color: ${(props) => (props.isBubbleStyle && props.theme === 'dark' ? 'white' : 'var(--color-text)')};
+  color: var(--color-text-1);
 `
 
 const MessageTime = styled.div`
   font-size: 11px;
-  color: var(--color-text-3);
   font-variant-numeric: tabular-nums;
-  opacity: 0.72;
+  ${mutedAuxiliaryTextStyles}
 `
 
 export default MessageHeader

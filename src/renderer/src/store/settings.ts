@@ -181,9 +181,6 @@ export interface SettingsState {
     themeLight: CodeStyleVarious
     themeDark: CodeStyleVarious
   }
-  /** @deprecated message style is always bubble; the legacy tri-state field is
-   *  removed from persisted state by migration 218. */
-  foldDisplayMode: 'expanded' | 'compact'
   /** @deprecated conversation navigation is a boolean off/on toggle. The
    *  legacy tri-state is migrated to boolean in migration 218. */
   messageNavigation: boolean
@@ -351,7 +348,6 @@ export const initialState: SettingsState = {
   // Message style is always bubble, math is fixed to KaTeX, code blocks use
   // the fixed read-only viewer baseline. The former configurable fields are
   // removed (migration 218).
-  foldDisplayMode: 'expanded',
   messageNavigation: false,
   skipBackupFile: false,
   webdavHost: '',
@@ -593,9 +589,6 @@ const settingsSlice = createSlice({
         state.codeViewer.themeDark = action.payload.themeDark
       }
     },
-    setFoldDisplayMode: (state, action: PayloadAction<'expanded' | 'compact'>) => {
-      state.foldDisplayMode = action.payload
-    },
     setTranslateModelPrompt: (state, action: PayloadAction<string>) => {
       state.translateModelPrompt = action.payload
     },
@@ -788,7 +781,6 @@ export const {
   setWebdavSkipBackupFile,
   setWebdavDisableStream,
   setCodeViewer,
-  setFoldDisplayMode,
   setTranslateModelPrompt,
   setShowTranslateConfirm,
   setEnableTopicNaming,

@@ -1,3 +1,4 @@
+import { sidebarRowControlStyles } from '@renderer/assets/styles/sidebarControlStyles'
 import type { ButtonProps } from 'antd'
 import { Button } from 'antd'
 import { PlusIcon } from 'lucide-react'
@@ -13,15 +14,7 @@ const StyledButton = styled(Button)`
   padding: 0 10px;
   font-size: 13px;
   font-weight: 500;
-  color: var(--color-text-2);
-  transition:
-    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
-
-  &:hover {
-    background-color: var(--color-list-item-hover);
-    color: var(--color-text-1);
-  }
+  ${sidebarRowControlStyles}
 `
 
 const AddButton: FC<ButtonProps> = ({ ...props }) => {

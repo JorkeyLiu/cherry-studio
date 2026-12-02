@@ -4972,6 +4972,21 @@ const migrateConfig = {
       logger.error('migrate 232 error', error as Error)
       return state
     }
+  },
+  '233': (state: any) => {
+    try {
+      // Multi-model answers always render as an expanded tab strip; the
+      // compact avatar layout and its toggle setting are removed.
+      const settings = state?.settings as Record<string, unknown> | undefined
+      if (settings && typeof settings === 'object') {
+        delete settings.foldDisplayMode
+      }
+      logger.info('migrate 233 success')
+      return state
+    } catch (error) {
+      logger.error('migrate 233 error', error as Error)
+      return state
+    }
   }
 }
 

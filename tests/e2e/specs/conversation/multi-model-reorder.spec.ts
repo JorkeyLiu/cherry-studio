@@ -19,7 +19,7 @@
  * LOCK-005: This spec does not modify ordinary-chat/topic lifecycle coverage.
  * LOCK-006: displayCount is explicitly set to 10 via the existing
  * `newMessages/setDisplayCount` store action and verified by readback before
- * seeding; foldDisplayMode is pinned to expanded. The target topic is
+ * seeding. The target topic is
  * pre-seeded through Main authority (ensureTopic + pasteMessagesToTopic,
  * 6 rounds = 12 authority rows / 12 viewport groups) while inactive, then
  * first cold activation builds the real loaded projection (loaded < authority).
@@ -54,21 +54,6 @@ async function ensureDisplayCount(page: Page, limit: number): Promise<void> {
   }, limit)
   const displayOk = await page.evaluate(() => (window as any).store.getState().messages.displayCount)
   expect(displayOk).toBe(limit)
-}
-
-/**
- * Pin foldDisplayMode to 'expanded' via the existing settings action and verify
- * by readback. Expanded mode renders both group members as full-width segmented
- * items (both visible targets for the dnd-kit drag); compact mode renders
- * overlapping avatars with negative margins, which is unsuitable for dragging.
- */
-async function ensureExpandedFoldMode(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const store = (window as any).store
-    store.dispatch({ type: 'settings/setFoldDisplayMode', payload: 'expanded' })
-  })
-  const foldOk = await page.evaluate(() => (window as any).store.getState().settings.foldDisplayMode)
-  expect(foldOk).toBe('expanded')
 }
 
 /**
@@ -423,9 +408,8 @@ test.describe('Phase 5.4: Multi-model append and answer-group authority reorder'
   }) => {
     const page = mainWindow
 
-    await test.step('Lock displayCount=10 and expanded fold mode before seeding', async () => {
+    await test.step('Lock displayCount=10 before seeding', async () => {
       await ensureDisplayCount(page, DISPLAY_COUNT)
-      await ensureExpandedFoldMode(page)
     })
 
     // LOCK-006: Main authority pre-seed while the target topic is NOT active,
@@ -501,11 +485,6 @@ test.describe('Phase 5.4: Multi-model append and answer-group authority reorder'
       expect(loadedIds).toContain(appendedAssistant!.id)
       console.log(`[E2E] Post-append loaded=${loadedIds.length} authority=${authorityIds.length} topic=${topicId}`)
     })
-
-    // Pin the fold layout to expanded BEFORE locating the drag control:
-    // production default is already 'expanded' (store/settings.ts), but the
-    // spec must not depend on ambient settings state.
-    await ensureExpandedFoldMode(page)
 
     // Locate the tail answer group by the production stable group id
     // (Messages.tsx renders `data-stable-group-id={deriveStableGroupId(...)}`

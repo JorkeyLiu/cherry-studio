@@ -2078,8 +2078,7 @@
       "delete": {
         "content": "La suppression du groupe de messages supprimera les questions des utilisateurs et toutes les réponses des assistants",
         "title": "Supprimer le groupe de messages"
-      },
-      "retry_failed": "message d'erreur de nouvelle tentative"
+      }
     },
     "ignore": {
       "knowledge": {
@@ -2100,8 +2099,6 @@
       },
       "multi_model_style": {
         "fold": {
-          "compress": "Basculer vers une disposition compacte",
-          "expand": "Basculer vers une disposition détaillée",
           "label": "Mode étiquette"
         },
         "grid": "Disposition en carte",

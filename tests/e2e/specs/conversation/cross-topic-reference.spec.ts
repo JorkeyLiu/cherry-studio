@@ -1190,12 +1190,6 @@ test.describe('Cross-topic history reference', () => {
     const page = mainWindow
     const assistantId = await prepareDisplayCountAndAssistant(page)
 
-    // Pin expanded fold mode: the reported regression only manifests there.
-    await page.evaluate(() => {
-      ;(window as any).store.dispatch({ type: 'settings/setFoldDisplayMode', payload: 'expanded' })
-    })
-    expect(await page.evaluate(() => (window as any).store.getState().settings.foldDisplayMode)).toBe('expanded')
-
     // --- Seed source with a multi-answer group + trailing filler ----------
     const sourceTopicId = `refstrip-src-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const sourceName = 'Reference Strip Source'
@@ -1241,9 +1235,6 @@ test.describe('Cross-topic history reference', () => {
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.waitForFunction(() => Boolean((window as any).store?.getState()?.messages), { timeout: 30000 })
     await prepareDisplayCountAndAssistant(page)
-    await page.evaluate(() => {
-      ;(window as any).store.dispatch({ type: 'settings/setFoldDisplayMode', payload: 'expanded' })
-    })
     await activateTopicAndWaitLoaded(page, targetTopicId, built.prefixCount)
 
     // --- Target foreign prefix (READ-ONLY): DISABLED but same strip --------

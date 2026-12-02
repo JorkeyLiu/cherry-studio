@@ -1,4 +1,5 @@
 import { loggerService } from '@logger'
+import { mutedAuxiliaryTextStyles } from '@renderer/assets/styles/controlLuminance'
 import EditModeActionBar from '@renderer/components/EditModeActionBar'
 import { LoadingIcon } from '@renderer/components/Icons'
 import { LOAD_MORE_COUNT } from '@renderer/config/constant'
@@ -10315,9 +10316,8 @@ const ContextWindowDividerLine = styled.div`
 const ContextWindowDividerText = styled.span`
   font-size: 11px;
   letter-spacing: 0.02em;
-  color: var(--color-text-3);
   white-space: nowrap;
-  opacity: 0.85;
+  ${mutedAuxiliaryTextStyles}
 `
 
 export default Messages

@@ -2178,8 +2178,7 @@
       "delete": {
         "content": "刪除分組訊息會刪除使用者提問和所有助手的回答",
         "title": "刪除分組訊息"
-      },
-      "retry_failed": "重試出錯的訊息"
+      }
     },
     "ignore": {
       "knowledge": {
@@ -2200,8 +2199,6 @@
       },
       "multi_model_style": {
         "fold": {
-          "compress": "切換到緊湊排列",
-          "expand": "切換到展開排列",
           "label": "標籤模式"
         },
         "grid": "卡片設定",

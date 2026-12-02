@@ -1,3 +1,4 @@
+import { sidebarIconControlStyles } from '@renderer/assets/styles/sidebarControlStyles'
 import NavbarIcon from '@renderer/components/NavbarIcon'
 import { isMac } from '@renderer/config/constant'
 import { Tooltip } from 'antd'
@@ -73,9 +74,7 @@ const SidebarToggleButton = styled(NavbarIcon)`
   height: 28px;
   padding: 0;
   border-radius: 9999px;
-  &:hover {
-    background-color: var(--color-list-item);
-  }
+  ${sidebarIconControlStyles}
 `
 
 export default SidebarToggle

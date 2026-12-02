@@ -1,4 +1,5 @@
 import { loggerService } from '@logger'
+import { sidebarIconActiveStyles, sidebarIconControlStyles } from '@renderer/assets/styles/sidebarControlStyles'
 import AddButton from '@renderer/components/AddButton'
 import AssistantAvatar from '@renderer/components/Avatar/AssistantAvatar'
 import type { DraggableVirtualListRef } from '@renderer/components/DraggableList'
@@ -1197,22 +1198,10 @@ const HeaderIconButton = styled.div`
   box-sizing: border-box;
   border-radius: var(--list-item-border-radius);
   cursor: pointer;
-  color: var(--color-text-3);
-  transition:
-    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
-
-  &:hover {
-    background-color: var(--color-list-item-hover);
-    color: var(--color-text-1);
-  }
+  ${sidebarIconControlStyles}
 
   &.active {
-    color: var(--color-primary);
-
-    &:hover {
-      background-color: var(--color-list-item-hover);
-    }
+    ${sidebarIconActiveStyles}
   }
 `
 

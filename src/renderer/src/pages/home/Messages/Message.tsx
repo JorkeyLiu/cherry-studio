@@ -360,9 +360,6 @@ const MessageContainer = styled.div`
     transition: opacity 0.2s ease;
     transform: translateZ(0);
     will-change: opacity;
-    &.show {
-      opacity: 0.58;
-    }
   }
   .message-footer-metadata {
     opacity: 0;

@@ -1,3 +1,4 @@
+import { mutedIconForegroundStyles } from '@renderer/assets/styles/controlLuminance'
 import { frostedGlassRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import { useRouteScopedSegments } from '@renderer/hooks/useRouteScopedSegments'
 import { useSettings } from '@renderer/hooks/useSettings'
@@ -203,15 +204,14 @@ const TriggerWrapper = styled.div<{ $left: number; $top: number }>`
   height: 30px;
   border-radius: 9999px;
   overflow: clip;
-  color: var(--color-icon);
   ${frostedPillSurface}
   ${frostedGlassRim}
+  ${mutedIconForegroundStyles}
   transition:
     color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover {
-    color: var(--color-text-1);
     transform: scale(1.04);
   }
 

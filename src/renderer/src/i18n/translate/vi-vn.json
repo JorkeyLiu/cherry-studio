@@ -2078,8 +2078,7 @@
       "delete": {
         "content": "Xóa một tin nhắn nhóm sẽ xóa câu hỏi của người dùng và tất cả câu trả lời của trợ lý",
         "title": "Xóa Tin Nhóm"
-      },
-      "retry_failed": "Thử lại các tin nhắn không gửi được"
+      }
     },
     "ignore": {
       "knowledge": {
@@ -2100,8 +2099,6 @@
       },
       "multi_model_style": {
         "fold": {
-          "compress": "Chuyển sang bố cục gọn",
-          "expand": "Chuyển sang bố cục mở rộng",
           "label": "Chế độ xem gập"
         },
         "grid": "Bố cục lưới",

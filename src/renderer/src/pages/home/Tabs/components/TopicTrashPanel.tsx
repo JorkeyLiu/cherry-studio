@@ -110,7 +110,7 @@ export const TopicTrashPanel: React.FC<TopicTrashPanelProps> = ({
           role="button"
           tabIndex={0}
           onKeyDown={(e) => e.key === 'Enter' && handleToggle()}>
-          <Trash2 size={12} className="shrink-0 text-[var(--color-text-3)]" />
+          <Trash2 size={12} className="shrink-0" />
           <TrashLabel>{t('chat.topics.trash.label', { count })}</TrashLabel>
           <CountBadge>{count}</CountBadge>
         </CollapsedBar>
@@ -200,10 +200,8 @@ const CollapsedBar: FC<PropsWithChildren<React.HTMLAttributes<HTMLDivElement> & 
   <div
     {...props}
     className={cn(
-      'mx-auto flex w-fit max-w-full cursor-pointer flex-row items-center justify-center gap-1.5 rounded-full px-3 py-1 transition-all duration-200 hover:bg-[var(--color-list-item-hover)]',
-      $empty
-        ? 'bg-transparent opacity-60 hover:opacity-100'
-        : 'bg-[var(--color-list-item-hover)] hover:bg-[var(--color-list-item)]',
+      'mx-auto flex w-fit max-w-full cursor-pointer flex-row items-center justify-center gap-1.5 rounded-full px-3 py-1 text-[var(--color-text-3)] transition-all duration-150 hover:bg-[var(--color-list-item-hover)] hover:text-[var(--color-text-1)] [&_.lucide]:text-inherit',
+      $empty ? 'bg-transparent' : 'bg-[var(--color-list-item-hover)]',
       className
     )}>
     {children}
@@ -248,7 +246,7 @@ const DragHandle: FC = () => (
 )
 
 const TrashLabel: FC<PropsWithChildren> = ({ children }) => (
-  <span className="select-none font-medium text-[12px] text-[var(--color-text-2)]">{children}</span>
+  <span className="select-none font-medium text-[12px] text-inherit">{children}</span>
 )
 
 const CountBadge: FC<PropsWithChildren> = ({ children }) => (

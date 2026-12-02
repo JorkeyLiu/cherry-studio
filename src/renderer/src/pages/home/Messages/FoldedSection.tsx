@@ -1,4 +1,5 @@
 import { loggerService } from '@logger'
+import { interactiveMutedTextStyles } from '@renderer/assets/styles/controlLuminance'
 import { useAppDispatch, useAppSelector } from '@renderer/store'
 import { setTurnFoldsThunk } from '@renderer/store/thunk/turnFold'
 import { selectActiveBranchId } from '@renderer/store/topicBranch'
@@ -267,16 +268,12 @@ const FoldSummaryLabel = styled.button<{ $active?: boolean; $nested?: boolean }>
    padding: 2px 8px 2px ${(props) => (props.$nested ? FOLD_RAIL_BASE_LEFT_PX + FOLD_RAIL_NESTED_INSET_PX + INTERACTION_RAIL_LINE_WIDTH_PX + FOLD_HEADER_TEXT_GAP_PX : FOLD_RAIL_BASE_LEFT_PX + INTERACTION_RAIL_LINE_WIDTH_PX + FOLD_HEADER_TEXT_GAP_PX)}px;
    background: transparent;
    border: none;
-   color: ${(props) => (props.$active ? 'var(--color-text-1)' : 'var(--color-text-3)')};
-   opacity: ${(props) => (props.$active ? 1 : 0.72)};
+   ${(props) => interactiveMutedTextStyles(props.$active)}
    font-size: 12px;
    cursor: pointer;
    outline: none;
    text-align: left;
    white-space: nowrap;
-   transition:
-     color 0.15s ease,
-     opacity 0.15s ease;
 
    &:focus-visible {
      outline: 2px solid var(--color-primary);

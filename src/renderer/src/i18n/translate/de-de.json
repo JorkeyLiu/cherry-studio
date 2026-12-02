@@ -2078,8 +2078,7 @@
       "delete": {
         "content": "Das Löschen einer Gruppennachricht löscht die Benutzerfrage und alle Antworten der Assistenten",
         "title": "Gruppennachricht löschen"
-      },
-      "retry_failed": "Fehlgeschlagene Nachricht wiederholen"
+      }
     },
     "ignore": {
       "knowledge": {
@@ -2100,8 +2099,6 @@
       },
       "multi_model_style": {
         "fold": {
-          "compress": "Zu kompakter Anordnung wechseln",
-          "expand": "Zu erweiterter Anordnung wechseln",
           "label": "Tab-Modus"
         },
         "grid": "Kartenlayout",

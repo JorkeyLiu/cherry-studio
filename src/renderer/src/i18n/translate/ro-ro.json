@@ -2078,8 +2078,7 @@
       "delete": {
         "content": "Ștergerea unui mesaj de grup va șterge întrebarea utilizatorului și toate răspunsurile asistentului",
         "title": "Șterge mesajul de grup"
-      },
-      "retry_failed": "Reîncearcă mesajele eșuate"
+      }
     },
     "ignore": {
       "knowledge": {
@@ -2100,8 +2099,6 @@
       },
       "multi_model_style": {
         "fold": {
-          "compress": "Treci la aspect compact",
-          "expand": "Treci la aspect extins",
           "label": "Vizualizare pliată"
         },
         "grid": "Aspect grilă",

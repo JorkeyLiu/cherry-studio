@@ -83,16 +83,6 @@ async function getLiveAssistantId(page: Page): Promise<string> {
   return liveAssistantId as string
 }
 
-/** Real fold-display setting (expanded vs compact are the two render states). */
-async function ensureFoldMode(page: Page, mode: 'expanded' | 'compact'): Promise<void> {
-  await page.evaluate((value: 'expanded' | 'compact') => {
-    const store = (window as any).store
-    store.dispatch({ type: 'settings/setFoldDisplayMode', payload: value })
-  }, mode)
-  const foldOk = await page.evaluate(() => (window as any).store.getState().settings.foldDisplayMode)
-  expect(foldOk).toBe(mode)
-}
-
 /**
  * 20 history turns; every turn is 1 user + 3 SUCCESS assistants sharing the
  * user's id as askId, each assistant carrying distinct synthetic model
@@ -417,19 +407,13 @@ test.describe('Send-history responsiveness: multi-model history, ordinary single
     )
     expect(preProbeContent).toContain(`shr-history-answer-t${pad(probeTurn, 2)}-s1`)
 
-    // Both fold render states show the same history triple rows: expanded
-    // first, then compact; the ordinary send below runs in compact mode.
-    await test.step('expanded + compact render states', async () => {
-      await ensureFoldMode(page, 'expanded')
+    // History triple rows remain attached in the segmented answer-strip state.
+    await test.step('history triple rows remain attached', async () => {
       for (const id of probeMembers) {
         await expect(page.locator(`#messages [data-message-id="${id}"]`).first()).toBeAttached({ timeout: 15000 })
       }
-      await ensureFoldMode(page, 'compact')
-      for (const id of probeMembers) {
-        await expect(page.locator(`#messages [data-message-id="${id}"]`).first()).toBeAttached({ timeout: 15000 })
-      }
-      const compactSelected = await authoritativeSelectedId(page, topicId, probeMembers)
-      expect(compactSelected, 'mode switch must not move history selection').toBe(probeMembers[0])
+      const selected = await authoritativeSelectedId(page, topicId, probeMembers)
+      expect(selected, 'history selection must remain intact').toBe(probeMembers[0])
     })
 
     // One ordinary short send: zero chips, exactly one provider request.

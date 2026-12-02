@@ -1,5 +1,6 @@
 // import { InfoCircleOutlined } from '@ant-design/icons'
 import { loggerService } from '@logger'
+import { mutedAuxiliaryTextStyles, mutedIconForegroundStyles } from '@renderer/assets/styles/controlLuminance'
 import ConfirmPopover from '@renderer/components/ConfirmPopover'
 import { CopyIcon, DeleteIcon, EditIcon, RefreshIcon } from '@renderer/components/Icons'
 import InspectMessagePopup from '@renderer/components/Popups/InspectMessagePopup'
@@ -770,7 +771,7 @@ const MessageMenubarInner: FC<Omit<Props, 'assistant'> & { assistant: MessageAss
     return translationBlocks.length > 0
   }, [message])
 
-  const softHoverBg = isBubbleStyle && isUserMessage && !isLastMessage
+  const softHoverBg = isBubbleStyle && isUserMessage
   const isUserBubbleStyleMessage = isBubbleStyle && isUserMessage
   const showMessageTokens = !isBubbleStyle || isAssistantMessage || isUserBubbleStyleMessage
   // Mutation capability is Main-authoritative per window (mutableMessageIds):
@@ -858,8 +859,7 @@ const MessageMenubarInner: FC<Omit<Props, 'assistant'> & { assistant: MessageAss
           <MessageTokens message={message} />
         </FooterMetadata>
       )}
-      <MenusBar
-        className={classNames({ menubar: true, show: isLastMessage, 'user-bubble-style': isUserBubbleStyleMessage })}>
+      <MenusBar className={classNames({ menubar: true, 'user-bubble-style': isUserBubbleStyleMessage })}>
         {buttonIds.map((buttonId) => {
           const renderFn = buttonRenderers[buttonId]
           if (!renderFn) {
@@ -890,7 +890,7 @@ const FooterMetadata = styled.div`
     align-items: center;
     height: 26px;
     line-height: 26px;
-    opacity: 0.72;
+    ${mutedAuxiliaryTextStyles}
   }
 `
 
@@ -899,8 +899,7 @@ const MessageTime = styled.div`
   font-size: 10px;
   height: 26px;
   line-height: 26px;
-  color: var(--color-text-3);
-  opacity: 0.72;
+  ${mutedAuxiliaryTextStyles}
 `
 
 const MetadataDot = styled.span`
@@ -908,8 +907,7 @@ const MetadataDot = styled.span`
   font-size: 10px;
   height: 26px;
   line-height: 26px;
-  color: var(--color-text-3);
-  opacity: 0.72;
+  ${mutedAuxiliaryTextStyles}
   user-select: none;
 `
 
@@ -935,29 +933,22 @@ const ActionButton = styled.div<{ $softHoverBg?: boolean }>`
   align-items: center;
   width: 24px;
   height: 24px;
+  ${mutedIconForegroundStyles}
   transition:
     background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
     color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.16s ease;
   &:hover {
     background-color: ${(props) => (props.$softHoverBg ? 'var(--color-list-item-hover)' : 'var(--color-list-item)')};
-    color: var(--color-text-1);
-    .anticon,
-    .iconfont,
-    .lucide {
-      color: var(--color-text-1);
-    }
   }
   .anticon,
   .iconfont {
     cursor: pointer;
     font-size: 13px;
-    color: var(--color-icon);
   }
   .lucide {
     width: 14px;
     height: 14px;
-    color: var(--color-icon);
   }
   .icon-at {
     font-size: 14px;

@@ -2669,4 +2669,31 @@ describe('store migrations', () => {
       expect(second.topicActivity.updatedAtByTopic).toEqual({ t1: '2026-01-01T00:00:00.000Z' })
     })
   })
+
+  describe('migration 233: remove foldDisplayMode setting', () => {
+    it('deletes settings.foldDisplayMode and preserves other settings', async () => {
+      const state = {
+        settings: {
+          foldDisplayMode: 'compact',
+          theme: 'dark'
+        },
+        _persist: { version: 232, rehydrated: false }
+      }
+      const migrated: any = await migrate(state as any, 233)
+      expect(migrated.settings.foldDisplayMode).toBeUndefined()
+      expect('foldDisplayMode' in migrated.settings).toBe(false)
+      expect(migrated.settings.theme).toBe('dark')
+    })
+
+    it('tolerates missing settings and is idempotent', async () => {
+      const missing: any = await migrate({ _persist: { version: 232, rehydrated: false } } as any, 233)
+      expect(missing).toBeDefined()
+      const first: any = await migrate(
+        { settings: { foldDisplayMode: 'expanded' }, _persist: { version: 232, rehydrated: false } } as any,
+        233
+      )
+      const second: any = await migrate(first, 233)
+      expect(second.settings.foldDisplayMode).toBeUndefined()
+    })
+  })
 })

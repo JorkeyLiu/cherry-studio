@@ -93,15 +93,6 @@ async function ensureDisplayCount(page: Page, limit: number): Promise<void> {
   expect(displayOk).toBe(limit)
 }
 
-async function ensureExpandedFoldMode(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const store = (window as any).store
-    store.dispatch({ type: 'settings/setFoldDisplayMode', payload: 'expanded' })
-  })
-  const foldOk = await page.evaluate(() => (window as any).store.getState().settings.foldDisplayMode)
-  expect(foldOk).toBe('expanded')
-}
-
 async function getLiveAssistantId(page: Page): Promise<string> {
   const liveAssistantId = await page.evaluate(
     () => (window as any).store.getState().assistants?.assistants?.[0]?.id ?? null
@@ -535,7 +526,6 @@ async function setupScrollIntentTopic(
   page: Page
 ): Promise<{ topicId: string; shortId: string; tallId: string; members: string[] }> {
   await ensureDisplayCount(page, DISPLAY_COUNT)
-  await ensureExpandedFoldMode(page)
   const liveAssistantId = await getLiveAssistantId(page)
   const topicId = `csi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const built = buildScrollIntentEntries(topicId, liveAssistantId)
@@ -1856,7 +1846,6 @@ test.describe('Chat scroll intent — answer-tab retention + send reaches latest
     })
     const page: Page = mainWindow
     await ensureDisplayCount(page, DISPLAY_COUNT)
-    await ensureExpandedFoldMode(page)
     const liveAssistantId = await getLiveAssistantId(page)
     const tailTopicId = `csi-tail-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const builtTail = buildTailScrollIntentEntries(tailTopicId, liveAssistantId)

@@ -1,3 +1,4 @@
+import { sidebarIconActiveStyles, sidebarIconControlStyles } from '@renderer/assets/styles/sidebarControlStyles'
 import EmojiAvatar from '@renderer/components/Avatar/EmojiAvatar'
 import UserPopup from '@renderer/components/Popups/UserPopup'
 import { UserAvatar } from '@renderer/config/env'
@@ -181,27 +182,12 @@ const Icon = styled.div<{ theme: string }>`
   box-sizing: border-box;
   -webkit-app-region: no-drag;
   border: 0.5px solid transparent;
-  transition:
-    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
-  .icon {
-    color: var(--color-icon);
-    transition: color 0.16s ease;
-  }
-  &:hover {
-    background-color: var(--color-list-item);
-    cursor: pointer;
-    .icon {
-      color: var(--color-icon-white);
-    }
-  }
+  cursor: pointer;
+  ${sidebarIconControlStyles}
   &.active {
     background-color: var(--color-list-item);
     border: 0.5px solid var(--color-border);
-    .icon {
-      color: var(--color-primary);
-    }
+    ${sidebarIconActiveStyles}
   }
 `
 
@@ -234,12 +220,12 @@ const DefaultAvatarFallback = styled.button`
    border: none;
    border-radius: 50%;
    background-color: var(--color-background-soft);
-   color: var(--color-icon);
    -webkit-app-region: no-drag;
    cursor: pointer;
+   ${sidebarIconControlStyles}
    &:hover {
      background-color: var(--color-background-mute);
-     color: var(--color-icon-white);
+     color: var(--color-text-1);
    }
  `
 

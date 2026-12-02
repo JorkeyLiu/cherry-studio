@@ -106,23 +106,30 @@ const Header = styled.div`
 `
 
 const SwitcherButton = styled.button`
-   display: flex;
-   align-items: center;
-   gap: 8px;
-   min-width: 0;
-   width: 100%;
-   border: none;
-   background: transparent;
-   cursor: pointer;
-   border-radius: 10px;
-   padding: 6px 8px;
-   color: var(--color-text-1);
-   transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 10px;
+  padding: 6px 8px;
+  color: var(--color-text-1);
+  transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-app-region: no-drag;
+  .lucide {
+    color: var(--color-text-3);
+    transition: color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
   &:hover {
     background-color: var(--color-list-item-hover);
+    .lucide {
+      color: var(--color-text-1);
+    }
   }
- `
+`
 
 const SwitcherName = styled.span`
   flex: 1;

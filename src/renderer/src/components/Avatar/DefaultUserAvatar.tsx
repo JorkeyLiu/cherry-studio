@@ -1,3 +1,4 @@
+import { mutedIconForegroundStyles } from '@renderer/assets/styles/controlLuminance'
 import { UserAvatar } from '@renderer/config/env'
 import { User } from 'lucide-react'
 import { memo } from 'react'
@@ -36,7 +37,10 @@ const avatarSurface = css<{ $size: number }>`
   border: 0.5px solid var(--color-border-soft);
   border-radius: 50%;
   background-color: var(--color-background-soft);
-  color: var(--color-icon);
+  color: var(--color-text-3);
+  .lucide {
+    color: inherit;
+  }
 `
 
 const StaticAvatar = styled.div<{ $size: number }>`
@@ -45,10 +49,8 @@ const StaticAvatar = styled.div<{ $size: number }>`
 
 const ClickableAvatar = styled.button<{ $size: number }>`
   ${avatarSurface}
+  ${mutedIconForegroundStyles}
   cursor: pointer;
-  &:hover {
-    opacity: 0.8;
-  }
 `
 
 /**

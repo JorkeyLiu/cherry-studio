@@ -2078,8 +2078,7 @@
       "delete": {
         "content": "Excluir mensagens de grupo removerá as perguntas dos usuários e todas as respostas do assistente",
         "title": "Excluir mensagens de grupo"
-      },
-      "retry_failed": "Repetir mensagem com erro"
+      }
     },
     "ignore": {
       "knowledge": {
@@ -2100,8 +2099,6 @@
       },
       "multi_model_style": {
         "fold": {
-          "compress": "Alternar para disposição compacta",
-          "expand": "Alternar para disposição expandida",
           "label": "Modo de etiqueta"
         },
         "grid": "Layout de cartão",

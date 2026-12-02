@@ -270,7 +270,6 @@ const MessageGroup = ({ messages, topic, registerMessageElement, isEditMode = fa
             selectMessageId={selectedMessageId}
             setSelectedMessage={setSelectedMessage}
             onReorderMessages={handleReorderMessages}
-            topic={topic}
             disabled={!groupMutable}
           />
         )}
