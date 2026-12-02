@@ -234,7 +234,8 @@ import {
   isLoadedRouteCurrent,
   isTopRestoreNotFoundError,
   isTopStableCommittable,
-  markLoadedRouteFailed
+  markLoadedRouteFailed,
+  type WindowTransitionAuthority
 } from './messageWindow'
 import {
   browseDirectionForClampedInput,
@@ -309,6 +310,21 @@ interface PrepareNavigationStructureHandoff extends DeferredNavigationStructureH
   topicId: string
   route: string | null
   sessionEpoch: number
+}
+
+/**
+ * Terminal outcome of the shared target-load stage (`ensureNavigationTargetReady`)
+ * plus the projection-boundary completeness the read itself proved.
+ *
+ * `authoritative` is present only when the around read's own Main window flags
+ * describe the merged projection's edge rows (a disjoint rebase always does; an
+ * overlap merge only on the edge the window still reached). Absent means the
+ * stage proved no boundary fact, so the window derivation falls back to the
+ * committed window's own edge-coincident fact or to local geometry.
+ */
+type NavigationTargetReadiness = {
+  status: 'ready' | 'cancelled' | 'not-found' | 'error'
+  authoritative?: WindowTransitionAuthority
 }
 
 /**
@@ -3608,6 +3624,13 @@ const Messages = ({
          * stays the target row, so the route keeps a stable reading position.
          */
         landing?: () => SearchMatchLanding | null
+        /**
+         * Projection-boundary completeness this navigation's own around read
+         * proved (absent for a zero-read resident target, where the committed
+         * window's own edge-coincident fact stands in). Stage-local to THIS
+         * transaction: never stored, never reused by a later navigation.
+         */
+        windowAuthority?: WindowTransitionAuthority
       }
     ) => {
       const residentFollow = options?.residentFollow === true
@@ -3652,7 +3675,13 @@ const Messages = ({
         cancelLoadsAndTimers: cancelNavigationLoadsAndTimers,
         resolve: (requestedIntent) => resolveMessageNavigation(messagesRef.current, requestedIntent),
         prepareWindow: (resolved) =>
-          chooseNavigationWindow(messagesRef.current, viewportStateRef.current.window, resolved, displayCount),
+          chooseNavigationWindow(
+            messagesRef.current,
+            viewportStateRef.current.window,
+            resolved,
+            displayCount,
+            options?.windowAuthority
+          ),
         applyWindow: (token, window) => {
           const initialState = viewportStateRef.current
           const committed = viewportCommitWaiterRef.current.wait(
@@ -4052,7 +4081,7 @@ const Messages = ({
       // receipt. Called only after the committed projection is observable;
       // it records the payload for the final apply, never accepts it here.
       onDeferredStructureReady?: (handoff: DeferredNavigationStructureHandoff) => void
-    }): Promise<'ready' | 'cancelled' | 'not-found' | 'error'> => {
+    }): Promise<NavigationTargetReadiness> => {
       const { targetId, topicIdAtStart, routeAtStart, isStale } = args
       // Deferred receipt for the PREPARE around read (merge publication only).
       // The response flows through `ensureMessageLoaded` for its canonical
@@ -4113,32 +4142,32 @@ const Messages = ({
         isStaleAfterFetch: () => isStale() || routeRef.current !== routeAtStart
       })
 
-      if (ensured.status === 'cancelled') return 'cancelled'
+      if (ensured.status === 'cancelled') return { status: 'cancelled' }
       if (ensured.status === 'resident') {
         if (isStale()) {
-          return 'cancelled'
+          return { status: 'cancelled' }
         }
-        return 'ready'
+        return { status: 'ready' }
       }
       if (ensured.status === 'not-found') {
         if (isStale()) {
-          return 'cancelled'
+          return { status: 'cancelled' }
         }
         // Authoritative missing: single user-visible toast per navigate call.
         // No retry loop here, so no toast storm. Pending clears via the
         // existing `result !== 'cancelled'` path in bootstrap/event handlers.
         window.toast.error(tRef.current('history.error.message_not_found'))
-        return 'not-found'
+        return { status: 'not-found' }
       }
       if (ensured.status === 'error') {
         // Retryable transport/unknown/malformed: log already emitted in the
         // loader (privacy-safe, no IDs). Preserve pending by mapping to
         // `cancelled`; no user toast (no suitable generic key — log only).
-        return 'cancelled'
+        return { status: 'cancelled' }
       }
 
       if (isStale()) {
-        return 'cancelled'
+        return { status: 'cancelled' }
       }
 
       // Final receipt currency gate (PREPARE deferred path only): the same
@@ -4148,7 +4177,7 @@ const Messages = ({
       // field building stays the loader's merge (never rebase payload).
       if (args.viaRouteThunk === true) {
         if (!viaRouteReceipt || !isDeferredRouteWindowReceiptCurrent(() => store.getState(), viaRouteReceipt)) {
-          return 'cancelled'
+          return { status: 'cancelled' }
         }
       }
 
@@ -4173,10 +4202,10 @@ const Messages = ({
 
       const committed = await waitForProjectionCommit(targetId, isStale)
       if (!committed) {
-        return 'cancelled'
+        return { status: 'cancelled' }
       }
       if (isStale()) {
-        return 'cancelled'
+        return { status: 'cancelled' }
       }
       // Handoff only (no acceptance): the same receipt's structure travels
       // with THIS navigation to the final apply, where currency/session/
@@ -4194,9 +4223,12 @@ const Messages = ({
         })
       }
 
-      return 'ready'
+      return {
+        status: 'ready',
+        ...(ensured.authoritative ? { authoritative: ensured.authoritative } : {})
+      }
     },
-    [dispatch, waitForProjectionCommit]
+    [applyMessageWindow, dispatch, waitForProjectionCommit]
   )
   /**
    * Unified stable-ID navigation entry point (single assembly site).
@@ -4271,16 +4303,19 @@ const Messages = ({
         // Shared target-load stage (FULL path): ensure → publish → observable
         // projection. The bootstrap prepare entry below runs this SAME stage,
         // then its prepare-only transaction instead of the executing one here.
-        const ready = await ensureNavigationTargetReady({
+        const readiness = await ensureNavigationTargetReady({
           targetId,
           topicIdAtStart,
           routeAtStart,
           isStale
         })
-        if (ready === 'not-found') return 'not-found' as const
-        if (ready !== 'ready') return 'cancelled' as const
+        if (readiness.status === 'not-found') return 'not-found' as const
+        if (readiness.status !== 'ready') return 'cancelled' as const
 
-        return runTransaction(intent, { landing })
+        return runTransaction(intent, {
+          landing,
+          ...(readiness.authoritative ? { windowAuthority: readiness.authoritative } : {})
+        })
       })()
     },
     [canFollowResidentSelectionEndpoint, controller, ensureNavigationTargetReady, runTransaction]
@@ -4339,7 +4374,14 @@ const Messages = ({
   const runPrepareOnlyTransaction = useCallback(
     (
       intent: MessageNavigationIntent,
-      structureHandoff?: PrepareNavigationStructureHandoff
+      structureHandoff?: PrepareNavigationStructureHandoff,
+      /**
+       * Projection-boundary completeness the shared target-load stage proved for
+       * the projection this window derives from (absent for a zero-read resident
+       * target, where the committed window's own edge-coincident fact stands in).
+       * Request-local to this prepare call; never stored or reused.
+       */
+      windowAuthority?: WindowTransitionAuthority
     ): Promise<MessageNavigationPrepareStatus> => {
       return prepareMessageNavigationTarget(intent, {
         begin: (token, targetId, source, alignment) => {
@@ -4356,7 +4398,8 @@ const Messages = ({
             messagesRef.current,
             viewportStateRef.current.window,
             resolved,
-            displayCount
+            displayCount,
+            windowAuthority
           )
           // A deferred around receipt may already have reached the ordinary
           // reconcile apply before this transaction resumes. In that case the
@@ -4494,7 +4537,7 @@ const Messages = ({
         }
 
         const routeAtStart = routeRef.current
-        const ready = await ensureNavigationTargetReady({
+        const readiness = await ensureNavigationTargetReady({
           targetId,
           topicIdAtStart,
           routeAtStart,
@@ -4517,10 +4560,10 @@ const Messages = ({
             }
           }
         })
-        if (ready === 'not-found') return 'not-found'
-        if (ready !== 'ready') return 'cancelled'
+        if (readiness.status === 'not-found') return 'not-found'
+        if (readiness.status !== 'ready') return 'cancelled'
 
-        return runPrepareOnlyTransaction(intent, structureHandoff ?? undefined)
+        return runPrepareOnlyTransaction(intent, structureHandoff ?? undefined, readiness.authoritative)
       })()
     },
     [controller, ensureNavigationTargetReady, runPrepareOnlyTransaction]

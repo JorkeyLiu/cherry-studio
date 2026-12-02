@@ -4,7 +4,7 @@ import { maxScrollTop, readScrollMetrics } from './flowScrollGeometry'
 import { createMessageViewportGroupModel } from './messageGroups'
 import type { MessageViewportNavigationSource, MessageViewportNavigationToken } from './messageViewportReducer'
 import type { MessageViewportState } from './messageViewportReducer'
-import { applyWindowTransition, type MessageWindow } from './messageWindow'
+import { applyWindowTransition, type MessageWindow, type WindowTransitionAuthority } from './messageWindow'
 // ---------------------------------------------------------------------------
 // Prepare / execute stage contract
 // ---------------------------------------------------------------------------
@@ -474,6 +474,21 @@ export type MessageNavigationResult = 'success' | 'not-found' | 'cancelled'
  */
 export const shouldPersistNavigationResult = (result: MessageNavigationResult): boolean => result === 'success'
 
+/**
+ * Range identity for a zero-delta decision: same ordered displayed rows.
+ * Used only to recognize a positioning navigation that reproduces exactly the
+ * committed range, where the committed window must stand unchanged.
+ */
+const sameDisplayRange = (left: MessageWindow, right: MessageWindow): boolean => {
+  const a = left.displayMessages
+  const b = right.displayMessages
+  if (a.length !== b.length) return false
+  for (let index = 0; index < a.length; index++) {
+    if (a[index]?.id !== b[index]?.id) return false
+  }
+  return true
+}
+
 export const canHandleUserViewportScroll = (state: Pick<MessageViewportState, 'navigation' | 'scrollMode'>): boolean =>
   state.navigation.phase === 'idle' && state.scrollMode === 'user'
 
@@ -754,11 +769,27 @@ export const isFoldMarkerMounted = (
   container?: Pick<Document | HTMLElement, 'querySelectorAll'> | null
 ): boolean => findFoldedMarkerElement(messageId, container) !== null
 
+/**
+ * Window a navigation intent commits.
+ *
+ * `readAuthority` is the projection-boundary completeness the caller's own
+ * around read proved for the projection the jump lands in (absent for a
+ * zero-read resident target, whose projection is unchanged and whose committed
+ * window therefore already stands). A stable-ID jump usually lands mid-history,
+ * so this is the only place where the route's real paging ends stay knowable:
+ * geometry alone reports `hasMoreNewer === false` as soon as the display reaches
+ * the projection's newest resident row, which after a far jump is still
+ * mid-history, and the viewport could then page history in one direction only.
+ * `boundaryScopedAuthority` applies the fact only on the display edge that
+ * really reaches the projection boundary: an interior edge keeps deciding by
+ * local geometry and never claims a page the read never declared.
+ */
 export const chooseNavigationWindow = (
   messages: Message[],
   currentWindow: MessageWindow | null,
   resolved: ResolvedMessageNavigation,
-  latestGroupCount: number
+  latestGroupCount: number,
+  readAuthority?: WindowTransitionAuthority
 ): MessageWindow | null => {
   // Navigation quotas (older 10 / newer 19) stay distinct from the initial
   // budget, page size and request clamp; construction goes through the
@@ -777,29 +808,67 @@ export const chooseNavigationWindow = (
     const outcome = applyWindowTransition({ kind: 'append', messages, currentWindow })
     return outcome.kind === 'reconciled' ? outcome.window : null
   }
-  if (resolved.kind === 'bottom') {
-    const outcome = applyWindowTransition({ kind: 'latest', messages, budget: latestGroupCount })
-    return outcome.kind === 'window' ? outcome.window : null
-  }
-  if (resolved.kind === 'top') {
-    const outcome = applyWindowTransition({ kind: 'top', messages, budget: latestGroupCount })
-    return outcome.kind === 'window' ? outcome.window : null
+  // Explicit positioning (bottom/top) and first-placement (`scrollTop` with no
+  // committed range) re-derive the whole window from the loaded projection.
+  // When that derivation reproduces exactly the committed range, the
+  // navigation changes nothing but the scroll write: the committed window is
+  // the truth and is kept as-is. This is what preserves the projection's
+  // authoritative completeness for a restore that resolves to an already
+  // committed range (a same-topic reopen at the saved bottom re-derives the
+  // identical newest rows) — a zero-delta re-derivation must never trade a
+  // proven paging direction for geometry alone, and it borrows nothing from an
+  // unrelated window because the committed range itself is the evidence.
+  if (resolved.kind === 'bottom' || resolved.kind === 'top') {
+    const outcome = applyWindowTransition({
+      kind: resolved.kind === 'bottom' ? 'latest' : 'top',
+      messages,
+      budget: latestGroupCount
+    })
+    if (outcome.kind !== 'window') return null
+    if (currentWindow && sameDisplayRange(outcome.window, currentWindow)) return null
+    return outcome.window
   }
   if (resolved.kind === 'scrollTop') {
     if (currentWindow) return null
     const outcome = applyWindowTransition({ kind: 'latest', messages, budget: latestGroupCount })
     return outcome.kind === 'window' ? outcome.window : null
   }
-  if (currentWindow?.displayMessages.some((message) => message.id === resolved.targetId)) return null
-
+  const targetDisplayed = currentWindow?.displayMessages.some((message) => message.id === resolved.targetId) ?? false
+  // A displayed target publishes nothing by itself: only the read this
+  // navigation actually performed can declare the projection's boundary
+  // completeness, and no window state is borrowed to fill in. Reconstructing
+  // without read evidence would trade a committed direction for geometry alone,
+  // so the ordinary resident/overlap case stays untouched.
+  if (targetDisplayed && !readAuthority) return null
   const outcome = applyWindowTransition({
     kind: 'target',
     messages,
     targetId: resolved.targetId,
     older: NAVIGATION_VISUALLY_OLDER_GROUPS,
-    newer: NAVIGATION_VISUALLY_NEWER_GROUPS
+    newer: NAVIGATION_VISUALLY_NEWER_GROUPS,
+    boundaryScopedAuthority: true,
+    ...(readAuthority ? { authoritative: readAuthority } : {})
   })
-  return outcome.kind === 'window' ? outcome.window : null
+  const derived = outcome.kind === 'window' ? outcome.window : null
+  // The target is already displayed: the committed window (and its paging
+  // facts) stands, so no reconstruction can drop them — UNLESS this
+  // navigation's own read proved a paging direction the committed window does
+  // not carry. A far stable-ID jump publishes its around projection before the
+  // transaction runs, and the reconcile of that new projection can only read
+  // the display's own newest row as the route tail; the read's fact is then the
+  // only evidence that newer rows exist, so it must not be dropped merely
+  // because the target row arrived first. Identical paging facts publish
+  // nothing (no churn for the ordinary resident/overlap case).
+  if (targetDisplayed && currentWindow) {
+    if (!derived) return null
+    const samePaging =
+      derived.hasMoreOlder === currentWindow.hasMoreOlder &&
+      derived.hasMoreNewer === currentWindow.hasMoreNewer &&
+      derived.displayMessages.length === currentWindow.displayMessages.length
+    return samePaging ? null : derived
+  }
+
+  return derived
 }
 
 interface MessageNavigationTransactionDependencies {

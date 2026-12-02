@@ -153,9 +153,12 @@ describe('bootstrap prepare-around thunk-owner rail', () => {
     const sharedTail = stageSource.slice(tailStart)
     expect(sharedTail).toMatch(/ensured\.status === 'not-found'/)
     expect(sharedTail).toMatch(/message_not_found/)
-    expect(sharedTail).toMatch(/return 'not-found'/)
-    expect(sharedTail).toMatch(/return 'ready'/)
-    expect(sharedTail).toMatch(/return 'cancelled'/)
+    expect(sharedTail).toMatch(/return \{ status: 'not-found' \}/)
+    // The stage reports a readiness record (`{ status, authoritative? }`): the
+    // terminal statuses stay the same strings, the record also carries the
+    // projection-boundary completeness the read proved.
+    expect(sharedTail).toMatch(/status: 'ready'/)
+    expect(sharedTail).toMatch(/return \{ status: 'cancelled' \}/)
     // Every check/wait site still consults the live staleness closure: the
     // resident fast path, the authoritative not-found path, the pre-publication
     // check, the receipt final gate, and the post-projection-wait check.
@@ -163,6 +166,6 @@ describe('bootstrap prepare-around thunk-owner rail', () => {
     expect(sharedTail).toMatch(/if \(args\.viaRouteThunk === true\)/)
     // The projection-commit wait is terminal on timeout (never an infinite
     // hold): an uncommitted projection cancels.
-    expect(sharedTail).toMatch(/if \(!committed\) \{\s*return 'cancelled'\s*\}/)
+    expect(sharedTail).toMatch(/if \(!committed\) \{\s*return \{ status: 'cancelled' \}\s*\}/)
   })
 })

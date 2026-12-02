@@ -196,3 +196,58 @@ describe('window transition intent: boundary and capacity contract', () => {
     )
   })
 })
+
+describe('a rebased projection keeps the newer direction pageable', () => {
+  it('reconciling from the replaced projection closes the newer edge unless the read authority travelled with it', () => {
+    // Pre-jump resident projection: the route tail (m40..m59), read as a
+    // complete newest edge — "no newer rows" is TRUE of that tail only.
+    const all = users(60)
+    const resident = all.slice(40, 60)
+    const tail = windowOf({
+      kind: 'latest',
+      messages: resident,
+      budget: 20,
+      authoritative: { hasMoreBefore: true, hasMoreAfter: false }
+    })
+    expect(tail.hasMoreNewer).toBe(false)
+
+    // A far stable-ID jump replaces the projection with Main's around window
+    // (m20..m49). Reconciling straight from the replaced tail is the reported
+    // bug: the tail's "no newer rows" is forwarded verbatim and the display's
+    // own newest row reads as the route tail.
+    const swapped = all.slice(20, 50)
+    const withoutAuthority = applyWindowTransition({
+      kind: 'reconcile',
+      messages: swapped,
+      previousMessages: resident,
+      currentWindow: tail
+    })
+    if (withoutAuthority.kind !== 'reconciled') throw new Error('expected reconciled')
+    expect(withoutAuthority.window.newestMessageId).toBe('m49')
+    expect(withoutAuthority.window.hasMoreNewer).toBe(false)
+
+    // The repair: the same stage that publishes the around projection also
+    // publishes the target window carrying Main's own boundary facts, so the
+    // reconcile of that projection keeps BOTH paging directions open.
+    const authorisedTarget = windowOf({
+      kind: 'target',
+      messages: swapped,
+      targetId: 'm20',
+      older: 10,
+      newer: 19,
+      boundaryScopedAuthority: true,
+      authoritative: { hasMoreBefore: true, hasMoreAfter: true }
+    })
+    expect([authorisedTarget.hasMoreOlder, authorisedTarget.hasMoreNewer]).toEqual([true, true])
+    const reconciled = applyWindowTransition({
+      kind: 'reconcile',
+      messages: swapped,
+      previousMessages: swapped,
+      currentWindow: authorisedTarget
+    })
+    if (reconciled.kind !== 'reconciled') throw new Error('expected reconciled')
+    expect([reconciled.window.hasMoreOlder, reconciled.window.hasMoreNewer]).toEqual([true, true])
+    expect(reconciled.window.authoritativeHasMoreAfter).toBe(true)
+    expect(reconciled.window.authoritativeHasMoreBefore).toBe(true)
+  })
+})

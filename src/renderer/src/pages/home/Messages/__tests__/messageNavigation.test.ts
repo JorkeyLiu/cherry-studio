@@ -22,7 +22,14 @@ import {
   SEARCH_MATCH_READING_PADDING_PX,
   shouldPersistNavigationResult
 } from '../messageNavigation'
-import { createOldestMessageWindow, createTargetMessageWindow, type MessageWindow } from '../messageWindow'
+import { ensureMessageLoaded } from '../messageNavigationLoader'
+import {
+  createLatestMessageWindow,
+  createOldestMessageWindow,
+  createTargetMessageWindow,
+  derivePaginationWindow,
+  type MessageWindow
+} from '../messageWindow'
 
 const message = (id: string, role: Message['role'] = 'user', askId?: string): Message => ({
   id,
@@ -1299,5 +1306,189 @@ describe('moving scroll completion inside the navigation transaction', () => {
     expect(run.beginTokens).toHaveLength(1)
     expect(seen[0]).toBe(run.beginTokens[0])
     expect(run.finish).toHaveBeenCalledOnce()
+  })
+
+  describe('a positioning navigation that reproduces the committed range publishes nothing', () => {
+    it('a re-derived identical newest range keeps the committed authoritative directions', () => {
+      // Same-topic reopen at the saved bottom: the freshly published projection
+      // is the authoritative latest read (older rows exist in Main), and the
+      // initial window committed with that completeness. The restore then
+      // resolves to `bottom` and re-derives the SAME newest rows. Publishing
+      // that geometry-only copy would drop the proven older direction and
+      // scrolling up could never load older messages again.
+      const projection = messages.slice(10, 30)
+      const committed = createLatestMessageWindow(projection, 10, { hasMoreBefore: true, hasMoreAfter: false })
+      expect(committed.displayMessages.map((m) => m.id).sort()).toEqual(
+        projection
+          .slice(-10)
+          .map((m) => m.id)
+          .sort()
+      )
+      expect(committed.hasMoreOlder).toBe(true)
+      expect(committed.authoritativeHasMoreBefore).toBe(true)
+
+      const resolved = resolveMessageNavigation(projection, { kind: 'bottom', source: 'event' })!
+      expect(chooseNavigationWindow(projection, committed, resolved, 10)).toBeNull()
+
+      // A genuine positioning change (a smaller committed range) still publishes
+      // the derived window: only the zero-delta case is suppressed.
+      const narrower = createLatestMessageWindow(projection.slice(-2), 2)
+      expect(chooseNavigationWindow(projection, narrower, resolved, 10)).not.toBeNull()
+    })
+  })
+  /**
+   * Real user bug regression: a far, disjoint jump into mid-history left the
+   * committed window believing it sat at the topic's newest row (the around read
+   * rebased the projection and its own Main completeness was dropped), so the
+   * viewport refused every newer page and the user could never scroll back down
+   * to the actual tail. These cases compose the production path — loader around
+   * read → merged projection → navigation window → ordinary newer pagination —
+   * instead of asserting one pure helper in isolation.
+   */
+  describe('mid-history navigation keeps the read-proven paging directions', () => {
+    const aroundResponse = (
+      messagesInWindow: Message[],
+      anchorMessageId: string,
+      flags: { hasMoreBefore: boolean; hasMoreAfter: boolean }
+    ) => ({
+      messages: messagesInWindow,
+      blocks: [],
+      mutableMessageIds: [],
+      window: {
+        kind: 'around' as const,
+        completeness: 'window' as const,
+        topicId: 'topic',
+        anchorMessageId,
+        requested: { before: 10, after: 19 },
+        firstMessageId: messagesInWindow[0]?.id ?? null,
+        lastMessageId: messagesInWindow.at(-1)?.id ?? null,
+        returnedCount: messagesInWindow.length,
+        hasMoreBefore: flags.hasMoreBefore,
+        hasMoreAfter: flags.hasMoreAfter
+      }
+    })
+
+    it('a disjoint mid-history jump retains both directions, and newer pages reach the real tail', async () => {
+      // Route state before the jump: the newest 20 rows (m40..m59) are resident.
+      const resident = messages.slice(40, 60)
+      // The user picks an older message far above it. Main answers with its own
+      // window around the target: m10..m39 (10 older / 19 newer groups). The
+      // window shares no id with the resident run, so the loader takes the
+      // authoritative rebase.
+      const window = messages.slice(10, 40)
+      const ensured = await ensureMessageLoaded('topic', 'm20', {
+        getExistingMessages: () => resident,
+        // Structural stand-in for the Main response (no IPC surface in a unit test).
+        readAroundWindow: async () => aroundResponse(window, 'm20', { hasMoreBefore: true, hasMoreAfter: true }) as any
+      })
+      expect(ensured.status).toBe('loaded')
+      if (ensured.status !== 'loaded') return
+      expect(ensured.rebased).toBe(true)
+      const merged = ensured.messages
+
+      const committedBeforeJump = createTargetMessageWindow(resident, 'm50', 10, 19)
+      const resolved = resolveMessageNavigation(merged, { kind: 'message', targetId: 'm20', source: 'event' })!
+      const target = chooseNavigationWindow(merged, committedBeforeJump, resolved, 10, ensured.authoritative)!
+
+      expect(target.displayMessages.some((m) => m.id === 'm20')).toBe(true)
+      // Rows exist before m10 and after m39 on the route, so BOTH directions stay
+      // pageable. Without the read-proven boundary facts the display's own
+      // geometry would report the rebased newest row (m39) as the tail and close
+      // the newer direction — the reported bug.
+      expect(target.hasMoreOlder).toBe(true)
+      expect(target.hasMoreNewer).toBe(true)
+
+      // User scrolls down: Main serves the next newer page (m40..m59) and reports
+      // that it reached the real tail.
+      const projectionWithNewerPage = [...merged, ...resident]
+      const firstNewerPage = derivePaginationWindow({
+        direction: 'newer',
+        messages: projectionWithNewerPage,
+        currentWindow: target,
+        additionalGroupCount: 20,
+        responseWindow: { hasMoreAfter: false }
+      })
+      expect(firstNewerPage.status).toBe('accepted')
+      if (firstNewerPage.status !== 'accepted') return
+
+      // The page really reached the newest row, the untouched older edge keeps
+      // its traversability, and the closed newer edge is taken from Main verbatim.
+      expect(firstNewerPage.window.displayMessages[0]?.id).toBe('m59')
+      expect(firstNewerPage.window.hasMoreNewer).toBe(false)
+      expect(firstNewerPage.window.hasMoreOlder).toBe(true)
+      expect(firstNewerPage.window.authoritativeHasMoreAfter).toBe(false)
+      expect(firstNewerPage.window.authoritativeHasMoreBefore).toBe(true)
+
+      // No page beyond the real tail: a further newer request keeps the closed
+      // edge closed and invents no row.
+      const beyondTail = derivePaginationWindow({
+        direction: 'newer',
+        messages: projectionWithNewerPage,
+        currentWindow: firstNewerPage.window,
+        additionalGroupCount: 20,
+        responseWindow: { hasMoreAfter: false }
+      })
+      if (beyondTail.status !== 'accepted') return
+      expect(beyondTail.window.hasMoreNewer).toBe(false)
+      expect(beyondTail.window.displayMessages[0]?.id).toBe('m59')
+    })
+
+    it('a resident jump without a read derives no boundary claim (never borrows a stored interior flag)', () => {
+      // Committed window over the resident projection whose stored older-edge fact
+      // described rows before m20 — an interior range, not the projection's own
+      // oldest row. A zero-read resident jump rebuilds the window for a target the
+      // display does not contain; that stored claim must not be re-applied to the
+      // new window's edges, so only local geometry decides them.
+      const committed = createTargetMessageWindow(messages, 'm30', 10, 19, { hasMoreBefore: true })
+      expect(committed.displayMessages.at(-1)?.id).toBe('m20')
+      expect(committed.hasMoreOlder).toBe(true)
+      expect(committed.authoritativeHasMoreBefore).toBe(true)
+
+      const resolved = resolveMessageNavigation(messages, { kind: 'message', targetId: 'm55', source: 'event' })!
+      const rebuilt = chooseNavigationWindow(messages, committed, resolved, 10)!
+      expect(rebuilt.displayMessages.some((m) => m.id === 'm55')).toBe(true)
+      expect(rebuilt.authoritativeHasMoreBefore).toBeUndefined()
+      expect(rebuilt.authoritativeHasMoreAfter).toBeUndefined()
+      // Geometry alone: older rows are resident, and this display reaches the
+      // resident tail — which this navigation never read, so it claims nothing.
+      expect(rebuilt.hasMoreOlder).toBe(true)
+      expect(rebuilt.hasMoreNewer).toBe(false)
+    })
+
+    it('a target the display already holds still takes the read-proven direction the display lost', () => {
+      // The around projection was already published (and reconciled into a
+      // window over that projection), so the target row IS displayed when the
+      // transaction resolves — the reported far jump. The committed window can
+      // only read its own newest row as the route tail, so the navigation's own
+      // read is the sole evidence that newer rows exist.
+      const projection = messages.slice(10, 40)
+      const residentWhole = createLatestMessageWindow(projection, 30)
+      expect(residentWhole.displayMessages.some((m) => m.id === 'm20')).toBe(true)
+      expect(residentWhole.hasMoreNewer).toBe(false)
+      expect(residentWhole.authoritativeHasMoreAfter).toBeUndefined()
+
+      const resolved = resolveMessageNavigation(projection, { kind: 'message', targetId: 'm20', source: 'event' })!
+      const repaired = chooseNavigationWindow(projection, residentWhole, resolved, 10, {
+        hasMoreBefore: true,
+        hasMoreAfter: true
+      })
+      expect(repaired).not.toBeNull()
+      expect([repaired?.hasMoreOlder, repaired?.hasMoreNewer]).toEqual([true, true])
+      expect(repaired?.authoritativeHasMoreAfter).toBe(true)
+      expect(repaired?.displayMessages.some((m) => m.id === 'm20')).toBe(true)
+
+      // Identical paging facts publish nothing: no churn for a displayed target
+      // whose committed window already carries the same directions.
+      const alreadyWhole = createTargetMessageWindow(projection, 'm20', 10, 19, {
+        hasMoreBefore: true,
+        hasMoreAfter: true
+      })
+      expect(
+        chooseNavigationWindow(projection, alreadyWhole, resolved, 10, { hasMoreBefore: true, hasMoreAfter: true })
+      ).toBeNull()
+      // And a displayed target without any read authority keeps the committed
+      // window untouched (the resident path never borrows a stored fact).
+      expect(chooseNavigationWindow(projection, residentWhole, resolved, 10)).toBeNull()
+    })
   })
 })

@@ -4,7 +4,7 @@ import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import type { FetchMessagesWindowRequest, FetchMessagesWindowResponse } from '@shared/chatDb'
 
 import { NAVIGATION_VISUALLY_NEWER_GROUPS, NAVIGATION_VISUALLY_OLDER_GROUPS } from './messageNavigation'
-import { clampWindowCount, rebaseRouteWindow, unionWindowMessages } from './messageWindow'
+import { clampWindowCount, projectMergedWindowAuthority, rebaseRouteWindow, unionWindowMessages } from './messageWindow'
 
 const loaderLogger = loggerService.withContext('messageNavigationLoader')
 
@@ -61,6 +61,14 @@ export type EnsureMessageLoadedResult =
        * Main's window order) instead of an invented route order.
        */
       rebased?: boolean
+      /**
+       * Projection-boundary completeness proved by THIS read (see
+       * `projectMergedWindowAuthority`): Main's window flags survive only on
+       * the resident edges the window itself reached. Absent means the read
+       * proves no boundary fact (overlap merge on that edge) — never a guess,
+       * and never borrowed from an unrelated range.
+       */
+      authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
     }
   | { status: 'not-found' }
   | { status: 'cancelled' }
@@ -187,5 +195,21 @@ export const ensureMessageLoaded = async (
     ? [...new Set(rawMutable.filter((id): id is string => typeof id === 'string' && id.length > 0))]
     : []
 
-  return { status: 'loaded', messages: merged, blocks, mutableMessageIds, ...(rebased ? { rebased: true } : {}) }
+  // Boundary completeness proved by this read, edge-scoped to the resident
+  // projection the merge produced. The rebase case (resident coverage IS the
+  // window) proves both edges; an overlap merge proves only the edges the
+  // window still reaches, so no unrelated narrower-range claim is carried.
+  const authoritative = projectMergedWindowAuthority(merged, incoming, {
+    hasMoreBefore: response.window.hasMoreBefore,
+    hasMoreAfter: response.window.hasMoreAfter
+  })
+
+  return {
+    status: 'loaded',
+    messages: merged,
+    blocks,
+    mutableMessageIds,
+    ...(rebased ? { rebased: true } : {}),
+    ...(authoritative ? { authoritative } : {})
+  }
 }

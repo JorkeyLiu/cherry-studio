@@ -33,7 +33,8 @@ const makeWindowResponse = (
   request: { topicId: string; anchorMessageId: string; before: number; after: number },
   messages: Message[],
   blocks: unknown[] = [],
-  mutableMessageIds?: string[]
+  mutableMessageIds?: string[],
+  flags?: { hasMoreBefore: boolean; hasMoreAfter: boolean }
 ) => ({
   messages,
   blocks,
@@ -47,8 +48,8 @@ const makeWindowResponse = (
     firstMessageId: messages.length > 0 ? messages[0].id : null,
     lastMessageId: messages.length > 0 ? messages[messages.length - 1].id : null,
     returnedCount: messages.length,
-    hasMoreBefore: false,
-    hasMoreAfter: false
+    hasMoreBefore: flags?.hasMoreBefore ?? false,
+    hasMoreAfter: flags?.hasMoreAfter ?? false
   }
 })
 
@@ -375,5 +376,107 @@ describe('messageNavigationLoader', () => {
       }
     )
     expect(result).toBe('success')
+  })
+
+  it('disjoint rebase proves both projection boundary facts from the read itself', async () => {
+    // Mid-history jump: the resident coverage (m-30…) shares no row with Main's
+    // window (m-2…m-0), so the read takes the authoritative rebase and the
+    // merged projection IS the window — both Main flags describe the merged
+    // projection's own edges.
+    const existing = Array.from({ length: 5 }, (_, i) => msg(`m-${30 + i}`, 30 + i))
+    const incoming = [msg('m-2', 2), msg('m-1', 1), msg('m-0', 0)]
+    const read = vi.fn(
+      async () =>
+        makeWindowResponse(
+          { topicId: 'topic-1', anchorMessageId: 'm-1', before: 10, after: 19 },
+          incoming as any,
+          [],
+          undefined,
+          { hasMoreBefore: true, hasMoreAfter: true }
+        ) as any
+    )
+    const loaded = await ensureMessageLoaded('topic-1', 'm-1', {
+      getExistingMessages: () => existing,
+      readAroundWindow: read
+    })
+    expect(loaded.status).toBe('loaded')
+    if (loaded.status !== 'loaded') return
+    expect(loaded.rebased).toBe(true)
+    expect(loaded.authoritative).toEqual({ hasMoreBefore: true, hasMoreAfter: true })
+  })
+
+  it('disjoint rebase carries an explicit closed edge verbatim', async () => {
+    // Main closed the newer edge (this window already reached the topic's real
+    // tail) but older rows remain: the rebase must keep that asymmetry instead
+    // of flattening both directions to the derived geometry.
+    const existing = Array.from({ length: 5 }, (_, i) => msg(`m-${30 + i}`, 30 + i))
+    const incoming = [msg('m-2', 2), msg('m-1', 1), msg('m-0', 0)]
+    const read = vi.fn(
+      async () =>
+        makeWindowResponse(
+          { topicId: 'topic-1', anchorMessageId: 'm-1', before: 10, after: 19 },
+          incoming as any,
+          [],
+          undefined,
+          { hasMoreBefore: true, hasMoreAfter: false }
+        ) as any
+    )
+    const loaded = await ensureMessageLoaded('topic-1', 'm-1', {
+      getExistingMessages: () => existing,
+      readAroundWindow: read
+    })
+    expect(loaded.status).toBe('loaded')
+    if (loaded.status !== 'loaded') return
+    expect(loaded.authoritative).toEqual({ hasMoreBefore: true, hasMoreAfter: false })
+  })
+
+  it('overlap merge proves only the projection edge the window still reached', async () => {
+    // Resident rows exist before the window's oldest row, so that edge's flag
+    // describes a narrower range than the merged projection: dropped. The
+    // window's newest row IS the merged projection's newest row, so that flag
+    // is the projection boundary's own fact and is carried.
+    const existing = [msg('m-6', 6), msg('m-7', 7)]
+    const incoming = [msg('m-7', 7), msg('m-8', 8), msg('m-9', 9)]
+    const read = vi.fn(
+      async () =>
+        makeWindowResponse(
+          { topicId: 'topic-1', anchorMessageId: 'm-9', before: 10, after: 19 },
+          incoming as any,
+          [],
+          undefined,
+          { hasMoreBefore: false, hasMoreAfter: false }
+        ) as any
+    )
+    const loaded = await ensureMessageLoaded('topic-1', 'm-9', {
+      getExistingMessages: () => existing,
+      readAroundWindow: read
+    })
+    expect(loaded.status).toBe('loaded')
+    if (loaded.status !== 'loaded') return
+    expect(loaded.authoritative).toEqual({ hasMoreAfter: false })
+  })
+
+  it('overlap merge inside the projection proves no boundary fact at all', async () => {
+    // Resident rows surround the window on BOTH sides: neither Main flag says
+    // anything about the merged projection's edges.
+    const existing = [msg('m-6', 6), msg('m-7', 7), msg('m-9', 9)]
+    const incoming = [msg('m-7', 7), msg('m-8', 8)]
+    const read = vi.fn(
+      async () =>
+        makeWindowResponse(
+          { topicId: 'topic-1', anchorMessageId: 'm-8', before: 10, after: 19 },
+          incoming as any,
+          [],
+          undefined,
+          { hasMoreBefore: true, hasMoreAfter: true }
+        ) as any
+    )
+    const loaded = await ensureMessageLoaded('topic-1', 'm-8', {
+      getExistingMessages: () => existing,
+      readAroundWindow: read
+    })
+    expect(loaded.status).toBe('loaded')
+    if (loaded.status !== 'loaded') return
+    expect(loaded.authoritative).toBeUndefined()
   })
 })

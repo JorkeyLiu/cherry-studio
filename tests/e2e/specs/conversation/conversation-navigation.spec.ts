@@ -75,6 +75,23 @@ function fileRepoRoot(specFile: string): string {
 
 const DISPLAY_LIMIT = 20
 const SYNTHETIC_TOTAL = 50
+/**
+ * T1b seed: large enough that the newest-20 resident window (130..149) and
+ * Main's around window (10 older / 19 newer groups) around a mid-history target
+ * share no row at all — a far, disjoint stable-ID jump is what the newer-paging
+ * bug needs; a small seed leaves the windows overlapping and hides it.
+ */
+const MID_HISTORY_TOTAL = 150
+const MID_HISTORY_TARGET_INDEX = 74
+/** The disjoint around window Main returns for that target: 64..93 (30 rows). */
+const MID_HISTORY_AROUND_FIRST = MID_HISTORY_TARGET_INDEX - 10
+const MID_HISTORY_AROUND_LAST = MID_HISTORY_TARGET_INDEX + 19
+const MID_HISTORY_AROUND_GROUPS = MID_HISTORY_AROUND_LAST - MID_HISTORY_AROUND_FIRST + 1
+/**
+ * T1c seed: short history (30 user/assistant groups) so the newest bounded
+ * window covers only its tail and older rows provably remain in Main.
+ */
+const REFRESH_TOTAL = 60
 const BOTTOM_TOL = 100
 const PRODUCT_BOTTOM_TOL = 1
 // Delayed composer clear of a real send: `sendMessage` clears the composer
@@ -2350,6 +2367,284 @@ test.describe('conversation navigation redesign', () => {
     expect(notFoundShown, 'no missing-message toast after navigating to the surviving row').toBe(false)
     console.log(
       `[E2E] T5 branch tail delete: outline pre=${preDeleteUserIds.length} post=${postDeleteUserIds.length} dividerRemained=true`
+    )
+  })
+
+  test('T1b disjoint mid-history jump keeps the newer direction pageable to the real newest', async ({
+    mainWindow
+  }) => {
+    test.info().annotations.push({
+      type: 'evidence-tier',
+      description:
+        'T1b INTEGRATED UI: 150-msg seed (20 loaded) → stable-ID jump to a mid-history user row whose around window is DISJOINT from the resident newest-20 → real wheel input DOWN pages successive newer windows and reaches the genuine newest row at the physical bottom, with no row outside the seeded topic. Regression for the reported "scroll down never fetches newer messages" bug.'
+    })
+    const page = mainWindow
+    const liveAssistantId = await prepareDisplayCountAndAssistant(page)
+    const topicId = `convnav-t1b-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const seedContent = `convnav-mid-${'y'.repeat(20)}`
+    await seedNavTopic(page, liveAssistantId, topicId, MID_HISTORY_TOTAL, (i) => `${seedContent}-${pad(i, 5)}`)
+    await activateTopicAndWaitForBootstrap(page, topicId)
+    await enableConversationNavigation(page)
+
+    const idFor = (index: number): string => `${topicId}-msg-${pad(index, 5)}`
+    const targetId = idFor(MID_HISTORY_TARGET_INDEX)
+    const newestId = idFor(MID_HISTORY_TOTAL - 1)
+
+    const readProjection = (): Promise<string[]> =>
+      page.evaluate(
+        (tid: string) => [...((window as any).store.getState().messages?.messageIdsByTopic?.[tid] ?? [])],
+        topicId
+      )
+    /** Highest seeded row index currently loaded in the projection (-1 when none). */
+    const newestLoadedIndex = async (): Promise<number> => {
+      const ids = await readProjection()
+      return ids.reduce((max, id) => {
+        const suffix = Number(id.split('-msg-').at(-1))
+        return Number.isInteger(suffix) ? Math.max(max, suffix) : max
+      }, -1)
+    }
+
+    // Bootstrap stays bounded: the resident window is the newest DISPLAY_LIMIT
+    // rows and the mid-history target sits outside it.
+    const pre = await readProjection()
+    expect(pre.length).toBe(DISPLAY_LIMIT)
+    expect(pre.at(-1)).toBe(newestId)
+    expect(pre).not.toContain(targetId)
+
+    // Stable-ID jump through the real list item (real mouse click, never forced).
+    await hoverOriginalOutline(page)
+    await page.getByTestId(`conversation-nav-item-${targetId}`).click({ timeout: 10000 })
+    const targetGeo = await waitForTopAlignment(page, targetId)
+    expect(intersectsViewport(targetGeo)).toBe(true)
+
+    // The far jump took the DISJOINT rebase: the projection is Main's around
+    // window (nominally 64..93), so it neither holds the resident newest rows nor
+    // ends at the route's real newest row. Exact edges are tolerated here; the
+    // property this repair depends on is that the windows share no row at all.
+    const afterJump = await readProjection()
+    expect(afterJump).toContain(targetId)
+    expect(afterJump).not.toContain(newestId)
+    expect(await newestLoadedIndex()).toBeLessThan(MID_HISTORY_TOTAL - DISPLAY_LIMIT)
+    expect(afterJump.length).toBeGreaterThanOrEqual(DISPLAY_LIMIT)
+    expect(afterJump.length).toBeLessThanOrEqual(MID_HISTORY_AROUND_GROUPS + DISPLAY_LIMIT)
+
+    // Historical-window indicator (existing oracle): newer rows exist beyond the
+    // loaded window, so the independent back-to-bottom button is available.
+    await expect(page.getByTestId('conversation-back-to-bottom')).toBeVisible({ timeout: 10000 })
+
+    const box = await page.locator('#messages').first().boundingBox()
+    if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+
+    let pagedNewer = false
+    for (let attempt = 0; attempt < 20 && !pagedNewer; attempt++) {
+      pagedNewer = (await newestLoadedIndex()) > MID_HISTORY_AROUND_LAST
+      if (pagedNewer) break
+      await page.mouse.wheel(0, 700)
+      await page.waitForTimeout(200)
+    }
+    expect(
+      pagedNewer,
+      `scrolling down from a disjoint mid-history window must load a NEWER window (highest loaded row index ${await newestLoadedIndex()}, around-window last ${MID_HISTORY_AROUND_LAST})`
+    ).toBe(true)
+
+    // Successive newer windows until the GENUINE newest row is rendered inside
+    // the list viewport.
+    let reachedNewest = false
+    let observed = { newestRendered: false, newestInsideViewport: false }
+    for (let attempt = 0; attempt < 80 && !reachedNewest; attempt++) {
+      observed = await page.evaluate(
+        ({ id }: { id: string }) => {
+          const container = document.querySelector('#messages') as HTMLElement | null
+          const newest = document.getElementById(`message-${id}`) as HTMLElement | null
+          const containerRect = container?.getBoundingClientRect() ?? null
+          const newestRect = newest?.getBoundingClientRect() ?? null
+          return {
+            newestRendered: newest !== null,
+            newestInsideViewport: Boolean(
+              containerRect &&
+                newestRect &&
+                newestRect.bottom <= containerRect.bottom + 6 &&
+                newestRect.top >= containerRect.top - 6
+            )
+          }
+        },
+        { id: newestId }
+      )
+      if (observed.newestRendered && observed.newestInsideViewport) {
+        reachedNewest = true
+        break
+      }
+      await page.mouse.wheel(0, 700)
+      await page.waitForTimeout(200)
+    }
+    expect(
+      reachedNewest,
+      `real wheel paging must reach the genuine newest row ${newestId} (observed ${JSON.stringify(observed)})`
+    ).toBe(true)
+
+    // Physical bottom of the genuine newest row.
+    for (let attempt = 0; attempt < 6; attempt++) {
+      if (distBottom(await readFlowGeometry(page)) <= PRODUCT_BOTTOM_TOL) break
+      await page.mouse.wheel(0, 400)
+      await page.waitForTimeout(200)
+    }
+    expect(distBottom(await readFlowGeometry(page))).toBeLessThanOrEqual(PRODUCT_BOTTOM_TOL + 8)
+
+    // No fabricated page: every loaded row is a seeded row of THIS topic, appears
+    // once, and never passes the real tail.
+    const integrity = await page.evaluate(
+      ({ tid, total }: { tid: string; total: number }) => {
+        const ids: string[] = [...((window as any).store.getState().messages?.messageIdsByTopic?.[tid] ?? [])]
+        const prefix = `${tid}-msg-`
+        const indexes = ids.map((id) => Number(id.slice(prefix.length)))
+        return {
+          unique: new Set(ids).size === ids.length,
+          inRange: indexes.every((index) => Number.isInteger(index) && index >= 0 && index < total),
+          count: ids.length,
+          includesNewest: ids.includes(`${tid}-msg-${String(total - 1).padStart(5, '0')}`)
+        }
+      },
+      { tid: topicId, total: MID_HISTORY_TOTAL }
+    )
+    expect(integrity.unique).toBe(true)
+    expect(integrity.inRange).toBe(true)
+    expect(integrity.count).toBeLessThanOrEqual(MID_HISTORY_TOTAL)
+    expect(integrity.includesNewest).toBe(true)
+    console.log(
+      `[E2E] T1b jump=${targetId} around=${MID_HISTORY_AROUND_FIRST}..${MID_HISTORY_AROUND_LAST} reachedNewest=${reachedNewest} loaded=${integrity.count}`
+    )
+  })
+
+  test('T1c refresh keeps the older direction pageable on the same topic', async ({ mainWindow }) => {
+    test.info().annotations.push({
+      type: 'evidence-tier',
+      description:
+        'T1c INTEGRATED UI: 60-msg seed (20 loaded, older rows only in Main) → reopen the SAME topic by reloading the renderer (no topic switch) → real wheel input UP pages successive older windows back to the genuine oldest row. Regression for the reported "after a refresh the topic can no longer load older messages, while switching topics restores it" bug.'
+    })
+    const page = mainWindow
+    const liveAssistantId = await prepareDisplayCountAndAssistant(page)
+    const topicId = `convnav-t1c-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const seedContent = `convnav-refresh-${'z'.repeat(20)}`
+    await seedNavTopic(page, liveAssistantId, topicId, REFRESH_TOTAL, (i) => `${seedContent}-${pad(i, 5)}`)
+    await activateTopicAndWaitForBootstrap(page, topicId)
+
+    const idFor = (index: number): string => `${topicId}-msg-${pad(index, 5)}`
+    const readIds = (): Promise<string[]> =>
+      page.evaluate(
+        (tid: string) => [...((window as any).store.getState().messages?.messageIdsByTopic?.[tid] ?? [])],
+        topicId
+      )
+    const indexOf = (id: string): number => Number(id.split('-msg-').at(-1))
+    const lowestLoadedIndex = async (): Promise<number> =>
+      (await readIds()).reduce((min, id) => Math.min(min, indexOf(id)), Number.POSITIVE_INFINITY)
+
+    // Pre-refresh: the bounded newest window sits at the route tail and older
+    // rows remain unloaded in Main.
+    const pre = await readIds()
+    expect(pre.length).toBe(DISPLAY_LIMIT)
+    expect(pre.at(-1)).toBe(idFor(REFRESH_TOTAL - 1))
+    expect(await lowestLoadedIndex()).toBe(REFRESH_TOTAL - DISPLAY_LIMIT)
+
+    // Same topic, same route: reload the renderer exactly as a user refresh.
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForFunction(() => Boolean((window as any).store?.getState()?.messages), { timeout: 60000 })
+    let restoredOnReload = true
+    try {
+      await page.waitForFunction(
+        (tid: string) => {
+          const s = (window as any).store.getState()
+          const ids = s.messages?.messageIdsByTopic?.[tid]
+          return Array.isArray(ids) && ids.length > 0 && s.messages?.loadingByTopic?.[tid] !== true
+        },
+        topicId,
+        { timeout: 30000 }
+      )
+    } catch {
+      restoredOnReload = false
+      const topicItem = page.locator(`[data-testid="topic-item"][data-topic-id="${topicId}"]`)
+      await topicItem.waitFor({ state: 'visible', timeout: 15000 })
+      await topicItem.click()
+      await page.waitForFunction(
+        (tid: string) => {
+          const ids = (window as any).store.getState().messages?.messageIdsByTopic?.[tid]
+          return Array.isArray(ids) && ids.length > 0
+        },
+        topicId,
+        { timeout: 30000 }
+      )
+    }
+    // Post-refresh bounded bootstrap (displayCount is not persisted, so the
+    // reloaded renderer commits its own newest window). The reported state is
+    // that this window claims no older rows even though Main holds them.
+    const post = await readIds()
+    expect(post.length).toBeGreaterThan(0)
+    expect(post.at(-1)).toBe(idFor(REFRESH_TOTAL - 1))
+    const postLowest = await lowestLoadedIndex()
+    expect(postLowest).toBeGreaterThan(0)
+    await page.waitForFunction(
+      (count: number) => document.querySelectorAll('#messages [data-message-id]').length === count,
+      post.length,
+      { timeout: 30000 }
+    )
+
+    const box = await page.locator('#messages').first().boundingBox()
+    if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+
+    // Real wheel input UP: successive older windows until the genuine oldest
+    // row is loaded and rendered. A window that lost the older direction stops
+    // at its own oldest row and never grows.
+    let pagedOlder = false
+    let reachedOldest = false
+    for (let attempt = 0; attempt < 120 && !reachedOldest; attempt++) {
+      if ((await readIds()).length > post.length) pagedOlder = true
+      const oldest = await page.evaluate(
+        ({ id }: { id: string }) => {
+          const container = document.querySelector('#messages') as HTMLElement | null
+          const row = document.getElementById(`message-${id}`) as HTMLElement | null
+          const c = container?.getBoundingClientRect() ?? null
+          const r = row?.getBoundingClientRect() ?? null
+          return {
+            rendered: row !== null,
+            insideViewport: Boolean(c && r && r.bottom <= c.bottom + 6 && r.top >= c.top - 6)
+          }
+        },
+        { id: idFor(0) }
+      )
+      if (oldest.rendered && oldest.insideViewport) {
+        reachedOldest = true
+        break
+      }
+      await page.mouse.wheel(0, -700)
+      await page.waitForTimeout(200)
+    }
+    expect(
+      pagedOlder,
+      `wheel-up after a same-topic refresh must load an OLDER window (loaded ${(await readIds()).length}, bootstrap ${post.length}, lowest ${await lowestLoadedIndex()})`
+    ).toBe(true)
+    expect(reachedOldest, `real wheel paging after refresh must reach the genuine oldest row ${idFor(0)}`).toBe(true)
+
+    // No fabricated page: every loaded row is a seeded row of THIS topic, once,
+    // never past the real tail.
+    const integrity = await page.evaluate(
+      ({ tid, total, oldestId }: { tid: string; total: number; oldestId: string }) => {
+        const ids: string[] = [...((window as any).store.getState().messages?.messageIdsByTopic?.[tid] ?? [])]
+        const prefix = `${tid}-msg-`
+        const indexes = ids.map((id) => Number(id.slice(prefix.length)))
+        return {
+          unique: new Set(ids).size === ids.length,
+          inRange: indexes.every((index) => Number.isInteger(index) && index >= 0 && index < total),
+          count: ids.length,
+          includesOldest: ids.includes(oldestId)
+        }
+      },
+      { tid: topicId, total: REFRESH_TOTAL, oldestId: idFor(0) }
+    )
+    expect(integrity.unique).toBe(true)
+    expect(integrity.inRange).toBe(true)
+    expect(integrity.count).toBeLessThanOrEqual(REFRESH_TOTAL)
+    expect(integrity.includesOldest).toBe(true)
+    console.log(
+      `[E2E] T1c restoredOnReload=${restoredOnReload} bootstrap=${post.length} lowest=${postLowest} pagedOlder=${pagedOlder} reachedOldest=${reachedOldest} loaded=${integrity.count}`
     )
   })
 })

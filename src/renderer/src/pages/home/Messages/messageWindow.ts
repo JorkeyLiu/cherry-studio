@@ -276,17 +276,51 @@ export const createOldestMessageWindow = (
 }
 
 /**
- * Creates a target window with visual quotas on either side. If one edge lacks
- * groups, the unused quota is filled from the opposite edge.
+ * One completeness flag, valid only for the projection boundary edge it was
+ * declared for.
+ *
+ * A Main `hasMoreBefore`/`hasMoreAfter` flag describes the edge of the window
+ * that was read, and that is the same fact as the resident projection's
+ * boundary only when the edge row IS the projection's own boundary row.
+ * Applied to a window whose edge sits inside the resident projection the flag
+ * would describe an unrelated, narrower range: `false` hides resident rows the
+ * route provably still holds, and `true` claims a page the authority never
+ * declared. Edge identity is therefore the whole test, and both authority
+ * sources (a fresh read and a committed window) pass through this one gate.
  */
-export const createTargetMessageWindow = (
-  messages: Message[],
+const boundaryScopedFlag = (
+  edgeRowId: string | undefined,
+  boundaryRowId: string | undefined,
+  flag: boolean | undefined
+): boolean | undefined => (edgeRowId !== undefined && edgeRowId === boundaryRowId ? flag : undefined)
+
+const boundaryScopedAuthority = (
+  oldestEdgeRowId: string | undefined,
+  newestEdgeRowId: string | undefined,
+  messages: readonly Message[],
+  authoritative: { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined
+): { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined => {
+  if (!authoritative) return undefined
+  const hasMoreBefore = boundaryScopedFlag(oldestEdgeRowId, messages[0]?.id, authoritative.hasMoreBefore)
+  const hasMoreAfter = boundaryScopedFlag(newestEdgeRowId, messages.at(-1)?.id, authoritative.hasMoreAfter)
+  return hasMoreBefore === undefined && hasMoreAfter === undefined ? undefined : { hasMoreBefore, hasMoreAfter }
+}
+
+/**
+ * One target-range derivation shared by the verbatim constructor
+ * (`createTargetMessageWindow`) and the projection-boundary-scoped navigation
+ * constructor (`createNavigationTargetMessageWindow`). The group model is
+ * resolved by the caller, so a transition never builds two.
+ */
+const createTargetWindowFromModel = (
+  model: MessageViewportGroupModel,
+  messages: readonly Message[],
   targetMessageId: string,
   visuallyOlderGroupCount: number,
   visuallyNewerGroupCount: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean },
+  boundaryScoped = false
 ): MessageWindow => {
-  const model = createMessageViewportGroupModel(messages)
   const rawCapacity = Math.max(0, visuallyOlderGroupCount) + 1 + Math.max(0, visuallyNewerGroupCount)
   const boundedCapacity = clampViewportCapacity(rawCapacity)
   // When raw capacity exceeds bound, newer-first deterministic reduction while preserving anchor.
@@ -316,8 +350,65 @@ export const createTargetMessageWindow = (
     newestGroupIndex = Math.min(model.groups.length - 1, newestGroupIndex + missingCount)
   }
 
-  return createWindowFromRange(model, { oldestGroupIndex, newestGroupIndex }, boundedCapacity, 'fixed', authoritative)
+  const groups = model.groups.slice(oldestGroupIndex, newestGroupIndex + 1)
+  const windowAuthority = boundaryScoped
+    ? boundaryScopedAuthority(groups[0]?.messages[0]?.id, groups.at(-1)?.messages.at(-1)?.id, messages, authoritative)
+    : authoritative
+  return createWindowFromRange(model, { oldestGroupIndex, newestGroupIndex }, boundedCapacity, 'fixed', windowAuthority)
 }
+
+/**
+ * Creates a target window with visual quotas on either side. If one edge lacks
+ * groups, the unused quota is filled from the opposite edge.
+ *
+ * Completeness is carried verbatim: this is the constructor for callers whose
+ * `authoritative` input already describes the range they ask for (route
+ * activation reads, tests). Navigation uses
+ * `createNavigationTargetMessageWindow` instead.
+ */
+export const createTargetMessageWindow = (
+  messages: Message[],
+  targetMessageId: string,
+  visuallyOlderGroupCount: number,
+  visuallyNewerGroupCount: number,
+  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+): MessageWindow =>
+  createTargetWindowFromModel(
+    createMessageViewportGroupModel(messages),
+    messages,
+    targetMessageId,
+    visuallyOlderGroupCount,
+    visuallyNewerGroupCount,
+    authoritative
+  )
+
+/**
+ * Navigation target window (stable-ID jump, renderer-only).
+ *
+ * Same quotas and anchor rules as the generic constructor, but completeness is
+ * PROJECTION-BOUNDARY scoped: a `hasMoreBefore`/`hasMoreAfter` fact survives
+ * only on the edge that really reaches the projection's boundary row. A stable
+ * ID jump lands mid-history, so its display window often ends inside the
+ * resident projection; carrying a boundary fact onto that interior edge would
+ * report "no more newer" (or older) exactly where the resident route still has
+ * rows, and the viewport could then never page toward them.
+ */
+export const createNavigationTargetMessageWindow = (
+  messages: Message[],
+  targetMessageId: string,
+  visuallyOlderGroupCount: number,
+  visuallyNewerGroupCount: number,
+  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+): MessageWindow =>
+  createTargetWindowFromModel(
+    createMessageViewportGroupModel(messages),
+    messages,
+    targetMessageId,
+    visuallyOlderGroupCount,
+    visuallyNewerGroupCount,
+    authoritative,
+    true
+  )
 
 /**
  * Group-index lookup built once per derived range. `model.groups.indexOf(group)`
@@ -1565,6 +1656,29 @@ export function unionWindowMessages(existing: Message[], incoming: Message[]): N
 }
 
 /**
+ * Completeness of the resident projection after one validated `around` read has
+ * been merged into it — edge-scoped to the coverage the read actually proves.
+ *
+ * Main's `hasMoreBefore`/`hasMoreAfter` describe the edges of the window it
+ * returned. Merging that window into the resident projection gives one of two
+ * honest mappings:
+ * - the window's edge row is the merged projection's edge row (always true for
+ *   the authoritative rebase, whose resident coverage IS the window) — the flag
+ *   is the projection boundary's own fact and is carried verbatim;
+ * - resident rows extend past the window on that edge (ordinary overlap merge)
+ *   — the read proves nothing about that boundary, so no flag is carried and
+ *   local geometry decides, rather than a narrower-range claim being applied to
+ *   a wider range.
+ * Returns `undefined` when neither edge is provable (unknown, never a guess).
+ */
+export function projectMergedWindowAuthority(
+  merged: readonly Message[],
+  incoming: readonly { id: string }[],
+  windowMeta: { hasMoreBefore: boolean; hasMoreAfter: boolean }
+): { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined {
+  return boundaryScopedAuthority(incoming[0]?.id, incoming.at(-1)?.id, merged, windowMeta)
+}
+/**
  * Outcome of merging one authoritative `around` window response into the
  * CURRENT resident projection (pure, production decision).
  */
@@ -2068,8 +2182,10 @@ export function buildRouteViewport(
  *   `clampViewportCapacity`; pagination page size (20), navigation quotas
  *   (older 10 / newer 19) and the window-request clamp (1..100) live with
  *   their own callers and are passed through untouched.
- * - Group identity comes from the route (never the viewport); authority
- *   flags are carried verbatim, never derived from viewport geometry.
+ * - Group identity comes from the route (never the viewport); authority flags
+ *   are carried verbatim, never derived from viewport geometry. The one
+ *   exception is a navigation target (`boundaryScopedAuthority`), which applies
+ *   a carried flag only on the projection boundary edge it was declared for.
  */
 export type WindowTransitionAuthority = { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
 
@@ -2084,6 +2200,15 @@ export type WindowTransitionIntent =
       older: number
       newer: number
       authoritative?: WindowTransitionAuthority
+      /**
+       * Stable-ID navigation jumps land mid-history, so the derived target
+       * window often ends INSIDE the resident projection. Then a carried
+       * boundary flag must not be applied to that interior edge (it would claim
+       * "no more newer/older" where resident rows still exist). Set by the
+       * navigation path only; every other target caller keeps verbatim
+       * authority.
+       */
+      boundaryScopedAuthority?: true
     }
   | {
       kind: 'restore'
@@ -2135,17 +2260,13 @@ export const applyWindowTransition = (intent: WindowTransitionIntent): WindowTra
       return { kind: 'window', window: createLatestMessageWindow(intent.messages, intent.budget, intent.authoritative) }
     case 'top':
       return { kind: 'window', window: createOldestMessageWindow(intent.messages, intent.budget, intent.authoritative) }
-    case 'target':
+    case 'target': {
+      const construct = intent.boundaryScopedAuthority ? createNavigationTargetMessageWindow : createTargetMessageWindow
       return {
         kind: 'window',
-        window: createTargetMessageWindow(
-          intent.messages,
-          intent.targetId,
-          intent.older,
-          intent.newer,
-          intent.authoritative
-        )
+        window: construct(intent.messages, intent.targetId, intent.older, intent.newer, intent.authoritative)
       }
+    }
     case 'restore': {
       const restored = buildRouteViewport(
         intent.loaded,

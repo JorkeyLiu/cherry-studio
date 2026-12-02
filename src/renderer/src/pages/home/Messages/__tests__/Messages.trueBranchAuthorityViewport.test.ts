@@ -57,24 +57,22 @@ describe('Messages NEW_TRUE_BRANCH viewport authority preservation', () => {
     expect(exhausted.authoritativeHasMoreAfter).toBe(false)
   })
 
-  it('re-asserts authority after the generic bottom navigate (derived-only overwrite)', () => {
+  it('a bottom positioning over the committed tail publishes nothing, so the authority survives', () => {
     const displayCount = 10
     const loaded = Array.from({ length: 10 }, (_, i) => message(`m${i}`))
     const authoritative = { hasMoreBefore: true, hasMoreAfter: false }
     const published = createLatestMessageWindow(loaded, displayCount, authoritative)
     expect(published.hasMoreOlder).toBe(true)
 
-    // The explicit bottom positioning rebuilds via the generic navigation
-    // path, which carries derived flags only and drops the authority.
+    // The explicit bottom positioning resolves over the row range the
+    // authoritative latest window already committed. Rebuilding a
+    // geometry-only copy of that same range would silently drop the proven
+    // older direction, so the transition is suppressed entirely and the
+    // committed authority is what stays in effect.
     const navigated = chooseNavigationWindow(loaded, published, { kind: 'bottom' }, displayCount)
-    expect(navigated).not.toBeNull()
-    expect(navigated!.displayMessages.map((m) => m.id)).toEqual(published.displayMessages.map((m) => m.id))
-    expect(navigated!.hasMoreOlder).toBe(false)
-
-    // Bounded repair: re-assert the same latest authority over the same tail.
-    const repaired = createLatestMessageWindow(loaded, displayCount, authoritative)
-    expect(repaired.displayMessages.map((m) => m.id)).toEqual(published.displayMessages.map((m) => m.id))
-    expect(repaired.hasMoreOlder).toBe(true)
-    expect(repaired.hasMoreNewer).toBe(false)
+    expect(navigated).toBeNull()
+    expect(published.hasMoreOlder).toBe(true)
+    expect(published.hasMoreNewer).toBe(false)
+    expect(published.authoritativeHasMoreBefore).toBe(true)
   })
 })
