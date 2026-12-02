@@ -274,8 +274,22 @@ interface GeometryCompensation {
  */
 
 /**
- * A row counts as visible when the body shows all of it. A row cut by the
- * body's edge is only half readable, so follow still repairs that one.
+ * "The box shows all of this tick": its top and bottom both sit inside the box
+ * exactly, with no tolerance of its own. The continuation markers state that
+ * the tick they sit a pitch from is entirely visible, so a tick the edge cuts by
+ * a quarter pixel is still cut and the marker has to skip it — a tolerance here
+ * would quietly turn that cut tick into the anchor.
+ */
+const isWholeInside = (rect: DOMRect | null, boxRect: DOMRect): rect is DOMRect =>
+  rect !== null && rect.height > 0 && rect.top >= boxRect.top && rect.bottom <= boxRect.bottom
+
+/**
+ * A row counts as readable when the body shows all of it. A row cut by the
+ * body's edge is only half readable, so follow still repairs that one. Unlike
+ * the tick rule above this is a "can the reader read it" question, and
+ * `POSITION_TOLERANCE_PX` absorbs the fraction a box laid out exactly on the
+ * edge reports outside it; the two duties keep their own predicates rather than
+ * sharing one that would be wrong for both.
  */
 const isFullyVisible = (row: HTMLElement, containerRect: DOMRect) => {
   const rowRect = row.getBoundingClientRect()
@@ -285,7 +299,6 @@ const isFullyVisible = (row: HTMLElement, containerRect: DOMRect) => {
     rowRect.bottom <= containerRect.bottom + POSITION_TOLERANCE_PX
   )
 }
-
 /**
  * The reference a geometry switch holds still. At the end of the list that is
  * the list end itself: the reader's view is the last row and the gap under it,
@@ -522,11 +535,12 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   // the ResizeObserver on every row list change.
   const groupRunsCountRef = useRef(0)
   groupRunsCountRef.current = groupRuns.length
-  // Overflow edge state for the collapsed dashed continuation cues: true when
-  // items extend above (`top`) or below (`bottom`) the current scroll box.
-  // Also tracks the exact visual edge offsets from the first/last visible tick
-  // inside the scrollport so the dashed line always keeps the exact same pitch
-  // as the ticks at any scrollTop or viewport height.
+  // Overflow edge state for the collapsed dashes: true when that edge both
+  // continues past the box AND has an anchor the marker can be placed from —
+  // one whole tick the dashed row can sit a pitch away from. The two are one
+  // fact ("this rail has a continuation cue to paint here"), so this state is
+  // also the paint gate: an edge without an anchor stays false and the rail
+  // paints nothing there instead of a dash it cannot place.
   const [overflowEdges, setOverflowEdges] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false })
   // Read by measurement paths that run outside the render which set it.
   const latestExpandedRef = useRef(expanded)
@@ -539,27 +553,44 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     bottomOffset: null
   })
   /**
-   * Resolve the collapsed rail's continuation markers from the first and last
-   * tick the body shows — the two places the dashed rows continue past.
+   * Resolve the collapsed rail's continuation markers: the outermost tick the
+   * body shows WHOLE at each edge, and the dashed row one collapsed pitch away
+   * from it.
+   *
+   * The marker is not a flag drawn at the box edge; it is the next tick of the
+   * rail's own rhythm, so it can only be placed relative to a tick the reader
+   * sees. A tick the edge cuts is not a place the rail continues from: anchoring
+   * to it draws the dash where no tick is and leaves the first whole tick a
+   * pitch further in. Both edges therefore ask one question — the outermost
+   * whole tick — and differ only in which edge of that tick the pitch is
+   * measured from.
    *
    * Bounded, never swept. Rows are laid out in document order, so "the first
    * tick below the box top" and "the last tick above the box bottom" are
    * monotone band questions, and the row index answers each in O(log n) rect
    * reads instead of one read per row on every scroll: a 500-row route costs
-   * the same as a 46-row one. Only the two resolved rows' own dots are
-   * measured, for the exact pitch the dashed rule shares with the ticks, and
-   * the probes are memoized so a resolved edge is never measured twice.
+   * the same as a 46-row one. Whole-tick containment is the walk inside that
+   * band — it cannot be a third monotone search, because it is false below the
+   * band, true inside it and false again at the tick the far edge cuts. Only
+   * the two resolved rows' own dots are measured, for the exact pitch the
+   * dashed rule shares with the ticks, and the probes are memoized so a
+   * resolved edge is never measured twice.
+   *
+   * Returns which edges found a whole tick to anchor to. An edge with none — no
+   * whole tick in view, a box shorter than one tick, rows no commit has laid
+   * out — draws no marker, so the caller withholds that edge rather than
+   * painting a dash the rail cannot place.
    */
   const writeOverflowMarkers = useCallback((halo: HTMLElement, container: HTMLElement) => {
     const rows = rowOrderRef.current
-    if (rows.length === 0) return
+    if (rows.length === 0) return { top: false, bottom: false }
     const haloRect = halo.getBoundingClientRect()
     const bodyRect = container.getBoundingClientRect()
-    if (haloRect.height <= 0 || bodyRect.height <= 0) return
+    if (haloRect.height <= 0 || bodyRect.height <= 0) return { top: false, bottom: false }
     const pitch = ROW_HEIGHT_COLLAPSED_PX + COLLAPSED_ROW_GAP_PX
     // A row's dot is its first child. A row or dot that left the list between
-    // commits resolves to no rect, so it can never satisfy a visible-tick
-    // predicate and never becomes the written edge.
+    // commits resolves to no rect, so it can never satisfy the whole-tick rule
+    // and never becomes the written edge.
     const dotRects = new Map<number, DOMRect | null>()
     const dotRectOf = (index: number) => {
       const cached = dotRects.get(index)
@@ -570,54 +601,73 @@ const MessageOutline: FC<MessageOutlineProps> = ({
       dotRects.set(index, rect)
       return rect
     }
-    // A laid-out dot always has positive height (it is a fixed-size element in
-    // both states), so the band edge is the dot's own coordinate and the search
-    // stays monotone: `bottom > boxTop` is a suffix (it holds from the first dot
-    // past the box top down through the end of the list), `top < boxBottom` is a
-    // prefix (it holds down to the last dot above the box bottom). Folding
-    // `height > 0` into either predicate would put a false hole inside that run
-    // for a dot no commit has laid out; the write below drops such an edge
-    // instead, which keeps the band question monotone.
-    const firstIndex = findFirstIndexWhere(rows.length, (index) => {
+    // Wholly inside is exact containment, and under normal layout every dot's
+    // top and bottom grow with its index: `top >= boxTop` starts holding at the
+    // first uncut tick (a suffix) and `bottom <= boxBottom` stops holding at the
+    // last one (a prefix). Two binary searches therefore name the outermost whole
+    // tick at either edge in O(log n) rect reads, and the memoized rect makes
+    // verifying each candidate cost nothing extra.
+    const firstWholeIndex = findFirstIndexWhere(rows.length, (index) => {
       const rect = dotRectOf(index)
-      return rect !== null && rect.bottom > bodyRect.top + 0.5
+      return rect !== null && rect.top >= bodyRect.top
     })
-    const lastIndex = findLastIndexWhere(rows.length, (index) => {
+    const lastWholeIndex = findLastIndexWhere(rows.length, (index) => {
       const rect = dotRectOf(index)
-      return rect !== null && rect.top < bodyRect.bottom - 0.5
+      return rect !== null && rect.bottom <= bodyRect.bottom
     })
+    // The searches are only answerable under that layout premise. A dot no
+    // commit has laid out resolves to no rect, and a dot laid out degenerate
+    // resolves to a zero-height one; either breaks monotonicity around its own
+    // probe, so the candidate is verified once rather than trusted: no rect, no
+    // height, or anything the box does not contain exactly leaves this edge
+    // without an anchor. The edge is then withheld (see `updateOverflowEdges`)
+    // instead of walking inward for a replacement, because that walk is a linear
+    // scan the moment the unmeasurable region is large.
+    const anchorOf = (index: number): DOMRect | null => {
+      const rect = index >= 0 ? dotRectOf(index) : null
+      return isWholeInside(rect, bodyRect) ? rect : null
+    }
+    const topAnchor = anchorOf(firstWholeIndex)
+    const bottomAnchor = anchorOf(lastWholeIndex)
     const written = overflowMarkerRef.current
-    const firstRect = firstIndex >= 0 ? dotRectOf(firstIndex) : null
-    if (firstRect !== null && firstRect.height > 0) {
-      const topY = Math.max(firstRect.top, bodyRect.top) - haloRect.top - pitch
+    if (topAnchor) {
+      const topY = topAnchor.top - haloRect.top - pitch
       if (written.topY === null || Math.abs(written.topY - topY) > POSITION_TOLERANCE_PX) {
         halo.style.setProperty('--nav-overflow-top-y', `${topY}px`)
         written.topY = topY
       }
     }
-    const lastRect = lastIndex >= 0 ? dotRectOf(lastIndex) : null
-    if (lastRect !== null && lastRect.height > 0) {
-      const bottomOffset = haloRect.bottom - Math.min(lastRect.bottom, bodyRect.bottom) - pitch
+    if (bottomAnchor) {
+      const bottomOffset = haloRect.bottom - bottomAnchor.bottom - pitch
       if (written.bottomOffset === null || Math.abs(written.bottomOffset - bottomOffset) > POSITION_TOLERANCE_PX) {
         halo.style.setProperty('--nav-overflow-bottom-offset', `${bottomOffset}px`)
         written.bottomOffset = bottomOffset
       }
     }
+    return { top: topAnchor !== null, bottom: bottomAnchor !== null }
   }, [])
   const updateOverflowEdges = useCallback(() => {
     const container = containerRef.current
     if (!container) return
     const hasOverflow = container.scrollHeight > container.clientHeight + 2
-    const top = hasOverflow && container.scrollTop > 2
-    const bottom = hasOverflow && container.scrollHeight - container.clientHeight - container.scrollTop > 2
+    const extendsAbove = hasOverflow && container.scrollTop > 2
+    const extendsBelow = hasOverflow && container.scrollHeight - container.clientHeight - container.scrollTop > 2
     // The continuation dashes paint on the collapsed rail alone, so the open
     // panel resolves no tick geometry: its scroll only maintains the flags, and
-    // the commit that collapses back resolves the markers before it paints.
+    // the commit that collapses back resolves the markers before it paints
+    // (same layout effect, see `expanded`). A collapsed resolve also reports
+    // which edges found a whole tick, because that placement is part of what the
+    // edge means: no anchor, no cue.
+    let anchored: { top: boolean; bottom: boolean } | null = null
     if (hasOverflow && !latestExpandedRef.current) {
       const halo = container.parentElement
-      if (halo) writeOverflowMarkers(halo, container)
+      if (halo) anchored = writeOverflowMarkers(halo, container)
     }
-    setOverflowEdges((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }))
+    const next = {
+      top: extendsAbove && (anchored === null || anchored.top),
+      bottom: extendsBelow && (anchored === null || anchored.bottom)
+    }
+    setOverflowEdges((prev) => (prev.top === next.top && prev.bottom === next.bottom ? prev : next))
   }, [writeOverflowMarkers])
 
   // Render-batch row index: no state, no observers, no timers, no global

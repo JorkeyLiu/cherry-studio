@@ -16,6 +16,20 @@ import MessageOutline from '../MessageOutline'
  */
 const outlineBody = (nav: Element | null | undefined) => nav?.firstElementChild?.firstElementChild as HTMLElement
 
+/** A DOMRect for stub geometry: jsdom lays nothing out, so the test supplies it. */
+const domRect = (top: number, bottom: number): DOMRect =>
+  ({
+    x: 0,
+    y: top,
+    top,
+    bottom,
+    left: 0,
+    right: 0,
+    width: 0,
+    height: bottom - top,
+    toJSON: () => ({})
+  }) as DOMRect
+
 describe('MessageOutline restored original presentation', () => {
   it('renders caller entries in the Container > Halo > Body > Item div hierarchy', () => {
     const onNavigate = vi.fn()
@@ -2151,19 +2165,45 @@ describe('MessageOutline navigation hover halo', () => {
     expect(expanded()).toBe('false')
   })
   it('renders an alternating long/short ruler scale and exposes overflow dashed continuation flags', () => {
-    const entries = Array.from({ length: 7 }, (_, i) => ({ id: `u${i}`, text: `Question ${i}` }))
+    // The compact rail at its cap, as the field shows it: 46 rows on the 9px
+    // tick pitch fill 414px inside a 213px body, so the list scrolls 201px.
+    const ROW_COUNT = 46
+    const ROW_PITCH_PX = 9
+    const ROW_HEIGHT_PX = 6
+    const BODY_HEIGHT_PX = 213
+    const HALO_PADDING_PX = 10
+    const entries = Array.from({ length: ROW_COUNT }, (_, i) => ({ id: `u${i}`, text: `Question ${i}` }))
     const { container } = render(<MessageOutline entries={entries} onNavigate={vi.fn()} />)
     expect(
-      entries.map((e) => screen.getByTestId(`conversation-nav-item-${e.id}`).getAttribute('data-tick-scale'))
+      entries
+        .slice(0, 7)
+        .map((e) => screen.getByTestId(`conversation-nav-item-${e.id}`).getAttribute('data-tick-scale'))
     ).toEqual(['major', 'minor', 'major', 'minor', 'major', 'minor', 'major'])
 
     const zone = screen.getByTestId('conversation-nav-hitzone')
     const body = outlineBody(container.querySelector('[data-testid="conversation-navigation"]'))
+    // Nothing short of the existing rail geometry can answer the flag question:
+    // the flags say "there is a continuation cue to paint here", and a cue needs
+    // an outermost whole tick to sit a pitch from. jsdom lays nothing out, so
+    // that geometry is supplied here.
+    Object.defineProperty(body, 'scrollHeight', { value: ROW_COUNT * ROW_PITCH_PX, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: BODY_HEIGHT_PX, configurable: true })
+    const contentTopOf = new Map<Element, number>()
+    for (let index = 0; index < ROW_COUNT; index++) {
+      const row = body.querySelector<HTMLElement>(`[data-message-id="u${index}"]`)!
+      contentTopOf.set(row.firstElementChild!, index * ROW_PITCH_PX)
+    }
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === body) return domRect(0, BODY_HEIGHT_PX)
+      if (this === zone) return domRect(-HALO_PADDING_PX, BODY_HEIGHT_PX + HALO_PADDING_PX)
+      const contentTop = contentTopOf.get(this)
+      if (contentTop === undefined) return domRect(0, 0)
+      const top = contentTop - body.scrollTop
+      return domRect(top, top + ROW_HEIGHT_PX)
+    })
     expect(zone.getAttribute('data-overflow-top')).toBe('false')
     expect(zone.getAttribute('data-overflow-bottom')).toBe('false')
 
-    Object.defineProperty(body, 'scrollHeight', { value: 400, configurable: true })
-    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
     body.scrollTop = 0
     fireEvent.scroll(body)
     expect(zone.getAttribute('data-overflow-top')).toBe('false')
@@ -2174,7 +2214,7 @@ describe('MessageOutline navigation hover halo', () => {
     expect(zone.getAttribute('data-overflow-top')).toBe('true')
     expect(zone.getAttribute('data-overflow-bottom')).toBe('true')
 
-    body.scrollTop = 200
+    body.scrollTop = 201
     fireEvent.scroll(body)
     expect(zone.getAttribute('data-overflow-top')).toBe('true')
     expect(zone.getAttribute('data-overflow-bottom')).toBe('false')
@@ -2566,10 +2606,11 @@ describe('MessageOutline render-batch row index', () => {
 
 /**
  * The collapsed rail's continuation markers on a long route: the two dashed
- * edges are resolved from the row index, so their cost must stay logarithmic in
- * the row count and their values must land on the ticks the box actually shows.
- * A per-row sweep answers the same question correctly and is exactly what the
- * long route cannot afford, so the budget is asserted instead of the code path.
+ * edges are anchored to the ticks the box shows, so their cost must stay
+ * logarithmic in the row count and their placement must follow the ticks'
+ * measured geometry. A per-row sweep answers the same question correctly and is
+ * exactly what the long route cannot afford, so the budget is asserted instead
+ * of the code path.
  */
 describe('MessageOutline collapsed rail edge markers on a long route', () => {
   // 241 rows: not a power of two, so a binary search's probe count is its own.
@@ -2581,58 +2622,95 @@ describe('MessageOutline collapsed rail edge markers on a long route', () => {
   const HALO_PADDING_PX = 10
   /** The collapse grace margin (see the switch's own describe for the contract). */
   const COLLAPSE_GRACE_MS = 160
-  const ENTRIES = Array.from({ length: ROW_COUNT }, (_, index) => ({
-    id: `m${index}`,
-    text: `Message ${index}`
-  }))
 
-  const rect = (top: number, bottom: number) =>
-    ({
-      x: 0,
-      y: top,
-      top,
-      bottom,
-      left: 0,
-      right: 0,
-      width: 0,
-      height: bottom - top,
-      toJSON: () => ({})
-    }) as DOMRect
-
-  const renderLongRail = () => {
-    const utils = render(<MessageOutline entries={ENTRIES} onNavigate={vi.fn()} />)
+  /**
+   * Lay the rail out with a real 9px tick pitch and answer
+   * `getBoundingClientRect` from that layout, so a marker's value can be read
+   * against the tick it should sit one pitch from. `bodyTop`/`scrollTop` place
+   * the box in absolute coordinates — a fraction puts the edge exactly where a
+   * frame can put it — and `gapBefore` models the sub-pixel or divider-sized
+   * discontinuity the rail may not assume away across a mounted divider row.
+   *
+   * The returned handles mutate that same layout: `scrollTo` also sets the
+   * body's `scrollTop` and fires the scroll the rail listens to, `resizeBody`
+   * changes the visible height, so one render covers the geometry a real scroll
+   * and a real collapse produce.
+   */
+  const renderRail = ({
+    rowCount = ROW_COUNT,
+    scrollTop = 0,
+    bodyTop = 0,
+    bodyHeight = BODY_HEIGHT_PX,
+    gapBefore = () => 0,
+    hidden = () => false,
+    forkAfter
+  }: {
+    rowCount?: number
+    scrollTop?: number
+    bodyTop?: number
+    bodyHeight?: number
+    gapBefore?: (index: number) => number
+    hidden?: (index: number) => boolean
+    forkAfter?: ReadonlyMap<string, { label: string; taken: boolean }>
+  } = {}) => {
+    const entries = Array.from({ length: rowCount }, (_, index) => ({ id: `m${index}`, text: `Message ${index}` }))
+    const utils = render(<MessageOutline entries={entries} onNavigate={vi.fn()} forkAfter={forkAfter} />)
     const body = outlineBody(utils.container.querySelector('[data-testid="conversation-navigation"]'))
     const halo = body.parentElement!
+    const layout = { bodyTop, bodyHeight, scrollTop }
     // A long route at the compact rail's cap: the box scrolls over every row.
-    Object.defineProperty(body, 'scrollHeight', { value: ROW_COUNT * ROW_PITCH_PX - 3, configurable: true })
-    Object.defineProperty(body, 'clientHeight', { value: BODY_HEIGHT_PX, configurable: true })
-    // Every tick and its dot sit on a real 9px pitch in content space, and the
-    // box scrolls over them: a marker written for the wrong edge reads wrong.
+    Object.defineProperty(body, 'scrollHeight', { value: rowCount * ROW_PITCH_PX - 3, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: bodyHeight, configurable: true })
+    body.scrollTop = scrollTop
+    // Every tick and its dot sit on a real pitch in content space, and the box
+    // scrolls over them: a marker written for the wrong edge reads wrong.
     const contentTopOf = new Map<Element, number>()
-    for (let index = 0; index < ROW_COUNT; index++) {
+    for (let index = 0; index < rowCount; index++) {
+      // A hidden row is laid out degenerate (no rect on the prototype): the
+      // marker search may probe it and must then withhold rather than guess.
+      if (hidden(index)) continue
       const row = body.querySelector<HTMLElement>(`[data-message-id="m${index}"]`)!
-      contentTopOf.set(row, index * ROW_PITCH_PX)
+      const contentTop = index * ROW_PITCH_PX + gapBefore(index)
+      contentTopOf.set(row, contentTop)
       // A row's dot is its first element child, the tick the markers share.
-      contentTopOf.set(row.firstElementChild!, index * ROW_PITCH_PX)
+      contentTopOf.set(row.firstElementChild!, contentTop)
     }
     // One prototype spy serves both jobs: it answers with the laid-out geometry
     // and counts the rect reads the rail spends on it.
     const measure = vi.spyOn(Element.prototype, 'getBoundingClientRect')
     measure.mockImplementation(function (this: Element) {
-      if (this === body) return rect(0, BODY_HEIGHT_PX)
-      if (this === halo) return rect(-HALO_PADDING_PX, BODY_HEIGHT_PX + HALO_PADDING_PX)
+      const { bodyTop, bodyHeight, scrollTop } = layout
+      if (this === body) return domRect(bodyTop, bodyTop + bodyHeight)
+      if (this === halo) return domRect(bodyTop - HALO_PADDING_PX, bodyTop + bodyHeight + HALO_PADDING_PX)
       const contentTop = contentTopOf.get(this)
-      if (contentTop === undefined) return rect(0, 0)
-      const top = contentTop - body.scrollTop
-      return rect(top, top + ROW_HEIGHT_PX)
+      if (contentTop === undefined) return domRect(0, 0)
+      const top = contentTop - scrollTop + bodyTop
+      return domRect(top, top + ROW_HEIGHT_PX)
     })
+    const scrollTo = (next: number) => {
+      layout.scrollTop = next
+      body.scrollTop = next
+      fireEvent.scroll(body)
+    }
+    const resizeBody = (next: number) => {
+      layout.bodyHeight = next
+      Object.defineProperty(body, 'clientHeight', { value: next, configurable: true })
+      fireEvent.scroll(body)
+    }
     const advance = (ms: number) => {
       act(() => {
         vi.advanceTimersByTime(ms)
       })
     }
-    return { ...utils, body, halo, measure, advance }
+    /** The halo-relative px a written marker is at; NaN when none is written. */
+    const markerPx = (property: string) => Number.parseFloat(halo.style.getPropertyValue(property))
+    return { ...utils, body, halo, measure, scrollTo, resizeBody, advance, markerPx }
   }
+
+  /** The dash's absolute y: the halo's own top plus the halo-relative value. */
+  const dashTopOf = (topY: number) => -HALO_PADDING_PX + topY
+  /** The dash's absolute bottom: the halo's own bottom minus its offset. */
+  const dashBottomOf = (bottomOffset: number) => BODY_HEIGHT_PX + HALO_PADDING_PX - bottomOffset
 
   beforeEach(() => {
     vi.useFakeTimers()
@@ -2650,31 +2728,32 @@ describe('MessageOutline collapsed rail edge markers on a long route', () => {
   })
 
   it('resolves both overflow edges in O(log n) rect reads, never one per row', () => {
-    const { body, measure } = renderLongRail()
+    const { measure, scrollTo } = renderRail()
     // Scrolled into the middle of the list: both continuation dashes are live,
     // so a scroll must resolve both edges.
-    body.scrollTop = 1000
     measure.mockClear()
-    fireEvent.scroll(body)
+    scrollTo(1000)
     const reads = measure.mock.calls.length
-    // Two box rects (halo + body) plus one binary search per edge over the row
-    // index. The bound is the search's own probe count, not a tuned constant.
-    expect(reads).toBeLessThanOrEqual(2 * Math.ceil(Math.log2(ROW_COUNT + 1)) + 6)
+    // The two box rects plus one binary search per edge: each probe reads one
+    // dot rect, the found candidate's rect is already memoized, so the whole
+    // resolve stays inside twice the search depth — no walk, no constant tuned
+    // to a particular layout.
+    expect(reads).toBeLessThanOrEqual(2 * Math.ceil(Math.log2(ROW_COUNT + 1)) + 2)
     // And far below the sweep it replaces: a per-row scan reads ROW_COUNT rects.
     expect(reads).toBeLessThan(ROW_COUNT / 4)
   })
 
-  it('lands both markers on the ticks the box shows, and writes none while expanded', () => {
-    const { body, halo, advance } = renderLongRail()
-    body.scrollTop = 1000
-    fireEvent.scroll(body)
-    // Row 111 is the first tick the box shows: its content-space top is 999, so
-    // it starts 1px above the box and the dashed rule sits one pitch above the
-    // halo's own padding edge.
-    expect(halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('1px')
-    // Row 134 is the last: its bottom is 212, one pitch above the halo's bottom
-    // edge at 223.
+  it('anchors both dashes one collapsed pitch from the outermost whole tick', () => {
+    const { body, halo, scrollTo, advance } = renderRail()
+    scrollTo(1000)
+    // Row 111 starts 1px above the box (its top is -1px), so the box does not
+    // show it whole; row 112 at 8px is the outermost whole tick and the dash
+    // sits one 9px pitch above it, at the halo's own padding edge. Row 134 is
+    // the last whole tick at 206px, so the bottom dash is one pitch past it.
+    expect(halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('9px')
+    expect(dashTopOf(9)).toBe(8 - ROW_PITCH_PX)
     expect(halo.style.getPropertyValue('--nav-overflow-bottom-offset')).toBe('2px')
+    expect(dashBottomOf(2)).toBe(212 + ROW_PITCH_PX)
 
     // The dashes paint on the collapsed rail alone. The open panel keeps the
     // overflow flags but resolves no tick geometry, so a scroll there writes no
@@ -2692,7 +2771,170 @@ describe('MessageOutline collapsed rail edge markers on a long route', () => {
     fireEvent.mouseLeave(body)
     advance(COLLAPSE_GRACE_MS)
     expect(body.getAttribute('data-expanded')).toBe('false')
-    expect(halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('1px')
+    expect(halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('9px')
     expect(halo.style.getPropertyValue('--nav-overflow-bottom-offset')).toBe('2px')
+  })
+
+  it('anchors past the tick a cut edge leaves, never to the sliver it paints', () => {
+    // The field shape: the first tick's bottom sits 0.75px inside the box top,
+    // so it is painted but not shown whole. A dash anchored to it (or to the box
+    // edge, as the rail used to) leaves the first whole tick a pitch and a half
+    // away; it has to anchor to the whole tick instead.
+    const top = renderRail({ scrollTop: 1004.25 })
+    top.scrollTo(1004.25)
+    const topY = top.markerPx('--nav-overflow-top-y')
+    // Dot 112 is the outermost whole tick with its top at 3.75px, so the dash
+    // sits at 3.75 - 9 = -5.25px: one pitch above it, where the cut tick is.
+    expect(topY).toBe(4.75)
+    expect(dashTopOf(topY)).toBe(3.75 - ROW_PITCH_PX)
+
+    const bottom = renderRail({ scrollTop: 1007.25 })
+    bottom.scrollTo(1007.25)
+    const bottomOffset = bottom.markerPx('--nav-overflow-bottom-offset')
+    // Dot 135 is cut by the box bottom (0.75px of it shows); dot 134 at
+    // 204.75px is the last whole tick, so the dash's bottom edge is one pitch
+    // below it rather than at the box edge.
+    expect(bottomOffset).toBe(9.25)
+    expect(dashBottomOf(bottomOffset)).toBe(204.75 + ROW_PITCH_PX)
+    expect(bottom.halo.getAttribute('data-overflow-top')).toBe('true')
+    expect(bottom.halo.getAttribute('data-overflow-bottom')).toBe('true')
+  })
+
+  it('treats a quarter-pixel cut as a cut, at both edges', () => {
+    // A tick the edge cuts by a quarter pixel is still painted but not wholly
+    // inside, so it can never be the tick a dash is a pitch from. Dot 112's top
+    // is at -0.25px here: an exact rule skips it and anchors dot 113 at 8.75px (dash
+    // at 8.75 - 9 = -0.25px, on top of the cut tick), where a half-pixel tolerance
+    // would have anchored the cut tick and raised the dash a whole pitch.
+    const top = renderRail({ scrollTop: 1008.25 })
+    top.scrollTo(1008.25)
+    expect(top.markerPx('--nav-overflow-top-y')).toBe(9.75)
+    expect(dashTopOf(9.75)).toBe(8.75 - ROW_PITCH_PX)
+
+    // The same quarter pixel below the box: dot 135's bottom is 0.25px past the
+    // box bottom, so dot 134 (bottom 204.25px) is the last whole tick.
+    const bottom = renderRail({ scrollTop: 1007.75 })
+    bottom.scrollTo(1007.75)
+    expect(bottom.markerPx('--nav-overflow-bottom-offset')).toBe(9.75)
+    expect(dashBottomOf(9.75)).toBe(204.25 + ROW_PITCH_PX)
+    expect(bottom.halo.getAttribute('data-overflow-top')).toBe('true')
+    expect(bottom.halo.getAttribute('data-overflow-bottom')).toBe('true')
+  })
+
+  it('withholds an edge whose candidate has no measured rect instead of guessing', () => {
+    // Rows 100..120 carry no laid-out rect — the shape a commit leaves between an
+    // unmount and the next layout. They sit under the box top, so the top
+    // search's first uncut index lands inside that block: a zero-height rect
+    // cannot be verified as wholly inside, so this edge is withheld. No marker is
+    // written for it at all, and the edge flag keeps the paint off rather than a
+    // second authority clearing a stale value.
+    const rail = renderRail({ scrollTop: 960, hidden: (index) => index >= 100 && index <= 120 })
+    rail.scrollTo(960)
+    expect(rail.halo.getAttribute('data-overflow-top')).toBe('false')
+    expect(rail.halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('')
+    // The bottom edge is untouched by that block: dot 129 at 207px is the last
+    // whole tick, a pitch below it is the dash.
+    expect(rail.halo.getAttribute('data-overflow-bottom')).toBe('true')
+    expect(rail.markerPx('--nav-overflow-bottom-offset')).toBe(7)
+  })
+
+  it('keeps the resolve logarithmic when most rows carry no measured rect', () => {
+    // 200 of the 241 rows have no laid-out rect at all. A walk inward from the
+    // band edge reads every one of them on a scroll; the two searches read only
+    // their own probes, and both edges are withheld for lack of a verifiable
+    // candidate.
+    const wide = renderRail({ scrollTop: 960, hidden: (index) => index >= 20 && index <= 219 })
+    wide.measure.mockClear()
+    wide.scrollTo(960)
+    const wideReads = wide.measure.mock.calls.length
+    expect(wideReads).toBeLessThanOrEqual(2 * Math.ceil(Math.log2(ROW_COUNT + 1)) + 2)
+    expect(wideReads).toBeLessThan(50)
+    expect(wide.halo.getAttribute('data-overflow-top')).toBe('false')
+    expect(wide.halo.getAttribute('data-overflow-bottom')).toBe('false')
+
+    // A cut tick followed by a long unmeasured run: the shape that punishes any
+    // inward walk — stepping over each unmeasured row reads every one of them,
+    // while the search reaches the same conclusion in its own probe count.
+    const cutThenUnmeasured = renderRail({ scrollTop: 965, hidden: (index) => index >= 108 && index <= 180 })
+    cutThenUnmeasured.measure.mockClear()
+    cutThenUnmeasured.scrollTo(965)
+    const cutReads = cutThenUnmeasured.measure.mock.calls.length
+    expect(cutReads).toBeLessThanOrEqual(2 * Math.ceil(Math.log2(ROW_COUNT + 1)) + 2)
+    expect(cutReads).toBeLessThan(20)
+    expect(cutThenUnmeasured.halo.getAttribute('data-overflow-top')).toBe('false')
+
+    // A block that stays above the bottom band: its top edge is withheld for the
+    // same reason, while the bottom edge still resolves from a laid-out tick —
+    // the two edges are independent questions and one unmeasured probe cannot
+    // take the other edge's marker with it.
+    const mixed = renderRail({ scrollTop: 960, hidden: (index) => index >= 100 && index <= 120 })
+    mixed.measure.mockClear()
+    mixed.scrollTo(960)
+    expect(mixed.measure.mock.calls.length).toBeLessThanOrEqual(2 * Math.ceil(Math.log2(ROW_COUNT + 1)) + 2)
+    expect(mixed.halo.getAttribute('data-overflow-top')).toBe('false')
+    expect(mixed.halo.getAttribute('data-overflow-bottom')).toBe('true')
+    expect(mixed.markerPx('--nav-overflow-bottom-offset')).toBe(7)
+  })
+
+  it('measures the tick the pitch really has instead of assuming a uniform one', () => {
+    // A fork divider row sits between two message rows: it is not a message row
+    // (no `data-message-id`), so it is never a tick candidate, but the collapsed
+    // rhythm around it need not be exactly one pitch. Every marker here is
+    // measured from the resolved tick, so that offset is carried through.
+    const forkAfter = new Map([['m120', { label: 'fork', taken: true }]])
+    const { body, scrollTo } = renderRail({
+      forkAfter,
+      gapBefore: (index) => (index > 120 ? 0.25 : 0)
+    })
+    expect(body.querySelectorAll('[data-divider]')).toHaveLength(1)
+    expect(body.querySelectorAll('[data-message-id]')).toHaveLength(ROW_COUNT)
+    scrollTo(1200)
+    // Row 133 is cut by the box top (its top is -2.75px), row 134 is the
+    // outermost whole tick at 6.25px: the dash lands on 6.25 - 9 = -2.75px,
+    // exactly where the cut tick is, and one pitch from the whole one.
+    expect(body.parentElement!.style.getPropertyValue('--nav-overflow-top-y')).toBe('7.25px')
+    expect(dashTopOf(7.25)).toBe(6.25 - ROW_PITCH_PX)
+    // Row 156 at 204.25px is the last whole tick, so the bottom dash is a pitch
+    // below it, not a pitch below the box edge.
+    expect(body.parentElement!.style.getPropertyValue('--nav-overflow-bottom-offset')).toBe('3.75px')
+    expect(dashBottomOf(3.75)).toBe(210.25 + ROW_PITCH_PX)
+  })
+
+  it('withholds an edge with no whole tick instead of painting a stale marker', () => {
+    const { halo, scrollTo, resizeBody, markerPx } = renderRail({ rowCount: 8, bodyHeight: 40 })
+    scrollTo(20)
+    expect(halo.getAttribute('data-overflow-top')).toBe('true')
+    expect(markerPx('--nav-overflow-top-y')).toBe(8)
+    // The box shrinks below one whole tick: nothing can be shown whole, so no
+    // dash can be placed. The last written value is still in the custom
+    // property — and the edge flag is the paint gate, so a withheld edge is
+    // what keeps it off screen rather than hoping the value was cleared.
+    const setProperty = vi.spyOn(halo.style, 'setProperty')
+    resizeBody(4)
+    expect(setProperty).not.toHaveBeenCalled()
+    expect(halo.getAttribute('data-overflow-top')).toBe('false')
+    expect(halo.getAttribute('data-overflow-bottom')).toBe('false')
+    expect(markerPx('--nav-overflow-top-y')).toBe(8)
+  })
+
+  it('resolves the rail again on collapse at the end of the list, with no bottom dash', () => {
+    const { body, halo, scrollTo, advance } = renderRail()
+    const maxScroll = ROW_COUNT * ROW_PITCH_PX - 3 - BODY_HEIGHT_PX
+    scrollTo(maxScroll)
+    // Nothing continues below the last row; above it, row 217 at 0px is the
+    // outermost whole tick, so the top dash sits one pitch above it.
+    expect(halo.getAttribute('data-overflow-top')).toBe('true')
+    expect(halo.getAttribute('data-overflow-bottom')).toBe('false')
+    expect(halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('1px')
+
+    fireEvent.mouseEnter(body)
+    fireEvent.mouseLeave(body)
+    advance(COLLAPSE_GRACE_MS)
+    // The end of the list holds the list end still through the switch, so the
+    // collapse resolves the same two ticks at the same scroll position.
+    expect(body.scrollTop).toBe(maxScroll)
+    expect(halo.getAttribute('data-overflow-top')).toBe('true')
+    expect(halo.getAttribute('data-overflow-bottom')).toBe('false')
+    expect(halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('1px')
   })
 })
