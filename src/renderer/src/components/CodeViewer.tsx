@@ -347,7 +347,7 @@ const CodeViewer = ({
     getScrollElement,
     getItemKey,
     estimateSize,
-    overscan: 20
+    overscan: 10
   })
 
   const virtualItems = virtualizer.getVirtualItems()
