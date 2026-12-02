@@ -6,9 +6,13 @@ import CodeViewer from '../CodeViewer'
 const OVERSCAN = 10
 const VISIBLE_LINES = 15
 const MAX_MOUNTED = VISIBLE_LINES + OVERSCAN * 2
+const STREAM_DELAY_MS = 300
+const SCROLL_DELAY_MS = 80
 
 const env = vi.hoisted(() => ({
   highlight: vi.fn(),
+  highlightedContent: [] as string[],
+  highlightedLanguage: [] as string[],
   visibleRange: { start: 0, end: 1 },
   options: [] as Array<{ count: number; overscan: number }>
 }))
@@ -23,10 +27,14 @@ vi.mock('@renderer/context/CodeStyleProvider', () => ({
   })
 }))
 vi.mock('@renderer/hooks/useCodeHighlight', () => ({
-  // New identity per render: the debounced wrapper must call the latest one.
-  useCodeHighlight: ({ rawLines }: { rawLines: string[] }) => ({
+  // New identity per render: the scheduled callers must use the latest one.
+  useCodeHighlight: ({ rawLines, language }: { rawLines: string[]; language: string }) => ({
     tokenLines: rawLines.map((content) => [{ content, offset: 0, color: '#ffffff' }]),
-    highlightLines: (...args: any[]) => env.highlight(...args),
+    highlightLines: (...args: any[]) => {
+      env.highlightedContent.push(rawLines.join('|'))
+      env.highlightedLanguage.push(language)
+      return env.highlight(...args)
+    },
     resetHighlight: vi.fn()
   })
 }))
@@ -79,10 +87,26 @@ function expectNoPlainFallback(): void {
   expect(document.querySelectorAll('.line-content span[style*="opacity"]')).toHaveLength(0)
 }
 
+function longCodeView(start: number, end: number, count = 1000) {
+  const value = Array.from({ length: count }, (_, index) => `line ${index}`).join('\n')
+  return (
+    <CodeViewer
+      className={`range-${start}-${end}`}
+      value={value}
+      language="ts"
+      expanded={false}
+      wrapped={false}
+      maxHeight={350}
+    />
+  )
+}
+
 describe('CodeViewer virtual range', () => {
   beforeEach(() => {
     cleanup()
     env.highlight.mockReset()
+    env.highlightedContent.length = 0
+    env.highlightedLanguage.length = 0
     env.options.length = 0
     env.visibleRange = { start: 0, end: 1 }
     vi.useFakeTimers()
@@ -93,57 +117,108 @@ describe('CodeViewer virtual range', () => {
     vi.useRealTimers()
   })
 
-  it('uses one pending timer and highlights the latest streamed input', () => {
+  it('schedules the first visible range immediately and keeps streamed content on the 300ms path', () => {
     const { rerender } = render(<CodeViewer value="alpha" language="ts" />)
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    expect(env.highlight).toHaveBeenCalledWith(1)
+    expect(env.highlightedContent).toEqual(['alpha'])
+
+    env.highlight.mockClear()
+    env.highlightedContent.length = 0
     act(() => {
       rerender(<CodeViewer value={'alpha\nbeta'} language="ts" />)
     })
     expect(document.querySelectorAll('[data-index]')).toHaveLength(2)
     expect(env.highlight).not.toHaveBeenCalled()
 
-    act(() => {
-      vi.advanceTimersByTime(300)
-    })
+    void act(() => vi.advanceTimersByTime(STREAM_DELAY_MS - 1))
+    expect(env.highlight).not.toHaveBeenCalled()
+    void act(() => vi.advanceTimersByTime(1))
     expect(env.highlight).toHaveBeenCalledTimes(1)
     expect(env.highlight).toHaveBeenCalledWith(2)
+    expect(env.highlightedContent).toEqual(['alpha|beta'])
   })
 
-  it('cancels a stale timer on language change and reschedules once', () => {
+  it('uses the newest streamed content when a delayed request fires', () => {
     const { rerender } = render(<CodeViewer value="alpha" language="ts" />)
+    env.highlight.mockClear()
+    env.highlightedContent.length = 0
+
     act(() => {
-      vi.advanceTimersByTime(100)
+      rerender(<CodeViewer value={'alpha\nbeta'} language="ts" />)
     })
+    act(() => {
+      rerender(<CodeViewer value={'alpha\nbeta\ngamma'} language="ts" />)
+    })
+    void act(() => vi.advanceTimersByTime(STREAM_DELAY_MS))
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    expect(env.highlight).toHaveBeenCalledWith(3)
+    expect(env.highlightedContent).toEqual(['alpha|beta|gamma'])
+  })
+
+  it('coalesces rapid range changes into the newest scroll target', () => {
+    env.visibleRange = { start: 0, end: VISIBLE_LINES - 1 }
+    const { rerender } = render(longCodeView(0, VISIBLE_LINES - 1))
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    expect(env.highlight).toHaveBeenCalledWith(VISIBLE_LINES + OVERSCAN)
+    env.highlight.mockClear()
+
+    const scrollTo = (start: number, end: number) => {
+      env.visibleRange = { start, end }
+      act(() => {
+        rerender(longCodeView(start, end))
+      })
+    }
+    scrollTo(100, 100 + VISIBLE_LINES - 1)
+    scrollTo(200, 200 + VISIBLE_LINES - 1)
+    scrollTo(300, 300 + VISIBLE_LINES - 1)
+
+    void act(() => vi.advanceTimersByTime(SCROLL_DELAY_MS - 1))
+    expect(env.highlight).not.toHaveBeenCalled()
+    void act(() => vi.advanceTimersByTime(1))
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    expect(env.highlight).toHaveBeenCalledWith(300 + VISIBLE_LINES + OVERSCAN)
+    void act(() => vi.advanceTimersByTime(SCROLL_DELAY_MS))
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a stale timer on language change and highlights the new language immediately', () => {
+    const { rerender } = render(<CodeViewer value="alpha" language="ts" />)
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      rerender(<CodeViewer value={'alpha\nbeta'} language="ts" />)
+    })
+    void act(() => vi.advanceTimersByTime(100))
+    env.highlight.mockClear()
+    env.highlightedContent.length = 0
+    env.highlightedLanguage.length = 0
+
     act(() => {
       rerender(<CodeViewer value={'alpha\nbeta'} language="python" />)
     })
-    act(() => {
-      vi.advanceTimersByTime(300)
-    })
     expect(env.highlight).toHaveBeenCalledTimes(1)
     expect(env.highlight).toHaveBeenCalledWith(2)
+    expect(env.highlightedLanguage).toEqual(['python'])
+    void act(() => vi.advanceTimersByTime(STREAM_DELAY_MS))
+    expect(env.highlight).toHaveBeenCalledTimes(1)
   })
 
   it('cancels the pending highlight timer on unmount', () => {
-    const { unmount } = render(<CodeViewer value="alpha" language="ts" />)
-    unmount()
+    const { rerender, unmount } = render(<CodeViewer value="alpha" language="ts" />)
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    env.highlight.mockClear()
+
     act(() => {
-      vi.advanceTimersByTime(300)
+      rerender(<CodeViewer value={'alpha\nbeta'} language="ts" />)
     })
+    unmount()
+    void act(() => vi.advanceTimersByTime(STREAM_DELAY_MS))
     expect(env.highlight).not.toHaveBeenCalled()
   })
 
   it('keeps the virtualizer overscan bounded at the start, middle and end of a long code block', () => {
-    const value = Array.from({ length: 1000 }, (_, index) => `line ${index}`).join('\n')
-    const viewer = (start: number, end: number) => (
-      <CodeViewer
-        className={`range-${start}-${end}`}
-        value={value}
-        language="ts"
-        expanded={false}
-        wrapped={false}
-        maxHeight={350}
-      />
-    )
+    const viewer = (start: number, end: number) => longCodeView(start, end)
     const { rerender } = render(viewer(0, 1))
 
     const scrollTo = (start: number, end: number) => {
@@ -183,48 +258,35 @@ describe('CodeViewer virtual range', () => {
     expect(env.options.every((option) => option.overscan === OVERSCAN)).toBe(true)
   })
 
-  it('follows the virtual range with the 300ms highlight target and leaves visible rows tokenized', () => {
-    const value = Array.from({ length: 1000 }, (_, index) => `line ${index}`).join('\n')
-    const viewer = (start: number, end: number) => (
-      <CodeViewer
-        className={`range-${start}-${end}`}
-        value={value}
-        language="ts"
-        expanded={false}
-        wrapped={false}
-        maxHeight={350}
-      />
-    )
-    const { rerender } = render(viewer(0, 1))
+  it('highlights the first range immediately and merges later scroll ranges', () => {
+    env.visibleRange = { start: 0, end: VISIBLE_LINES - 1 }
+    const viewer = (start: number, end: number) => longCodeView(start, end)
+    const { rerender } = render(viewer(0, VISIBLE_LINES - 1))
+
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    expect(env.highlight).toHaveBeenCalledWith(VISIBLE_LINES + OVERSCAN)
+    expectNoPlainFallback()
 
     const scrollTo = (start: number, end: number) => {
       env.visibleRange = { start, end }
       act(() => {
-        const scroller = document.querySelector('.shiki-scroller')
-        if (scroller) fireEvent.scroll(scroller)
         rerender(viewer(start, end))
       })
     }
 
-    scrollTo(0, VISIBLE_LINES - 1)
-    act(() => vi.advanceTimersByTime(299))
-    expect(env.highlight).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(1))
-    expect(env.highlight).toHaveBeenCalledTimes(1)
-    // The 300ms target is the last mounted virtual row, including overscan.
-    expect(env.highlight).toHaveBeenCalledWith(VISIBLE_LINES + OVERSCAN)
-    expectNoPlainFallback()
-
     env.highlight.mockReset()
     scrollTo(480, 480 + VISIBLE_LINES - 1)
-    act(() => vi.advanceTimersByTime(300))
+    void act(() => vi.advanceTimersByTime(SCROLL_DELAY_MS - 1))
+    expect(env.highlight).not.toHaveBeenCalled()
+    void act(() => vi.advanceTimersByTime(1))
     expect(env.highlight).toHaveBeenCalledTimes(1)
+    // The target is the last mounted virtual row, including overscan.
     expect(env.highlight).toHaveBeenCalledWith(480 + VISIBLE_LINES + OVERSCAN)
     expectNoPlainFallback()
 
     env.highlight.mockReset()
     scrollTo(1000 - VISIBLE_LINES, 999)
-    act(() => vi.advanceTimersByTime(300))
+    void act(() => vi.advanceTimersByTime(SCROLL_DELAY_MS))
     expect(env.highlight).toHaveBeenCalledTimes(1)
     expect(env.highlight).toHaveBeenCalledWith(1000)
     expectNoPlainFallback()

@@ -10,6 +10,8 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef }
 import type { ThemedToken } from 'shiki/core'
 import styled from 'styled-components'
 const logger = loggerService.withContext('CodeViewer')
+const STREAM_HIGHLIGHT_DELAY_MS = 300
+const SCROLL_HIGHLIGHT_DELAY_MS = 80
 
 interface SavedSelection {
   startLine: number
@@ -359,35 +361,75 @@ const CodeViewer = ({
     callerId
   })
 
-  // A single debounce instance lives for the viewer's lifetime. Capsules
-  // arrive per chunk; the wrapper always calls the newest highlight callback
-  // instead of recreating a timer around a stale closure.
+  // One debounce pair lives for the viewer's lifetime. Both wrappers call the
+  // newest highlight callback with the latest requested target, so a streamed
+  // chunk or a fast scroll can never leave a stale count in a pending timer.
   const latestHighlightRef = useRef(highlightLines)
   latestHighlightRef.current = highlightLines
-  const debouncedHighlightLines = useMemo(
-    () => debounce((count?: number) => void latestHighlightRef.current?.(count), 300),
-    []
+  const pendingTargetRef = useRef(0)
+  const requestHighlight = useCallback(() => {
+    void latestHighlightRef.current?.(pendingTargetRef.current)
+  }, [])
+  const streamHighlight = useMemo(
+    () => debounce(() => requestHighlight(), STREAM_HIGHLIGHT_DELAY_MS),
+    [requestHighlight]
   )
+  const scrollHighlight = useMemo(
+    () => debounce(() => requestHighlight(), SCROLL_HIGHLIGHT_DELAY_MS),
+    [requestHighlight]
+  )
+  const previousTargetRef = useRef(0)
+  const previousRawLinesRef = useRef(rawLines)
+  const hasHighlightedRef = useRef(false)
 
   useEffect(() => {
     return () => {
-      debouncedHighlightLines.cancel()
+      streamHighlight.cancel()
+      scrollHighlight.cancel()
     }
-  }, [debouncedHighlightLines])
+  }, [streamHighlight, scrollHighlight])
 
   // A language switch must not let a pending timer highlight old text with the
-  // new tokenizer (or the reverse).
+  // new tokenizer (or the reverse). The new language starts with a fresh
+  // immediate request instead of waiting out a debounce.
   useEffect(() => {
-    debouncedHighlightLines.cancel()
-  }, [debouncedHighlightLines, language])
+    streamHighlight.cancel()
+    scrollHighlight.cancel()
+    previousTargetRef.current = 0
+    hasHighlightedRef.current = false
+  }, [language, streamHighlight, scrollHighlight])
 
-  // 渐进式高亮
+  // 渐进式高亮：首轮可见行立即调度；内容流保持原有 debounce；纯滚动用
+  // 可合并的短 debounce，连续滚动只在最后一次范围变化后触发一次。
   useEffect(() => {
-    if (virtualItems.length > 0 && shikiThemeRef.current) {
-      const lastIndex = virtualItems[virtualItems.length - 1].index
-      debouncedHighlightLines(lastIndex + 1)
+    if (virtualItems.length === 0 || !shikiThemeRef.current) return
+
+    const targetCount = virtualItems[virtualItems.length - 1].index + 1
+    const contentChanged = rawLines !== previousRawLinesRef.current
+    previousRawLinesRef.current = rawLines
+
+    if (!hasHighlightedRef.current) {
+      hasHighlightedRef.current = true
+      previousTargetRef.current = targetCount
+      pendingTargetRef.current = targetCount
+      streamHighlight.cancel()
+      scrollHighlight.cancel()
+      requestHighlight()
+      return
     }
-  }, [language, virtualItems, debouncedHighlightLines])
+
+    if (!contentChanged && targetCount <= previousTargetRef.current) return
+    previousTargetRef.current = targetCount
+    pendingTargetRef.current = targetCount
+
+    if (contentChanged) {
+      scrollHighlight.cancel()
+      streamHighlight()
+    } else {
+      streamHighlight.cancel()
+      scrollHighlight()
+    }
+  }, [language, rawLines, virtualItems, requestHighlight, streamHighlight, scrollHighlight])
 
   // Monitor selection changes, clear stale selection state, and auto-expand in collapsed state
   const handleSelectionChange = useMemo(
