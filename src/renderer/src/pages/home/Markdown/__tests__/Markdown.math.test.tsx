@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { MathRuntime } from '../mathLoader'
+import { isCachedRehypeKatex } from '../mathRenderCache'
 
 const mdCapture = vi.hoisted(() => ({
   calls: [] as Array<{ remarkPlugins: unknown[]; rehypePlugins: unknown[]; children: string }>,
@@ -145,7 +146,7 @@ describe('Markdown math on-demand (S7.6)', () => {
     expect(
       c.remarkPlugins.some((p: any) => p === fakeRemarkMath || (Array.isArray(p) && p[0] === fakeRemarkMath))
     ).toBe(false)
-    expect(c.rehypePlugins.includes(fakeRehypeKatex)).toBe(false)
+    expect(c.rehypePlugins.some(isCachedRehypeKatex)).toBe(false)
     expect(screen.getByTestId('markdown-children')).toHaveTextContent('Hello')
   })
 
@@ -161,20 +162,20 @@ describe('Markdown math on-demand (S7.6)', () => {
     const remarkMathEntry = c.remarkPlugins.find((p: any) => Array.isArray(p) && p[0] === fakeRemarkMath) as any
     expect(remarkMathEntry).toBeDefined()
     expect(remarkMathEntry[1]).toEqual({ singleDollarTextMath: true })
-    expect(c.rehypePlugins[c.rehypePlugins.length - 1]).toBe(fakeRehypeKatex)
+    expect(isCachedRehypeKatex(c.rehypePlugins[c.rehypePlugins.length - 1])).toBe(true)
     expect(screen.getByTestId('markdown-children')).toHaveTextContent('Euler')
   })
 
   it('loads on display $$...$$', async () => {
     render(<Markdown block={makeBlock('b1', 'Display $$x^2$$')} />)
     expect(loadMathRuntimeMock).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
   })
 
   it('loads on bracket forms \\(...\\) and \\[...\\]', async () => {
     const { unmount } = render(<Markdown block={makeBlock('b1', 'Inline \\(a+b\\)')} />)
     expect(loadMathRuntimeMock).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
     unmount()
     mdCapture.calls.length = 0
     loadMathRuntimeMock.mockClear()
@@ -184,7 +185,7 @@ describe('Markdown math on-demand (S7.6)', () => {
     } as MathRuntime)
     render(<Markdown block={makeBlock('b2', 'Display \\[x\\]')} />)
     expect(loadMathRuntimeMock).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
   })
 
   it('does not load when math is inside fenced or inline code, but loads for fenced math', async () => {
@@ -196,7 +197,7 @@ describe('Markdown math on-demand (S7.6)', () => {
     loadMathRuntimeMock.mockClear()
     render(<Markdown block={makeBlock('b3', '```math\nx\n```')} />)
     expect(loadMathRuntimeMock).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
   })
 
   it('renders safe fallback while pending and after failure without blank', async () => {
@@ -252,7 +253,7 @@ describe('Markdown math on-demand (S7.6)', () => {
       await Promise.resolve()
     })
 
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
     expect(screen.getByTestId('markdown-children')).toHaveTextContent('$b$ updated')
   })
 
@@ -277,7 +278,7 @@ describe('Markdown math on-demand (S7.6)', () => {
       await Promise.resolve()
     })
     // The pending observer was cancelled (non-math), so no activation
-    expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(false)
+    expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(false)
 
     // Later math on same blockId after non-math should reset budget and allow load
     loadMathRuntimeMock.mockResolvedValue({
@@ -285,7 +286,7 @@ describe('Markdown math on-demand (S7.6)', () => {
       rehypeKatex: fakeRehypeKatex as unknown as MathRuntime['rehypeKatex']
     } as MathRuntime)
     rerender(<Markdown block={makeBlock('b1', '$c$')} />)
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
   })
 
   it('bounded retry: one failure fallback/log, one permitted retry, then suppressed until reset', async () => {
@@ -295,13 +296,13 @@ describe('Markdown math on-demand (S7.6)', () => {
     const { rerender, unmount } = render(<Markdown block={makeBlock('b1', '$a$')} />)
     await waitFor(() => expect(loadMathRuntimeMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(loggerErrorMock).toHaveBeenCalledTimes(1))
-    expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(false)
+    expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(false)
 
     // Permitted retry on next qualifying update same block
     rerender(<Markdown block={makeBlock('b1', '$a$ updated')} />)
     await waitFor(() => expect(loadMathRuntimeMock).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(loggerErrorMock).toHaveBeenCalledTimes(2))
-    expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(false)
+    expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(false)
 
     // Further streaming updates same blockId should be suppressed
     rerender(<Markdown block={makeBlock('b1', '$a$ more')} />)
@@ -326,7 +327,7 @@ describe('Markdown math on-demand (S7.6)', () => {
     } as MathRuntime)
     rerender(<Markdown block={makeBlock('b2', '$a$')} />)
     await waitFor(() => expect(loadMathRuntimeMock.mock.calls.length).toBeGreaterThan(beforeB2))
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
     expect(loggerErrorMock).toHaveBeenCalledTimes(2)
 
     unmount()
@@ -362,7 +363,7 @@ describe('Markdown math on-demand (S7.6)', () => {
     const beforeY = loadMathRuntimeMock.mock.calls.length
     rer2(<Markdown block={makeBlock('b3', '$y$')} />)
     await waitFor(() => expect(loadMathRuntimeMock.mock.calls.length).toBeGreaterThan(beforeY))
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
     consoleErrorSpy.mockRestore()
   })
 
@@ -401,7 +402,7 @@ describe('Markdown math on-demand (S7.6)', () => {
     })
 
     await waitFor(() => {
-      const withMath = mdCapture.calls.filter((c) => c.rehypePlugins.includes(fakeRehypeKatex))
+      const withMath = mdCapture.calls.filter((c) => c.rehypePlugins.some(isCachedRehypeKatex))
       expect(withMath.length).toBeGreaterThan(0)
     })
     expect(screen.getAllByTestId('markdown-children').length).toBe(2)
@@ -428,7 +429,7 @@ describe('Markdown math on-demand (S7.6)', () => {
       rehypeKatex: fakeRehypeKatex as unknown as MathRuntime['rehypeKatex']
     } as MathRuntime)
     render(<Markdown block={makeBlock('b2', '$b$')} />)
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
   })
 
   it('malformed math does not crash (renders fallback)', async () => {
@@ -460,24 +461,24 @@ describe('Markdown math on-demand (S7.6)', () => {
       rehypeKatex: fakeRehypeKatex as unknown as MathRuntime['rehypeKatex']
     } as MathRuntime)
     render(<Markdown block={makeBlock('b2', '$a$')} />)
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
     c = lastCall()
     expect(c.remarkPlugins).toHaveLength(5)
     expect(c.remarkPlugins[4]).toEqual([fakeRemarkMath, { singleDollarTextMath: true }])
     expect(c.rehypePlugins).toHaveLength(2)
     expect(c.rehypePlugins[0]).toEqual([fakeRehypeHeadingIds, { prefix: 'heading-b2' }])
-    expect(c.rehypePlugins[1]).toBe(fakeRehypeKatex)
+    expect(isCachedRehypeKatex(c.rehypePlugins[1])).toBe(true)
 
     // With allowed raw HTML and math
     mdCapture.calls.length = 0
     render(<Markdown block={makeBlock('b3', '<div>hi</div> $a$')} />)
-    await waitFor(() => expect(lastCall().rehypePlugins.includes(fakeRehypeKatex)).toBe(true))
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
     c = lastCall()
     expect(c.rehypePlugins).toHaveLength(4)
     expect(c.rehypePlugins[0]).toBe(fakeRehypeRaw)
     expect(c.rehypePlugins[1]).toBe(fakeRehypeScalableSvg)
     expect(c.rehypePlugins[2]).toEqual([fakeRehypeHeadingIds, { prefix: 'heading-b3' }])
-    expect(c.rehypePlugins[3]).toBe(fakeRehypeKatex)
+    expect(isCachedRehypeKatex(c.rehypePlugins[3])).toBe(true)
 
     // With allowed HTML but without math
     mdCapture.calls.length = 0
@@ -487,5 +488,19 @@ describe('Markdown math on-demand (S7.6)', () => {
     expect(c.rehypePlugins[0]).toBe(fakeRehypeRaw)
     expect(c.rehypePlugins[1]).toBe(fakeRehypeScalableSvg)
     expect(c.rehypePlugins[2]).toEqual([fakeRehypeHeadingIds, { prefix: 'heading-b4' }])
+  })
+
+  it('installs a fresh math cache plugin when the block id changes', async () => {
+    const { rerender } = render(<Markdown block={makeBlock('b1', '$a$')} />)
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
+    const firstCachePlugin = lastCall().rehypePlugins.find(isCachedRehypeKatex)
+
+    rerender(<Markdown block={makeBlock('b2', '$a$')} />)
+    await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
+    const secondCachePlugin = lastCall().rehypePlugins.find(isCachedRehypeKatex)
+
+    expect(firstCachePlugin).toBeDefined()
+    expect(secondCachePlugin).toBeDefined()
+    expect(secondCachePlugin).not.toBe(firstCachePlugin)
   })
 })

@@ -3,6 +3,8 @@ import { MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage
 import { act, render, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { isCachedRehypeKatex } from '../mathRenderCache'
+
 vi.mock('../CodeBlock', () => ({ __esModule: true, default: () => null }))
 vi.mock('../Link', () => ({ __esModule: true, default: () => null }))
 vi.mock('../Table', () => ({ __esModule: true, default: () => null }))
@@ -287,11 +289,11 @@ describe('Markdown caller-level lazy boundary (S7.6)', () => {
     })
 
     await waitFor(() => {
-      const withRehype = capture.calls.filter((c) => c.rehypePlugins.includes(fakeRehypeKatex))
+      const withRehype = capture.calls.filter((c) => c.rehypePlugins.some(isCachedRehypeKatex))
       expect(withRehype.length).toBeGreaterThanOrEqual(2)
     })
 
     const lastTwo = capture.calls.slice(-2)
-    expect(lastTwo.every((c) => c.rehypePlugins.includes(fakeRehypeKatex))).toBe(true)
+    expect(lastTwo.every((c) => c.rehypePlugins.some(isCachedRehypeKatex))).toBe(true)
   })
 })

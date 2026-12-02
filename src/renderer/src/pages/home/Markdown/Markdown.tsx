@@ -16,6 +16,7 @@ import type { Pluggable } from 'unified'
 
 import { containsMath } from './containsMath'
 import { loadMathRuntime, type MathRuntime } from './mathLoader'
+import { createCachedRehypeKatex, createMathRenderCache, type MathRenderCache } from './mathRenderCache'
 import { scheduleParsedContentCommit } from './parsedContentSchedule'
 import rehypeHeadingIds from './plugins/rehypeHeadingIds'
 import rehypeScalableSvg from './plugins/rehypeScalableSvg'
@@ -77,6 +78,18 @@ const MarkdownBody: FC<MarkdownBodyProps> = memo(
     const mathFailureCountRef = useRef(0)
     const lastMathBlockIdRef = useRef(blockId)
     const logger = useMemo(() => loggerService.withContext('Markdown'), [])
+    // A fresh cache per block id: identical formulas in another block never
+    // reuse this block's rendered nodes, and the cache dies with MarkdownBody.
+    const mathRenderCacheRef = useRef<{ blockId: string; cache: MathRenderCache } | null>(null)
+    if (mathRenderCacheRef.current?.blockId !== blockId) {
+      mathRenderCacheRef.current = { blockId, cache: createMathRenderCache() }
+    }
+    const mathRenderCache = mathRenderCacheRef.current.cache
+    const cachedRehypeKatex = useMemo(
+      () =>
+        mathRuntime ? createCachedRehypeKatex({ cache: mathRenderCache, rehypeKatex: mathRuntime.rehypeKatex }) : null,
+      [mathRenderCache, mathRuntime]
+    )
 
     useEffect(() => {
       if (blockId !== lastMathBlockIdRef.current) {
@@ -142,12 +155,13 @@ const MarkdownBody: FC<MarkdownBodyProps> = memo(
         plugins.push(rehypeRaw, rehypeScalableSvg)
       }
       plugins.push([rehypeHeadingIds, { prefix: `heading-${blockId}` }])
-      if (mathRuntime) {
+      if (cachedRehypeKatex) {
         // LOCK-106: KaTeX is the fixed math renderer; atomic with remarkMath.
-        plugins.push(mathRuntime.rehypeKatex as unknown as Pluggable)
+        // The cache wrapper delegates every uncached formula to that plugin.
+        plugins.push(cachedRehypeKatex)
       }
       return plugins
-    }, [messageContent, blockId, mathRuntime])
+    }, [messageContent, blockId, cachedRehypeKatex])
 
     const hasStyle = /<style\b[^>]*>/i.test(messageContent)
     const revealRegistry = useMemo(() => new RevealRegistry(), [])
