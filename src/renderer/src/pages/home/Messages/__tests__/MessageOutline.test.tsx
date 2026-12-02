@@ -1170,20 +1170,24 @@ describe('MessageOutline follow across the expand/collapse geometry switch', () 
     expect(rowOf('u2').getBoundingClientRect().top).toBe(60)
   })
 
-  it('re-measures the interior node from its row on every overlay tick', () => {
+  it('measures the interior node on the commits that move a row, never on a frame', () => {
     // A run of three rows carries exactly one interior node of the same 6px
-    // hollow form as its ends, and
-    // overlay is pure measurement: the dot sits on its row's content-space
-    // center and is rewritten on every geometry tick of the switch, so growing
-    // rows and a scroll moving under them never leave it behind.
-    const { container } = render(
+    // hollow form as its ends. The overlay is pure measurement: the dot sits on
+    // its row's content-space center. Row heights are stable per switch state
+    // and these coordinates are content-space, so the commits that change the
+    // row list, the runs or the switch state are the WHOLE set of events that
+    // can move a row's center — a switch's own animation moves a container clip
+    // and opacity, neither of which moves a row. Re-measuring every row of
+    // every run on every frame would be work for a value that cannot have
+    // changed, so the overlay measures per commit instead.
+    const utils = render(
       <MessageOutline
         entries={ENTRIES}
         onNavigate={vi.fn()}
         groupRuns={[{ segmentId: 's1', color: '#1a2b3c', rowIds: ['u1', 'u2', 'u3'], lane: 0 }]}
       />
     )
-    const body = outlineBody(container.querySelector('[data-testid="conversation-navigation"]'))
+    const body = outlineBody(utils.container.querySelector('[data-testid="conversation-navigation"]'))
     stubScrollable(body, 5000, 100)
     stubRect(body, 0, 100)
     // The overlay measures against the content box the rows live in.
@@ -1199,10 +1203,9 @@ describe('MessageOutline follow across the expand/collapse geometry switch', () 
     const lastDot = group.querySelector('circle[data-group-run-node="last"]')!
     const line = group.querySelector('line[data-group-run-line]')!
 
-    // Expanding starts the tick loop, which re-measures as the rows move: one
-    // spine for the line and both node kinds, row centers snapped to n+0.5.
+    // The switch's own commit re-measures: one spine for the line and both node
+    // kinds, row centers snapped to n+0.5.
     fireEvent.mouseEnter(body)
-    flushRaf()
     expect(line.getAttribute('x1')).toBe('-13.5')
     expect(firstDot.getAttribute('cy')).toBe('106.5')
     expect(middleDot.getAttribute('cy')).toBe('122.5')
@@ -1210,17 +1213,24 @@ describe('MessageOutline follow across the expand/collapse geometry switch', () 
     expect(middleDot.getAttribute('cx')).toBe(line.getAttribute('x1'))
     expect(middleDot.getAttribute('visibility')).toBe('visible')
 
-    // The rows move (a switch's own geometry): the interior node follows its
+    // A commit that moves a row re-measures it: the interior node follows its
     // row instead of a remembered offset.
     middleRow.contentTop = 150
-    flushRaf()
+    utils.rerender(
+      <MessageOutline
+        entries={ENTRIES.map((entry) => ({ ...entry }))}
+        onNavigate={vi.fn()}
+        groupRuns={[{ segmentId: 's1', color: '#1a2b3c', rowIds: ['u1', 'u2', 'u3'], lane: 0 }]}
+      />
+    )
     expect(middleDot.getAttribute('cy')).toBe('156.5')
 
-    // A scroll moves the rows under the overlay: the content-space write on
-    // the next tick keeps the dot on its row on screen.
+    // A scroll moves the rows under the reader, but the row and its content box
+    // scroll together, so the node is already on its row: content-space
+    // coordinates are scroll-invariant and no frame-time re-measure is owed.
     body.scrollTop = 40
     flushRaf()
-    expect(middleDot.getAttribute('cy')).toBe('116.5')
+    expect(middleDot.getAttribute('cy')).toBe('156.5')
   })
 
   it('keeps a single writer when a ResizeObserver callback lands mid-switch', () => {
@@ -1317,6 +1327,9 @@ describe('MessageOutline follow across the expand/collapse geometry switch', () 
     body.scrollTop = 400
     const browseRow = modelRow(body, rowOf('u1'), 420, 12)
     const activeRow = modelRow(body, rowOf('u3'), 432, 12)
+    // Every row is laid out, so the band search below sees the monotone geometry
+    // a real row list always has (a zero-rect row would be an unlaid-out list).
+    modelRow(body, rowOf('u2'), 426, 12)
     flushRaf()
     expect(body.scrollTop).toBe(400)
 
@@ -1342,6 +1355,82 @@ describe('MessageOutline follow across the expand/collapse geometry switch', () 
     flushRaf()
     expect(body.scrollTop).toBe(1156)
     expect(rowOf('u3').getBoundingClientRect().top).toBe(1200 - 1156)
+  })
+
+  it('holds the row in view when the visible band sits above the list middle', () => {
+    const { body, rowOf } = renderOutline('u3')
+    body.scrollTop = 400
+    // Only the top row is in the box; the two below it start far past the edge.
+    // The bounded search's first probe lands on `u2`, which is outside the band —
+    // reading the whole in-box predicate as monotone would end the search there
+    // and report no row in view, leaving the switch to drift the reading
+    // position. The band is two monotone questions, so the row is still found.
+    const browseRow = modelRow(body, rowOf('u1'), 420, 12)
+    modelRow(body, rowOf('u2'), 600, 12)
+    const activeRow = modelRow(body, rowOf('u3'), 800, 12)
+    // Wheel first: the reader is browsing, so the follow never centres the
+    // active row this case deliberately keeps far below the box.
+    fireEvent.wheel(body)
+    flushRaf()
+    expect(body.scrollTop).toBe(400)
+    expect(rowOf('u1').getBoundingClientRect().top).toBe(20)
+
+    // The reading anchor moves out of view while the reader browses: that row
+    // must not be dragged in, and the row still on screen is the held one.
+    activeRow.contentTop = 1200
+    fireEvent.mouseEnter(body)
+    browseRow.contentTop = 428
+    browseRow.height = 24
+    flushRaf()
+    expect(body.scrollTop).toBe(408)
+    expect(rowOf('u1').getBoundingClientRect().top).toBe(20)
+  })
+
+  it('opens the switch window at the commit, not at the pointer event that asked for it', () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const settleWindows = () => setTimeoutSpy.mock.calls.filter((call) => call[1] === EXPAND_SETTLE_DELAY_MS).length
+    const { body, rowOf, advance, unmount } = renderOutline('u1')
+    const nav = body.closest('[data-testid="conversation-navigation"]') as HTMLElement
+    const panel = screen.getByTestId('conversation-nav-panel')
+    stubRect(rowOf('u1'), 30, 36)
+    body.scrollTop = 0
+    flushRaf()
+    expect(settleWindows()).toBe(0)
+
+    // The pointer enters and the handler takes the reference, but React has not
+    // committed the switch: the transition has not started, so the settle window
+    // that belongs to it must not exist yet either. A real pointer arrival is a
+    // `mouseover` from outside the surface (`relatedTarget` null); React derives
+    // the enter from it, and the update it schedules lands after this dispatch.
+    act(() => {
+      nav.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, relatedTarget: null }))
+      expect(body.getAttribute('data-expanded')).toBe('false')
+      expect(settleWindows()).toBe(0)
+    })
+
+    // The commit applies the new geometry and opens the window there, so the
+    // whole window lies ahead of it: one millisecond short of the settle the
+    // rows are still inert, on it they take the pointer.
+    expect(body.getAttribute('data-expanded')).toBe('true')
+    expect(settleWindows()).toBeGreaterThan(0)
+    expect(panel.getAttribute('data-outline-interactive')).toBe('blocked')
+    advance(EXPAND_SETTLE_DELAY_MS - 1)
+    expect(panel.getAttribute('data-outline-interactive')).toBe('blocked')
+    advance(1)
+    expect(panel.getAttribute('data-outline-interactive')).toBe('ready')
+
+    // A reversal opens its own window at its own commit instead of inheriting
+    // the one the expand armed: leaving now settles on a fresh window.
+    const windowsBeforeReverse = settleWindows()
+    fireEvent.mouseLeave(body)
+    advance(COLLAPSE_GRACE_MS)
+    expect(body.getAttribute('data-expanded')).toBe('false')
+    expect(settleWindows()).toBeGreaterThan(windowsBeforeReverse)
+
+    // A switch interrupted by unmount leaves no timer or frame behind.
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('reveals the clicked row after a quick leave, and only when the paused follow resumes', () => {
@@ -1428,8 +1517,12 @@ describe('MessageOutline follow across the expand/collapse geometry switch', () 
     stubRect(rowOf('u2'), 30, 54)
     flushRaf()
     fireEvent.mouseEnter(body)
-    advance(EXPAND_TRANSITION_MS)
+    // The switch's own settle (the body's box animation) is over before the
+    // reader takes over, so this test isolates the row-list claim: the switch's
+    // handoff has already landed and owes nothing later.
+    advance(EXPAND_SETTLE_DELAY_MS)
     flushRaf()
+    expect(body.scrollTop).toBe(0)
 
     fireEvent.wheel(body)
     // Callers hand down a fresh entries array on every render (streaming
@@ -1729,18 +1822,31 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     expect(panel.style.width).toBe('200px')
   })
 
-  it('declares a staged handoff inside one 180ms geometry timeline — and none under reduced motion', () => {
+  it('keeps the switch to container-level 180ms animation over static row geometry', () => {
     const { content } = renderOutline()
     expect(content.style.maxWidth).toBe('')
     const norm = Array.from(document.querySelectorAll('style'))
       .map((el) => el.textContent ?? '')
       .join('\n')
       .replace(/\s+/g, '')
-    // Geometry stays one 180ms line: width, rows, gap, margins.
+    // One 180ms container timeline: the panel's measured width, the halo's
+    // capped height and the body's padding/box-shadow. These move a clip and the
+    // box around the rows and never reflow the row list.
     expect(norm).toContain('transition:width180msease-out')
-    expect(norm).toContain('transition:height180msease-out')
-    expect(norm).toContain('gap180msease-out')
-    expect(norm).toContain('margin-top180msease-out')
+    expect(norm).toContain('transition:max-height180msease-out')
+    expect(norm).toContain('padding180msease-out')
+    // The row list itself has ONE stable geometry per state — 6px row + 3px gap
+    // collapsed, 24px row + 4px gap open — and the commit that flips the state
+    // lays it out. No row height, content gap or divider margin carries a
+    // geometry transition: interpolating them re-lays out every historical row
+    // on every frame of the switch, the cost this design removes.
+    expect(norm).toContain('height:6px')
+    expect(norm).toContain('height:24px')
+    expect(norm).toContain('gap:3px')
+    expect(norm).toContain('gap:4px')
+    expect(norm).not.toContain('transition:height180msease-out')
+    expect(norm).not.toContain('transition:gap180msease-out')
+    expect(norm).not.toContain('transition:margin-top180msease-out')
     // Staged handoff, not one shared fade: outgoing layers fade in 40ms with
     // no delay; incoming layers wait 40ms then fade over 140ms (40+140=180),
     // so dot and text/nodes/divider are never both clearly visible and a
@@ -1774,8 +1880,12 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
       .replace(/\s+/g, '')
     const out40 = (norm.match(/opacity40msease-out0ms/g) ?? []).length
     const in140 = (norm.match(/opacity140msease-out40ms/g) ?? []).length
-    // Dots, text, overlay and divider rows each carry both directions.
-    expect(out40).toBeGreaterThanOrEqual(4)
+    // Dots, overlay and divider rows each carry both directions. The text is
+    // the exception on the way out: a 13px glyph fading inside a 6px clipped
+    // row paints cut letters for the whole fade, so collapsed text goes
+    // transparent in the commit itself (no out-transition) and keeps only the
+    // expanded-side 140ms/40ms fade in.
+    expect(out40).toBeGreaterThanOrEqual(3)
     expect(in140).toBeGreaterThanOrEqual(3)
   })
   it('settles at once under reduced motion', () => {
@@ -2406,11 +2516,24 @@ describe('MessageOutline render-batch row index', () => {
     // write already reads the index instead of scanning.
     expect(rowListScansOf(queryAllSpy)).toBe(1)
 
-    // Expanding re-renders once: the commit rebuilds the index a single time,
-    // while the overlay write and the geometry/compensation ticks it arms add
-    // no scan of their own.
+    // The switch re-renders once, and it changes NO row of the list: the same
+    // rows stay mounted with their per-state geometry swapped by CSS, so the
+    // index is not rebuilt at all. The overlay write and the geometry/compensation
+    // frames the switch arms add no scan either.
     queryAllSpy.mockClear()
     fireEvent.mouseEnter(body)
+    expect(rowListScansOf(queryAllSpy)).toBe(0)
+
+    // A commit that DOES change the row list still rebuilds the index exactly
+    // once — the scan is per row-list commit, never per frame.
+    queryAllSpy.mockClear()
+    utils.rerender(
+      <MessageOutline
+        entries={ENTRIES.map((entry) => ({ ...entry }))}
+        onNavigate={onNavigate}
+        groupRuns={[{ segmentId: 's1', color: '#1a2b3c', rowIds: ['u1', 'u2', 'u3'], lane: 0 }]}
+      />
+    )
     expect(rowListScansOf(queryAllSpy)).toBe(1)
 
     // Every tick frame re-measures live rects only: three full overlay +
@@ -2438,5 +2561,138 @@ describe('MessageOutline render-batch row index', () => {
     flushRaf()
     expect(body.scrollTop).toBe(82)
     expect(rowListScansOf(queryAllSpy)).toBe(0)
+  })
+})
+
+/**
+ * The collapsed rail's continuation markers on a long route: the two dashed
+ * edges are resolved from the row index, so their cost must stay logarithmic in
+ * the row count and their values must land on the ticks the box actually shows.
+ * A per-row sweep answers the same question correctly and is exactly what the
+ * long route cannot afford, so the budget is asserted instead of the code path.
+ */
+describe('MessageOutline collapsed rail edge markers on a long route', () => {
+  // 241 rows: not a power of two, so a binary search's probe count is its own.
+  const ROW_COUNT = 241
+  const ROW_HEIGHT_PX = 6
+  /** The compact rail's stable pitch: 6px tick + 3px gap. */
+  const ROW_PITCH_PX = 9
+  const BODY_HEIGHT_PX = 213
+  const HALO_PADDING_PX = 10
+  /** The collapse grace margin (see the switch's own describe for the contract). */
+  const COLLAPSE_GRACE_MS = 160
+  const ENTRIES = Array.from({ length: ROW_COUNT }, (_, index) => ({
+    id: `m${index}`,
+    text: `Message ${index}`
+  }))
+
+  const rect = (top: number, bottom: number) =>
+    ({
+      x: 0,
+      y: top,
+      top,
+      bottom,
+      left: 0,
+      right: 0,
+      width: 0,
+      height: bottom - top,
+      toJSON: () => ({})
+    }) as DOMRect
+
+  const renderLongRail = () => {
+    const utils = render(<MessageOutline entries={ENTRIES} onNavigate={vi.fn()} />)
+    const body = outlineBody(utils.container.querySelector('[data-testid="conversation-navigation"]'))
+    const halo = body.parentElement!
+    // A long route at the compact rail's cap: the box scrolls over every row.
+    Object.defineProperty(body, 'scrollHeight', { value: ROW_COUNT * ROW_PITCH_PX - 3, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: BODY_HEIGHT_PX, configurable: true })
+    // Every tick and its dot sit on a real 9px pitch in content space, and the
+    // box scrolls over them: a marker written for the wrong edge reads wrong.
+    const contentTopOf = new Map<Element, number>()
+    for (let index = 0; index < ROW_COUNT; index++) {
+      const row = body.querySelector<HTMLElement>(`[data-message-id="m${index}"]`)!
+      contentTopOf.set(row, index * ROW_PITCH_PX)
+      // A row's dot is its first element child, the tick the markers share.
+      contentTopOf.set(row.firstElementChild!, index * ROW_PITCH_PX)
+    }
+    // One prototype spy serves both jobs: it answers with the laid-out geometry
+    // and counts the rect reads the rail spends on it.
+    const measure = vi.spyOn(Element.prototype, 'getBoundingClientRect')
+    measure.mockImplementation(function (this: Element) {
+      if (this === body) return rect(0, BODY_HEIGHT_PX)
+      if (this === halo) return rect(-HALO_PADDING_PX, BODY_HEIGHT_PX + HALO_PADDING_PX)
+      const contentTop = contentTopOf.get(this)
+      if (contentTop === undefined) return rect(0, 0)
+      const top = contentTop - body.scrollTop
+      return rect(top, top + ROW_HEIGHT_PX)
+    })
+    const advance = (ms: number) => {
+      act(() => {
+        vi.advanceTimersByTime(ms)
+      })
+    }
+    return { ...utils, body, halo, measure, advance }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      vi.fn((): number => 1)
+    )
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('resolves both overflow edges in O(log n) rect reads, never one per row', () => {
+    const { body, measure } = renderLongRail()
+    // Scrolled into the middle of the list: both continuation dashes are live,
+    // so a scroll must resolve both edges.
+    body.scrollTop = 1000
+    measure.mockClear()
+    fireEvent.scroll(body)
+    const reads = measure.mock.calls.length
+    // Two box rects (halo + body) plus one binary search per edge over the row
+    // index. The bound is the search's own probe count, not a tuned constant.
+    expect(reads).toBeLessThanOrEqual(2 * Math.ceil(Math.log2(ROW_COUNT + 1)) + 6)
+    // And far below the sweep it replaces: a per-row scan reads ROW_COUNT rects.
+    expect(reads).toBeLessThan(ROW_COUNT / 4)
+  })
+
+  it('lands both markers on the ticks the box shows, and writes none while expanded', () => {
+    const { body, halo, advance } = renderLongRail()
+    body.scrollTop = 1000
+    fireEvent.scroll(body)
+    // Row 111 is the first tick the box shows: its content-space top is 999, so
+    // it starts 1px above the box and the dashed rule sits one pitch above the
+    // halo's own padding edge.
+    expect(halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('1px')
+    // Row 134 is the last: its bottom is 212, one pitch above the halo's bottom
+    // edge at 223.
+    expect(halo.style.getPropertyValue('--nav-overflow-bottom-offset')).toBe('2px')
+
+    // The dashes paint on the collapsed rail alone. The open panel keeps the
+    // overflow flags but resolves no tick geometry, so a scroll there writes no
+    // marker at all.
+    const setProperty = vi.spyOn(halo.style, 'setProperty')
+    fireEvent.mouseEnter(body)
+    expect(body.getAttribute('data-expanded')).toBe('true')
+    setProperty.mockClear()
+    fireEvent.scroll(body)
+    expect(setProperty).not.toHaveBeenCalled()
+
+    // Collapsing back re-resolves in the commit that flips the state, so the
+    // rail's dashes are correct again before the next paint.
+    setProperty.mockClear()
+    fireEvent.mouseLeave(body)
+    advance(COLLAPSE_GRACE_MS)
+    expect(body.getAttribute('data-expanded')).toBe('false')
+    expect(halo.style.getPropertyValue('--nav-overflow-top-y')).toBe('1px')
+    expect(halo.style.getPropertyValue('--nav-overflow-bottom-offset')).toBe('2px')
   })
 })

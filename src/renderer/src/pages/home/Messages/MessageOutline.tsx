@@ -11,10 +11,12 @@ import {
   NAV_GROUP_NODE_RADIUS_PX,
   NAV_GROUP_SPINE_OFFSET_PX,
   NAV_GROUP_TEXT_GAP_PX,
+  type NavGroupNodeGeometry,
   type NavGroupRun,
   snapGroupCoord
 } from './navGroupRuns'
 import { NAV_GUTTER_INSET_PX, NAV_RAIL_BODY_INLINE_PAD_PX as BODY_INLINE_PADDING_PX } from './navRailGeometry'
+import { findFirstIndexWhere, findLastIndexWhere } from './navRowSearch'
 export interface MessageOutlineEntry {
   id: string
   text: string
@@ -50,18 +52,32 @@ interface MessageOutlineProps {
   contextRowId?: string | null
 }
 
+/**
+ * The default group runs. A `[]` written inline in the parameter list would be
+ * a NEW array on every render, and the overlay measurement keys on that array's
+ * identity: it would re-measure the rail's edge markers on every render, for a
+ * run list that did not change. One shared empty array keeps "no runs" a stable
+ * input, so the overlay measures only when a row, a run or the switch changes.
+ */
+const NO_GROUP_RUNS: readonly NavGroupRun[] = []
+
 /** Idle window before follow resumes after a manual wheel/pointer/key interaction. */
 const FOLLOW_RESUME_IDLE_MS = 800
 
 /**
- * Expand/collapse transition: compact rows are 6px high with a 2px gap;
- * expansion grows rows to 24px with a 4px gap, and carries the panel's measured
- * width, the text and fork-label fades and the body's padding/background/shadow
- * over the same 180ms ease-out — one timeline for the whole switch, so an
- * interrupted switch reverses every one of them from where they are. A long list
- * keeps its capped body height, so only the rows move vertically; the
- * compensation below holds one row's on-screen position while they change
- * height.
+ * Expand/collapse transition: one 180ms ease-out over the things that do NOT
+ * reflow the row list — the panel's measured width, the body's capped height,
+ * padding, background and shadow, and the staged marker handoff (dot <-> text,
+ * group nodes, divider rows). The rows themselves are not part of it: the rail
+ * and the open panel each keep ONE stable height and gap (6px/3px compact,
+ * 24px/4px open, see `ROW_HEIGHT_COLLAPSED_PX`/`ROW_HEIGHT_EXPANDED_PX`), and
+ * the commit that flips `expanded` swaps them. Interpolating every historical
+ * row's height and the content gap would re-lay out the whole list on every
+ * frame of the switch — the cost a long route pays as hundreds of milliseconds
+ * of long tasks at 500 rows — while a container-level animation plus the staged
+ * fade reads as the same switch and never touches the rows' layout. Because the
+ * row geometry lands in one commit, an interrupted switch still reverses every
+ * animated property from wherever it currently is.
  */
 const EXPAND_TRANSITION_MS = 180
 /**
@@ -76,22 +92,16 @@ const MARKER_FADE_OUT_MS = 40
 const CONTENT_FADE_DELAY_MS = 40
 const CONTENT_FADE_IN_MS = 140
 /**
- * The anchored row's own height is the switch's progress signal: it reaches
- * these sizes only when every row has finished growing/shrinking, so the
- * compensation ends on the settled geometry instead of on a fixed wait. A wait
- * measured from the pointer event cannot work — the render, the style change
- * and the animation all start later than the event that triggered them.
+ * The two STABLE row pitches, as content heights: the compact tick column
+ * (6px row + 3px gap) and the open panel (24px row + 4px gap, see
+ * `EXPANDED_ROW_GAP_PX`). The switch swaps one for the other in the commit
+ * that flips `expanded` and never interpolates them (see
+ * `EXPAND_TRANSITION_MS`), so the row list is laid out once per switch instead
+ * of once per frame. `ROW_HEIGHT_COLLAPSED_PX` is also the collapsed rail's
+ * tick height, which the overflow markers share.
  */
 const ROW_HEIGHT_COLLAPSED_PX = 6
 const ROW_HEIGHT_EXPANDED_PX = 24
-/** Row-height match that counts as "the switch has settled". */
-const ROW_HEIGHT_SETTLE_TOLERANCE_PX = 0.05
-/**
- * Safety net for a switch whose row height never reaches the target (a themed
- * or restyled rail): the compensation and its reveal still end here.
- */
-const GEOMETRY_SETTLE_FALLBACK_MS = EXPAND_TRANSITION_MS + 500
-
 /**
  * Collapse grace margin: expansion is immediate, and the halo is only a thin
  * ring around the body, so a pointer moving off the open panel can cross a gap
@@ -138,6 +148,8 @@ const TICK_THICKNESS_PX = 1.5
 const TICK_SLOT_WIDTH_PX = 14
 const TICK_MAJOR_INTERVAL = 2
 const COLLAPSED_ROW_GAP_PX = 3
+/** Open-panel content gap; the compact rail's is `COLLAPSED_ROW_GAP_PX`. */
+const EXPANDED_ROW_GAP_PX = 4
 const RAIL_CONTENT_WIDTH_PX = TICK_SLOT_WIDTH_PX
 const EXPANDED_BODY_PADDING_PX = 8
 const COLLAPSED_MAX_HEIGHT_VH = 28
@@ -183,9 +195,10 @@ const OUTLINE_MIN_WIDTH_PX = 200
  * 4 + 4 = 8px extra beyond a plain row gap, 12px total block with neighbors.
  * Collapsed: height 0 + margins -1px*2 = -2px effective, plus 2px+2px gaps
  * minus the baseline 2px = 0 extra, so the dot column keeps its rhythm.
- * Height/margin/opacity share the 180ms geometry timeline; opacity follows the
- * content handoff (40ms out / 40ms delay + 140ms in). They never carry text,
- * so they never take part in width measurement.
+ * Height/margin are static per state (the switch swaps them in one commit, see
+ * `EXPAND_TRANSITION_MS`); opacity follows the content handoff (40ms out /
+ * 40ms delay + 140ms in). They never carry text, so they never take part in
+ * width measurement.
  */
 const DIVIDER_ROW_HEIGHT_PX = 8
 const DIVIDER_ROW_MARGIN_EXPANDED_PX = -2
@@ -300,7 +313,7 @@ const resolveGeometryAnchor = (
   // Genuinely at the end of the list: hold that end instead of a row top, so
   // the rows grow into the space the body already reserved and the last row
   // stays whole rather than the switch chasing a row the growth pushes past the
-  // edge. The end row is only the settle signal here.
+  // edge.
   const bottomDistance = container.scrollHeight - container.clientHeight - container.scrollTop
   const endRow = rows[rows.length - 1]
   if (endRow && bottomDistance <= BOTTOM_DISTANCE_TOLERANCE_PX) {
@@ -315,13 +328,39 @@ const resolveGeometryAnchor = (
   if (activeRow && isFullyVisible(activeRow, containerRect)) {
     return { mode: 'row', row: activeRow, offset: activeRow.getBoundingClientRect().top - containerRect.top }
   }
-  // Browsing, or an anchor that is not in the list: hold the row in view.
-  const visibleRow =
-    rows.find((row) => {
-      const rowRect = row.getBoundingClientRect()
-      return rowRect.height > 0 && rowRect.bottom > containerRect.top && rowRect.top < containerRect.bottom
-    }) ?? null
-  if (!visibleRow) return null
+  // Browsing, or an anchor that is not in the list: hold the first row in view.
+  // Rows are laid out in document order, so "the first row in the box" is two
+  // monotone band questions, never the intersection itself: `bottom > boxTop`
+  // starts holding at the first row whose bottom is past the box top and holds
+  // for every row below it (a suffix), and `top < boxBottom` holds for every
+  // row above the box bottom and stops there (a prefix). Reading the combined
+  // `height > 0 && bottom > boxTop && top < boxBottom` predicate as monotone
+  // would be wrong: it holds only inside the band (false above it, false below
+  // it), so a bounded search can land past the band and report that nothing is
+  // in view. Two searches plus a walk inside the band keep the cost at O(log n)
+  // rect reads on a long route.
+  const firstBelowTop = findFirstIndexWhere(
+    rows.length,
+    (index) => rows[index].getBoundingClientRect().bottom > containerRect.top
+  )
+  if (firstBelowTop < 0) return null
+  const lastAboveBottom = findLastIndexWhere(
+    rows.length,
+    (index) => rows[index].getBoundingClientRect().top < containerRect.bottom
+  )
+  // `rows` holds only rows still in the list, so document order and the
+  // monotone edges are intact. A row no commit has laid out yet (zero height)
+  // can sit at the band's edge: the walk steps over it and never leaves the
+  // band, so it costs no more than the rows the box shows.
+  let visibleIndex = firstBelowTop
+  while (visibleIndex <= lastAboveBottom && rows[visibleIndex].getBoundingClientRect().height <= 0) {
+    visibleIndex += 1
+  }
+  if (visibleIndex > lastAboveBottom) return null
+  const visibleRow = rows[visibleIndex]
+  // The band walk settles on a laid-out row; the guard covers a row detached
+  // between commits, whose zeroed rect must not become an anchor.
+  if (!visibleRow.isConnected) return null
   return { mode: 'row', row: visibleRow, offset: visibleRow.getBoundingClientRect().top - containerRect.top }
 }
 
@@ -358,23 +397,27 @@ const applyGeometryAnchor = (container: HTMLElement, anchor: GeometryAnchor) => 
  * never by a per-count estimated top offset, JS measurement, or transform
  * (a ResizeObserver only re-runs the anchor follow so edge-band geometry
  * is measured at the post-transition actual size).
- * Compact rows are 12px high with a 2px gap; entering the body expands
- * (180ms ease-out) to the original 24px row / 4px gap / dot-text 8px geometry
- * and leaving restores the compact rail after a short grace, with DOM,
- * positioning, single-line ellipsis, trigger area and navigation behavior
- * unchanged.
+ * Compact rows are 6px high with a 3px gap; entering the body swaps them for the
+ * original 24px row / 4px gap / dot-text geometry and leaving restores the compact
+ * rail after a short grace, with DOM, positioning, single-line ellipsis, trigger
+ * area and navigation behavior unchanged.
  *
  * The switch is ONE reversible transition, not a state swap with animations
  * bolted on. Entering is immediate and leaving waits COLLAPSE_GRACE_MS, but past
- * that point both directions interpolate the same properties from whatever the
- * screen currently shows: the panel's width (measured, see `measurePanelWidth`),
- * the rows' heights and the content's gap, the text's and the fork label's
- * opacity and clip, and the body's padding, background and shadow. Nothing is
- * held back for later, so a pointer that leaves and returns mid-collapse turns
- * the running transition around in place, and no state, width, text or chrome
- * ever lands in a single frame. The content beside the panel keeps its own
- * intrinsic width in both states, so the panel's animation moves a clip and
- * never reflows the rows; the row-height switch is what the geometry
+ * that point both directions interpolate the same CONTAINER-level properties
+ * from whatever the screen currently shows: the panel's width (measured, see
+ * `measurePanelWidth`), the halo's capped height, the body's padding, background
+ * and shadow, and the staged opacity handoff of the markers (dot <-> text, group
+ * nodes, divider rows). The row list's own geometry is NOT interpolated: each
+ * state has one stable row height and gap, swapped in the commit that flips
+ * `expanded` (see `EXPAND_TRANSITION_MS`), so the whole historical row list is
+ * laid out once per switch instead of once per frame — the difference between a
+ * smooth switch at 46 rows and one that costs hundreds of milliseconds of long
+ * tasks at 500. Nothing is held back for later, so a pointer that leaves and
+ * returns mid-collapse turns the running transition around in place. The content
+ * beside the panel keeps its own intrinsic width in both states, so the panel's
+ * animation moves a clip and never reflows the rows; the one thing the switch
+ * still moves under the reader is the body's capped box, which the geometry
  * compensation below follows.
  * $level props stay because dot size/padding still use them.
  * prefers-reduced-motion disables every transition, so the same switch settles in
@@ -416,15 +459,15 @@ const applyGeometryAnchor = (container: HTMLElement, anchor: GeometryAnchor) => 
  * the body: a row the reader can already see keeps the position it has, so only
  * the outline container's own scrollTop ever moves, and only for a row past the
  * box edge or cut by it — never `scrollIntoView`, which would move the chat.
- * An expand/collapse switch changes every row's height at once while a long list
- * keeps the body at its capped height, so both directions hold one row's
- * on-screen position frame by frame for the length of the transition (which row
- * wins, and why it need not be the active one, is decided in
- * `resolveGeometryAnchor`): the row never leaves the box, so there is no drift
- * and nothing to snap back.
+ * An expand/collapse switch swaps the whole row list's stable geometry in one
+ * commit and then animates the body's capped box around it while a long list
+ * keeps its scroll range, so both directions hold one row's on-screen position
+ * for the switch's settle window (which row wins, and why it need not be the
+ * active one, is decided in `resolveGeometryAnchor`): the row never leaves the
+ * box, so there is no drift and nothing to snap back.
  * At the end of the list the window holds the list end's distance to the box
  * bottom instead of a row top: there the rows the reader sees are the ones
- * growing toward that edge, so the last row stays whole and the grown scroll
+ * pushed toward that edge, so the last row stays whole and the grown scroll
  * range is reached instead of left short.
  * Manual wheel/pointer/key interaction pauses follow until a short idle window
  * passes; drag releases on document `pointerup`. A paused interaction defers
@@ -436,7 +479,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   onNavigate,
   activeId,
   forkAfter,
-  groupRuns = [],
+  groupRuns = NO_GROUP_RUNS,
   contextRowId = null
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -453,9 +496,15 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const geometryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // The single transient compensation in flight (see
-  // `startGeometryCompensation`): while it is set, it — not the follow — owns
+  // `holdGeometryThroughSwitch`): while it is set, it — not the follow — owns
   // the body's scrollTop.
   const geometryCompensationRef = useRef<GeometryCompensation | null>(null)
+  // The switch reference taken in the pointer handler (see
+  // `captureSwitchAnchor`), waiting for the commit that applies the new row
+  // geometry. Non-null means "a switch is on its way": the layout effect that
+  // opens the compensation window consumes it, so the window is measured from
+  // the commit and the reference itself from before it.
+  const pendingSwitchAnchorRef = useRef<{ anchor: GeometryAnchor | null } | null>(null)
   // Anchor read by the deferred paths (geometry settle, pause expiry). Both run
   // after the render that armed them, where the prop closure would still hold
   // the previous anchor — a late anchor change must win.
@@ -479,42 +528,97 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   // inside the scrollport so the dashed line always keeps the exact same pitch
   // as the ticks at any scrollTop or viewport height.
   const [overflowEdges, setOverflowEdges] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false })
+  // Read by measurement paths that run outside the render which set it.
+  const latestExpandedRef = useRef(expanded)
+  latestExpandedRef.current = expanded
+  // Last written marker offsets (see `writeOverflowMarkers`): a scroll that
+  // still lands on the same two ticks writes nothing, so the halo's custom
+  // properties are never re-invalidated for a value that did not move.
+  const overflowMarkerRef = useRef<{ topY: number | null; bottomOffset: number | null }>({
+    topY: null,
+    bottomOffset: null
+  })
+  /**
+   * Resolve the collapsed rail's continuation markers from the first and last
+   * tick the body shows — the two places the dashed rows continue past.
+   *
+   * Bounded, never swept. Rows are laid out in document order, so "the first
+   * tick below the box top" and "the last tick above the box bottom" are
+   * monotone band questions, and the row index answers each in O(log n) rect
+   * reads instead of one read per row on every scroll: a 500-row route costs
+   * the same as a 46-row one. Only the two resolved rows' own dots are
+   * measured, for the exact pitch the dashed rule shares with the ticks, and
+   * the probes are memoized so a resolved edge is never measured twice.
+   */
+  const writeOverflowMarkers = useCallback((halo: HTMLElement, container: HTMLElement) => {
+    const rows = rowOrderRef.current
+    if (rows.length === 0) return
+    const haloRect = halo.getBoundingClientRect()
+    const bodyRect = container.getBoundingClientRect()
+    if (haloRect.height <= 0 || bodyRect.height <= 0) return
+    const pitch = ROW_HEIGHT_COLLAPSED_PX + COLLAPSED_ROW_GAP_PX
+    // A row's dot is its first child. A row or dot that left the list between
+    // commits resolves to no rect, so it can never satisfy a visible-tick
+    // predicate and never becomes the written edge.
+    const dotRects = new Map<number, DOMRect | null>()
+    const dotRectOf = (index: number) => {
+      const cached = dotRects.get(index)
+      if (cached !== undefined) return cached
+      const row = rows[index]
+      const dot = row.isConnected ? row.firstElementChild : null
+      const rect = dot && dot.isConnected ? dot.getBoundingClientRect() : null
+      dotRects.set(index, rect)
+      return rect
+    }
+    // A laid-out dot always has positive height (it is a fixed-size element in
+    // both states), so the band edge is the dot's own coordinate and the search
+    // stays monotone: `bottom > boxTop` is a suffix (it holds from the first dot
+    // past the box top down through the end of the list), `top < boxBottom` is a
+    // prefix (it holds down to the last dot above the box bottom). Folding
+    // `height > 0` into either predicate would put a false hole inside that run
+    // for a dot no commit has laid out; the write below drops such an edge
+    // instead, which keeps the band question monotone.
+    const firstIndex = findFirstIndexWhere(rows.length, (index) => {
+      const rect = dotRectOf(index)
+      return rect !== null && rect.bottom > bodyRect.top + 0.5
+    })
+    const lastIndex = findLastIndexWhere(rows.length, (index) => {
+      const rect = dotRectOf(index)
+      return rect !== null && rect.top < bodyRect.bottom - 0.5
+    })
+    const written = overflowMarkerRef.current
+    const firstRect = firstIndex >= 0 ? dotRectOf(firstIndex) : null
+    if (firstRect !== null && firstRect.height > 0) {
+      const topY = Math.max(firstRect.top, bodyRect.top) - haloRect.top - pitch
+      if (written.topY === null || Math.abs(written.topY - topY) > POSITION_TOLERANCE_PX) {
+        halo.style.setProperty('--nav-overflow-top-y', `${topY}px`)
+        written.topY = topY
+      }
+    }
+    const lastRect = lastIndex >= 0 ? dotRectOf(lastIndex) : null
+    if (lastRect !== null && lastRect.height > 0) {
+      const bottomOffset = haloRect.bottom - Math.min(lastRect.bottom, bodyRect.bottom) - pitch
+      if (written.bottomOffset === null || Math.abs(written.bottomOffset - bottomOffset) > POSITION_TOLERANCE_PX) {
+        halo.style.setProperty('--nav-overflow-bottom-offset', `${bottomOffset}px`)
+        written.bottomOffset = bottomOffset
+      }
+    }
+  }, [])
   const updateOverflowEdges = useCallback(() => {
     const container = containerRef.current
     if (!container) return
     const hasOverflow = container.scrollHeight > container.clientHeight + 2
     const top = hasOverflow && container.scrollTop > 2
     const bottom = hasOverflow && container.scrollHeight - container.clientHeight - container.scrollTop > 2
-    const halo = container.parentElement
-    if (halo && hasOverflow) {
-      const haloRect = halo.getBoundingClientRect()
-      const bodyRect = container.getBoundingClientRect()
-      if (haloRect.height > 0 && bodyRect.height > 0) {
-        const pitch = ROW_HEIGHT_COLLAPSED_PX + COLLAPSED_ROW_GAP_PX
-        const dots = rowOrderRef.current
-          .map((row) => row.firstElementChild as HTMLElement | null)
-          .filter((dot): dot is HTMLElement => dot !== null && dot.isConnected)
-        const firstDot = dots.find((dot) => {
-          const r = dot.getBoundingClientRect()
-          return r.height > 0 && r.bottom > bodyRect.top + 0.5
-        })
-        const lastDot = [...dots].reverse().find((dot) => {
-          const r = dot.getBoundingClientRect()
-          return r.height > 0 && r.top < bodyRect.bottom - 0.5
-        })
-        if (firstDot) {
-          const topY = Math.max(firstDot.getBoundingClientRect().top, bodyRect.top) - haloRect.top - pitch
-          halo.style.setProperty('--nav-overflow-top-y', `${topY}px`)
-        }
-        if (lastDot) {
-          const bottomOffset =
-            haloRect.bottom - Math.min(lastDot.getBoundingClientRect().bottom, bodyRect.bottom) - pitch
-          halo.style.setProperty('--nav-overflow-bottom-offset', `${bottomOffset}px`)
-        }
-      }
+    // The continuation dashes paint on the collapsed rail alone, so the open
+    // panel resolves no tick geometry: its scroll only maintains the flags, and
+    // the commit that collapses back resolves the markers before it paints.
+    if (hasOverflow && !latestExpandedRef.current) {
+      const halo = container.parentElement
+      if (halo) writeOverflowMarkers(halo, container)
     }
     setOverflowEdges((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }))
-  }, [])
+  }, [writeOverflowMarkers])
 
   // Render-batch row index: no state, no observers, no timers, no global
   // cache. One `querySelectorAll` per commit rebuilds id -> row plus a
@@ -542,16 +646,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     }
     rowIndexRef.current = next
     rowOrderRef.current = order
-    updateOverflowEdges()
-  }, [entries, expanded, forkAfter, contextRowId, groupRuns, updateOverflowEdges])
-  // Overlay geometry loop handle: the single transient group-geometry tick in
-  // flight, if any (see `startGroupGeometryTick`). Static geometry writes no
-  // frames — the loop only runs across the expand/collapse switch.
-  const groupTickRef = useRef<number | null>(null)
-  const groupSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Read by the resize observer, which runs outside the render that set it.
-  const latestExpandedRef = useRef(expanded)
-  latestExpandedRef.current = expanded
+  }, [entries, forkAfter, contextRowId])
   // Whether the body's scrollbar may be painted, and whether the rows may take
   // the pointer (see `EXPAND_SETTLE_DELAY_MS`). It is derived from `expanded`
   // in the same render that starts the width transition, so both directions
@@ -673,7 +768,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     observer.observe(host)
     return () => observer.disconnect()
   }, [measurePanelWidth])
-  // Group overlay geometry: one direct DOM write per run.
+  // Group overlay geometry: one READ pass over the runs, then one WRITE pass.
   //
   // The node links live in an SVG overlay that scrolls with the content, so
   // every line/node is positioned from row rects relative to the content box
@@ -687,6 +782,19 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   // Nodes paint over the line center-to-center with the panel surface as
   // fill, so the line never shows through: the ends and the interior rows of
   // a three-or-more-row run paint the same node.
+  //
+  // Measured on the commits that change the row list, the runs or the switch
+  // state — never on a frame. Row heights are stable per state (see
+  // `EXPAND_TRANSITION_MS`) and these coordinates are content-space, so those
+  // commits are the whole set of events that can move a row's center; the
+  // switch itself animates a container clip and opacity, neither of which
+  // moves one. A per-frame re-measure would walk every row of every run for a
+  // value that cannot have changed — the cost this replaces, not the place to
+  // move it.
+  //
+  // Every read happens before any attribute write, so the whole overlay —
+  // every resolved center and every node element — shares one layout instead
+  // of flushing once per run.
   const updateGroupOverlay = useCallback(() => {
     const content = contentRef.current
     if (!content || groupRuns.length === 0) return
@@ -694,36 +802,53 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     if (contentRect.width <= 0 && contentRect.height <= 0) return
     const textEl = content.querySelector<HTMLElement>('[data-outline-row-text]')
     const textStart = textEl != null ? textEl.getBoundingClientRect().left - contentRect.left : contentRect.width
+    // Read phase: resolve every run's centers, its node geometry and the
+    // elements those are written to.
+    const plans: {
+      spineX: number
+      line: SVGLineElement | null
+      geometry: NavGroupNodeGeometry
+      firstNode: SVGCircleElement | null
+      lastNode: SVGCircleElement | null
+      middleNodes: SVGCircleElement[]
+    }[] = []
     for (const run of groupRuns) {
       const group = content.querySelector<SVGGElement>(`[data-group-run="${run.segmentId}"]`)
       if (!group) continue
-      const line = group.querySelector<SVGLineElement>('[data-group-run-line]')
-      const firstNode = group.querySelector<SVGCircleElement>('[data-group-run-node="first"]')
-      const lastNode = group.querySelector<SVGCircleElement>('[data-group-run-node="last"]')
       const centers: number[] = []
       for (const rowId of run.rowIds) {
-        // O(1) render-batch index read: no per-frame `querySelectorAll` scan.
-        // A row removed by entries/fold/route cleanup is already absent, and
-        // the `isConnected` guard covers the commit in between — never stale.
+        // O(1) render-batch index read: no `querySelectorAll` row scan. A row
+        // removed by entries/fold/route cleanup is already absent, and the
+        // `isConnected` guard covers the commit in between — never stale.
         const row = rowIndexRef.current.get(rowId) ?? null
         if (!row || !row.isConnected) continue
         const rect = row.getBoundingClientRect()
         if (rect.height <= 0) continue
         centers.push(snapGroupCoord(rect.top - contentRect.top + rect.height / 2))
       }
-      const spineX = snapGroupCoord(
-        textStart - NAV_GROUP_TEXT_GAP_PX - NAV_GROUP_SPINE_OFFSET_PX - run.lane * NAV_GROUP_LANE_STEP_PX
-      )
-      const { line: lineGeometry, nodes, middleNodes } = buildNavGroupNodes(centers)
+      plans.push({
+        spineX: snapGroupCoord(
+          textStart - NAV_GROUP_TEXT_GAP_PX - NAV_GROUP_SPINE_OFFSET_PX - run.lane * NAV_GROUP_LANE_STEP_PX
+        ),
+        line: group.querySelector<SVGLineElement>('[data-group-run-line]'),
+        geometry: buildNavGroupNodes(centers),
+        firstNode: group.querySelector<SVGCircleElement>('[data-group-run-node="first"]'),
+        lastNode: group.querySelector<SVGCircleElement>('[data-group-run-node="last"]'),
+        middleNodes: Array.from(group.querySelectorAll<SVGCircleElement>('[data-group-run-node="middle"]'))
+      })
+    }
+    // Write phase: attributes only, onto elements whose geometry is already read.
+    for (const plan of plans) {
+      const { line, geometry, firstNode, lastNode, spineX } = plan
       if (line) {
-        if (!lineGeometry) {
+        if (!geometry.line) {
           line.setAttribute('visibility', 'hidden')
         } else {
           line.setAttribute('visibility', 'visible')
           line.setAttribute('x1', `${spineX}`)
           line.setAttribute('x2', `${spineX}`)
-          line.setAttribute('y1', `${lineGeometry.y1}`)
-          line.setAttribute('y2', `${lineGeometry.y2}`)
+          line.setAttribute('y1', `${geometry.line.y1}`)
+          line.setAttribute('y2', `${geometry.line.y2}`)
         }
       }
       // One placement for every node of the run: the ends and the interior
@@ -739,64 +864,19 @@ const MessageOutline: FC<MessageOutlineProps> = ({
         node.setAttribute('cx', `${spineX}`)
         node.setAttribute('cy', `${cy}`)
       }
-      placeNode(firstNode, nodes[0])
-      placeNode(lastNode, nodes[1])
-      const middleNodeEls = Array.from(group.querySelectorAll<SVGCircleElement>('[data-group-run-node="middle"]'))
-      for (let i = 0; i < middleNodeEls.length; i++) placeNode(middleNodeEls[i], middleNodes[i])
+      placeNode(firstNode, geometry.nodes[0])
+      placeNode(lastNode, geometry.nodes[1])
+      for (let i = 0; i < plan.middleNodes.length; i++) placeNode(plan.middleNodes[i], geometry.middleNodes[i])
     }
   }, [groupRuns])
-  // Transient overlay tick across the expand/collapse switch: row heights
-  // interpolate for the switch's length, so the lines/nodes re-measure every frame
-  // until the rows settle at their target height — then the loop ends and
-  // static geometry writes nothing more. Reduced motion settles in the
-  // applied frame: measure once, no loop, no timer.
-  const stopGroupGeometryTick = useCallback(() => {
-    if (groupTickRef.current != null) {
-      cancelAnimationFrame(groupTickRef.current)
-      groupTickRef.current = null
-    }
-    if (groupSettleTimerRef.current) {
-      clearTimeout(groupSettleTimerRef.current)
-      groupSettleTimerRef.current = null
-    }
-  }, [])
-  const startGroupGeometryTick = useCallback(
-    (expandedTarget: boolean) => {
-      stopGroupGeometryTick()
-      updateGroupOverlay()
-      if (prefersReducedMotion()) return
-      if (groupRuns.length === 0) return
-      const targetHeight = expandedTarget ? ROW_HEIGHT_EXPANDED_PX : ROW_HEIGHT_COLLAPSED_PX
-      let done = false
-      const finish = () => {
-        if (done) return
-        done = true
-        stopGroupGeometryTick()
-        updateGroupOverlay()
-      }
-      groupSettleTimerRef.current = setTimeout(finish, GEOMETRY_SETTLE_FALLBACK_MS)
-      const tick = () => {
-        if (groupTickRef.current == null) return
-        updateGroupOverlay()
-        // Settle probe reads the index's live first row: no per-frame DOM
-        // scan. A detached probe falls back to the target height (settled).
-        const probe = rowOrderRef.current.find((candidate) => candidate.isConnected) ?? null
-        const rowHeight = probe ? probe.getBoundingClientRect().height : targetHeight
-        if (Math.abs(rowHeight - targetHeight) <= ROW_HEIGHT_SETTLE_TOLERANCE_PX) {
-          finish()
-          return
-        }
-        groupTickRef.current = requestAnimationFrame(tick)
-      }
-      groupTickRef.current = requestAnimationFrame(tick)
-    },
-    [groupRuns, stopGroupGeometryTick, updateGroupOverlay]
-  )
-  // Geometry follows layout: rows re-measure whenever the row list, the runs,
-  // or the switch state changes. The unmount cleanup below releases the tick.
+  // Geometry follows layout, never a frame: one measurement per commit that can
+  // move a row's content-space center — the row list, the runs, or the switch
+  // state. The collapsed rail's edge markers resolve in the same effect, so the
+  // two decorations read one layout instead of one each.
   useLayoutEffect(() => {
-    startGroupGeometryTick(expanded)
-  }, [expanded, entries, groupRuns, startGroupGeometryTick])
+    updateGroupOverlay()
+    updateOverflowEdges()
+  }, [expanded, entries, forkAfter, contextRowId, groupRuns, updateGroupOverlay, updateOverflowEdges])
 
   // Container-local follow: the outline's own scrollTop moves only for an
   // active row that is not fully visible inside the body. A row the reader can
@@ -918,54 +998,85 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   }, [scheduleResume, stopGeometryCompensation])
 
   /**
-   * Hold one row's on-screen position across an expand/collapse height switch.
+   * Read the reference the switch must hold, from the geometry the reader is
+   * looking at right now.
    *
-   * The switch re-lays out every row at once (12px + 2px gap <-> 24px + 4px
-   * gap) while a long list keeps the body at its capped height, so a retained
-   * scrollTop carries the row the reader is looking at out of the box, and the
-   * follow could only snap it back after the transition. Instead, take that
-   * row's position now — before the new geometry lands — and re-apply it on
-   * every frame of the transition: the row stays where it is drawn and the
-   * scroll offset absorbs the layout change. Geometry is read inside each frame
-   * callback, which measures the geometry that frame is about to paint, so the
-   * correction lands before the paint and no frame shows the drift.
+   * Called in the pointer handler, before the state change: the only place where
+   * the pre-switch geometry is still on screen.
+   */
+  const resolveSwitchAnchor = useCallback((): GeometryAnchor | null => {
+    const container = containerRef.current
+    if (!container) return null
+    // Indexed rows in document order: one filter over live refs, no DOM scan.
+    const anchorRows = rowOrderRef.current.filter((row) => row.isConnected)
+    const findIndexedRow = (id: string) => {
+      const candidate = rowIndexRef.current.get(id) ?? null
+      return candidate && candidate.isConnected ? candidate : null
+    }
+    return resolveGeometryAnchor(
+      container,
+      anchorRows,
+      findIndexedRow,
+      latestActiveIdRef.current,
+      followPausedRef.current
+    )
+  }, [])
+
+  /**
+   * Take the reference for a switch that is about to commit.
+   *
+   * It also drops any window the interrupted switch was holding, so a reversal
+   * never keeps correcting towards a reference the previous direction chose. The
+   * window itself opens at the commit (see the layout effect below), never here.
+   */
+  const captureSwitchAnchor = useCallback(() => {
+    stopGeometryCompensation(false)
+    pendingSwitchAnchorRef.current = { anchor: resolveSwitchAnchor() }
+  }, [resolveSwitchAnchor, stopGeometryCompensation])
+
+  /**
+   * Hold one row's on-screen position across the switch.
+   *
+   * The switch swaps the row list's geometry in one commit (the compact rail's
+   * 6px/3px pitches for the panel's 24px/4px, see `EXPAND_TRANSITION_MS`) while a
+   * long list keeps the body at its capped height, so a retained scrollTop would
+   * carry the row the reader is looking at out of the box and the follow could
+   * only snap it back afterwards. Instead, that row's pre-switch position
+   * (`captureSwitchAnchor`) is re-applied on every frame of the switch: the row
+   * stays where it is drawn and the scroll offset absorbs the layout change.
+   * Geometry is read inside each frame callback, which measures the geometry
+   * that frame is about to paint, so the correction lands before the paint and
+   * no frame shows the drift.
+   *
+   * This half runs in the layout effect of the commit that applies the new
+   * geometry — never in the handler that asked for it. A commit can land a
+   * frame or more after its event (React's batching, a busy main thread), and a
+   * window measured from the event would spend that delay out of its own length:
+   * it would end the compensation, and open the pointer/scrollbar gate, while
+   * the transition it is holding is still running. One clock — the switch's
+   * settle (`EXPAND_SETTLE_DELAY_MS`, the same constant the pointer gate and the
+   * scrollbar reveal share) — but started where the transition starts.
+   *
+   * What still moves the rows under the reader is the body's own capped-height
+   * animation, and that is over exactly when the switch settles, so the window
+   * is the switch's settle and not a clock of its own. It costs one row's rect
+   * per frame: the row list's own layout is never re-measured here.
    *
    * A reader who is at the end of the list has no row top to hold: the rows
-   * above the end are the ones growing, so this window holds the end's own
-   * distance to the box bottom instead (`resolveGeometryAnchor` picks that
-   * reference), and the anchored row's height still carries it to the settled
-   * geometry.
+   * above the end are the ones pushed toward that edge, so this window holds
+   * the end's own distance to the box bottom instead
+   * (`resolveGeometryAnchor` picks that reference).
    *
-   * It ends on the settled geometry — the anchored row reaches its expanded or
-   * collapsed height — not after a fixed wait: the render and the animation
-   * start after the event that caused them, so a wait measured from the event
-   * would stop the compensation while rows are still growing. The last frame
-   * corrects once more and hands the scroll back to the ordinary follow: for a
-   * row the compensation kept visible that follow writes nothing, and for one
-   * it could not hold (a list edge, a replaced row list) it reveals the row as
-   * usual. A paused browse still defers its reveal; a gesture or an unmount
-   * drops the compensation.
+   * The last frame corrects once more and hands the scroll back to the ordinary
+   * follow: for a row the compensation kept visible that follow writes nothing,
+   * and for one it could not hold (a list edge, a replaced row list) it reveals
+   * the row as usual. A paused browse still defers its reveal; a gesture or an
+   * unmount drops the compensation.
    */
-  const startGeometryCompensation = useCallback(
-    (expandedTarget: boolean) => {
+  const holdGeometryThroughSwitch = useCallback(
+    (anchor: GeometryAnchor | null) => {
       stopGeometryCompensation(false)
       const container = containerRef.current
-      // Indexed rows in document order: one filter over live refs, no DOM scan.
-      const anchorRows = rowOrderRef.current.filter((row) => row.isConnected)
-      const findIndexedRow = (id: string) => {
-        const candidate = rowIndexRef.current.get(id) ?? null
-        return candidate && candidate.isConnected ? candidate : null
-      }
-      const anchor = container
-        ? resolveGeometryAnchor(
-            container,
-            anchorRows,
-            findIndexedRow,
-            latestActiveIdRef.current,
-            followPausedRef.current
-          )
-        : null
-      const targetHeight = expandedTarget ? ROW_HEIGHT_EXPANDED_PX : ROW_HEIGHT_COLLAPSED_PX
       let done = false
       const finish = () => {
         if (done) return
@@ -999,11 +1110,13 @@ const MessageOutline: FC<MessageOutlineProps> = ({
         requestFollow(latestActiveIdRef.current)
         return
       }
-      // Safety net only: a restyled rail may never reach the target row height.
+      // The window is the switch's own settle: the body's capped-height
+      // animation is what still moves the rows, and it ends there. No second
+      // clock, and no row-height probe — the row geometry is already final.
       geometryTimerRef.current = setTimeout(() => {
         geometryTimerRef.current = null
         finish()
-      }, GEOMETRY_SETTLE_FALLBACK_MS)
+      }, EXPAND_SETTLE_DELAY_MS)
       // No body, or no scroll range (short list): there is nothing to compensate.
       if (!anchor || !container) return
       if (container.scrollHeight <= container.clientHeight + 1) return
@@ -1014,17 +1127,23 @@ const MessageOutline: FC<MessageOutlineProps> = ({
         const liveContainer = containerRef.current
         if (!liveContainer) return
         applyGeometryAnchor(liveContainer, state.anchor)
-        const rowHeight = state.anchor.row.isConnected ? state.anchor.row.getBoundingClientRect().height : targetHeight
-        if (Math.abs(rowHeight - targetHeight) <= ROW_HEIGHT_SETTLE_TOLERANCE_PX) {
-          finish()
-          return
-        }
         state.raf = requestAnimationFrame(tick)
       }
       state.raf = requestAnimationFrame(tick)
     },
     [requestFollow, stopGeometryCompensation, updateOverflowEdges]
   )
+
+  // The window opens at the commit, not at the event: the layout effect runs in
+  // the same frame the new row geometry is applied, which is where the
+  // transition starts and therefore where its settle is measured from. The
+  // pending capture is consumed here and nowhere else.
+  useLayoutEffect(() => {
+    const pending = pendingSwitchAnchorRef.current
+    if (!pending) return
+    pendingSwitchAnchorRef.current = null
+    holdGeometryThroughSwitch(pending.anchor)
+  }, [expanded, holdGeometryThroughSwitch])
 
   // Drag release anywhere releases the pause via the idle window; RAF, timers
   // and any compensation still in flight are cleaned up on unmount.
@@ -1037,7 +1156,6 @@ const MessageOutline: FC<MessageOutlineProps> = ({
       document.removeEventListener('pointerup', handlePointerUp)
       pendingFollowRef.current = false
       stopGeometryCompensation(false)
-      stopGroupGeometryTick()
       if (resumeTimerRef.current) {
         clearTimeout(resumeTimerRef.current)
         resumeTimerRef.current = null
@@ -1055,7 +1173,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
         scrollbarTimerRef.current = null
       }
     }
-  }, [scheduleResume, stopGeometryCompensation, stopGroupGeometryTick])
+  }, [scheduleResume, stopGeometryCompensation])
 
   // Reading-anchor follow: a changed anchor is always a follow intent (held
   // while the user browses, landed on resume). A row-list change is only
@@ -1121,8 +1239,16 @@ const MessageOutline: FC<MessageOutlineProps> = ({
       clearTimeout(collapseTimerRef.current)
       collapseTimerRef.current = null
     }
+    // Already open: this is a re-entry inside the grace margin, so the collapse
+    // is cancelled and no commit follows. There is no upcoming switch to wait
+    // for, and the transition still running is the one the window has to hold,
+    // so it is reopened here from the geometry on screen now.
+    if (latestExpandedRef.current) {
+      holdGeometryThroughSwitch(resolveSwitchAnchor())
+      return
+    }
+    captureSwitchAnchor()
     setExpanded(true)
-    startGeometryCompensation(true)
   }
 
   // Leaving only starts the collapse; the grace margin above is the travel
@@ -1130,13 +1256,16 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   // The collapse holds the same on-screen row instead of keeping a scroll
   // offset that only made sense at the expanded row heights, so the compact rail
   // ends up showing the row the reader was looking at rather than snapping it
-  // back afterwards.
+  // back afterwards. The reference is taken when the collapse really starts
+  // (the grace margin is travel time, not switch time) and the window opens at
+  // the commit that applies the compact geometry.
   const handleSurfaceMouseLeave = () => {
     if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current)
     collapseTimerRef.current = setTimeout(() => {
       collapseTimerRef.current = null
+      if (!latestExpandedRef.current) return
+      captureSwitchAnchor()
       setExpanded(false)
-      startGeometryCompensation(false)
     }, COLLAPSE_GRACE_MS)
   }
 
@@ -1449,14 +1578,16 @@ const MessageOutlineItemDot = styled.div<{ $level: number }>`
  * with a pop, and the row would lose the text's width while the panel measures
  * itself. Compact it is fully transparent, and the panel's own clip keeps it out
  * of the compact rail, so nothing about it is visible before its fade starts.
- * Handoff: collapsed the text fades out in 40ms; expanded it waits 40ms then
+ * Handoff: collapsed the text goes transparent in the commit itself — a 13px
+ * glyph fading inside a 6px clipped row paints cut letters for the whole fade,
+ * which is what the state switch must never show; expanded it waits 40ms then
  * fades over 140ms, so the dot and the text are never both clearly visible.
  */
 const MessageOutlineItemText = styled.div<{ $level: number; $miniLevel: number }>`
    overflow: hidden;
    color: var(--color-text-3);
    opacity: 0;
-   transition: opacity ${MARKER_FADE_OUT_MS}ms ease-out 0ms;
+   transition: none;
    padding: 2px 8px;
    padding-left: ${({ $level, $miniLevel }) => ($level - $miniLevel) * 8}px;
    font-size: 13px;
@@ -1465,6 +1596,14 @@ const MessageOutlineItemText = styled.div<{ $level: number; $miniLevel: number }
    text-overflow: ellipsis;
  `
 
+/**
+ * The compact tick row. Its height is static per state — 6px on the rail, 24px
+ * open (see `MessageOutlineBody`'s `data-expanded` rules) — and is swapped in
+ * the commit that flips `expanded` rather than animated: a per-row height
+ * transition would re-lay out the whole historical row list on every frame of
+ * the switch. The row keeps `overflow: hidden` so the tick slot, the text and
+ * the clip stay one box in both states.
+ */
 const MessageOutlineItem = styled.div<{ $active?: boolean; $major?: boolean }>`
    height: ${ROW_HEIGHT_COLLAPSED_PX}px;
    display: flex;
@@ -1472,7 +1611,6 @@ const MessageOutlineItem = styled.div<{ $active?: boolean; $major?: boolean }>`
    gap: 8px;
    flex-shrink: 0;
    overflow: hidden;
-   transition: height ${EXPAND_TRANSITION_MS}ms ease-out;
   &:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 1px;
@@ -1572,7 +1710,8 @@ const MessageOutlineContent = styled.div`
   width: max-content;
   position: relative;
   gap: ${COLLAPSED_ROW_GAP_PX}px;
-  transition: gap ${EXPAND_TRANSITION_MS}ms ease-out;
+  // Static per state (3px compact / 4px open): the switch swaps the gap in its
+  // own commit instead of interpolating a whole-list re-layout per frame.
   ${MessageOutlinePanel}[data-outline-interactive='blocked'] & {
     pointer-events: none;
   }
@@ -1607,10 +1746,12 @@ const MessageOutlineGroupOverlay = styled.svg`
  * centering one textless 1px rule at 60% of the usable width, with -2px top /
  * bottom margins so the block reads as one thin rule (4px effective + gaps =
  * 12px total) instead of a blank line. Collapsed it compresses to height 0
- * with -1px margins (0 extra beyond the ordinary row gap) on the same 180ms
- * ease-out as the rows; opacity follows the content handoff. The DOM stays
- * mounted so the switch reverses mid-flight. It is spacing, not a message row
- * — it carries no text, so it never takes part in width measurement.
+ * with -1px margins (0 extra beyond the ordinary row gap). Like the rows, its
+ * height and margins are static per state — swapped in the commit that flips
+ * `expanded`, never interpolated — while opacity follows the content handoff.
+ * The DOM stays mounted so the switch reverses mid-flight. It is spacing, not
+ * a message row — it carries no text, so it never takes part in width
+ * measurement.
  * Decorative only (`aria-hidden` at the render site); the neighboring message
  * row stays the navigation entry. Adjacent context+fork rows stack as two thin
  * rules with their own gap and are never merged, so boundary semantics stay
@@ -1628,11 +1769,8 @@ const MessageOutlineDividerRow = styled.div`
    overflow: hidden;
    pointer-events: none;
    opacity: 1;
-   transition:
-     height ${EXPAND_TRANSITION_MS}ms ease-out,
-     margin-top ${EXPAND_TRANSITION_MS}ms ease-out,
-     margin-bottom ${EXPAND_TRANSITION_MS}ms ease-out,
-     opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms;
+   // Opacity only: the geometry is static per state (see the block comment).
+   transition: opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms;
  `
 
 /**
@@ -1747,11 +1885,14 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
        padding ${EXPAND_TRANSITION_MS}ms ease-out,
        box-shadow ${EXPAND_TRANSITION_MS}ms ease-out,
        background-color 0s;
+     /* Static per state, no geometry transition: the whole row list is laid out
+        once here, in the commit that flips the expanded flag, and the switch then
+        only animates the container around it. */
      ${MessageOutlineContent} {
-       gap: 4px;
+       gap: ${EXPANDED_ROW_GAP_PX}px;
      }
      ${MessageOutlineItem} {
-       height: 24px;
+       height: ${ROW_HEIGHT_EXPANDED_PX}px;
      }
      ${MessageOutlineItemText} {
        opacity: 1;
@@ -1765,39 +1906,30 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
        opacity: 1;
        transition: opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms;
      }
+     // Divider geometry is static per state too; only its opacity is part of the
+     // handoff.
      ${MessageOutlineDividerRow} {
-       opacity: 1;
-       transition:
-         height ${EXPAND_TRANSITION_MS}ms ease-out,
-         margin-top ${EXPAND_TRANSITION_MS}ms ease-out,
-         margin-bottom ${EXPAND_TRANSITION_MS}ms ease-out,
-         opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms;
-     }
+      opacity: 1;
+      transition: opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms;
+    }
    }
-   &[data-expanded='false'] {
-     ${MessageOutlineDividerRow} {
-       height: 0;
-       margin-top: ${DIVIDER_ROW_MARGIN_COLLAPSED_PX}px;
-       margin-bottom: ${DIVIDER_ROW_MARGIN_COLLAPSED_PX}px;
-       opacity: 0;
-       transition:
-         height ${EXPAND_TRANSITION_MS}ms ease-out,
-         margin-top ${EXPAND_TRANSITION_MS}ms ease-out,
-         margin-bottom ${EXPAND_TRANSITION_MS}ms ease-out,
-         opacity ${MARKER_FADE_OUT_MS}ms ease-out 0ms;
-     }
-   }
+  &[data-expanded='false'] {
+    ${MessageOutlineDividerRow} {
+      height: 0;
+      margin-top: ${DIVIDER_ROW_MARGIN_COLLAPSED_PX}px;
+      margin-bottom: ${DIVIDER_ROW_MARGIN_COLLAPSED_PX}px;
+      opacity: 0;
+      transition: opacity ${MARKER_FADE_OUT_MS}ms ease-out 0ms;
+    }
+  }
    @media (prefers-reduced-motion: reduce) {
      transition: none;
      ${MessageOutlinePanel} {
        transition: none;
      }
-    ${MessageOutlineContent} {
-      transition: none;
-    }
-    ${MessageOutlineItem} {
-      transition: none;
-    }
+     // Rows and content carry no transition of their own any more (static
+     // geometry), so nothing to drop here: the container's width/height, the
+     // marker handoff and the divider opacity are what reduced motion settles.
     ${MessageOutlineItemText} {
       transition: none;
     }
