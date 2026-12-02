@@ -1,10 +1,16 @@
 import WindowControls from '@renderer/components/WindowControls'
 import type { Assistant, Topic } from '@renderer/types'
 import type { FC } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import styled from 'styled-components'
 
 import ChatBranchFloat from '../ChatBranchFloat'
 import ChatFloatingTools from '../ChatFloatingTools'
+import {
+  resolveTitlebarRightReserve,
+  TITLEBAR_RIGHT_FLOAT_TESTID,
+  TITLEBAR_RIGHT_RESERVE_VAR
+} from '../titlebarFloatLayout'
 
 interface Props {
   activeAssistant: Assistant
@@ -26,10 +32,56 @@ interface Props {
  * Layering: root sorts at z 6 — above the ChatCanvas content plane (z 0).
  * Inside the root the fade paints at z 1 and the two control floats at
  * z 10; the native window controls keep their own order.
+ *
+ * The row is one band of definite width, so the root also owns its horizontal
+ * budget: the room the right tool group really occupies is measured from that
+ * group's own box and published as --chat-titlebar-right-reserve for the left
+ * float to end at. That measurement never reads the crumb's rendered content,
+ * which is what keeps a folded path from shrinking the space it folds in.
  */
 const HeaderNavbar: FC<Props> = ({ activeAssistant, activeTopic, setActiveTopic }) => {
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  /**
+   * Publish the right group's reserved width before paint, and keep it current.
+   * The only inputs are the band's own box and the right float's box: the right
+   * group runs to the band's right edge through its native-control clearance,
+   * so its left edge alone says how much of the row it owns. Deliberately
+   * independent of anything the left float renders — the left float consumes
+   * this number, so it may never contribute to it.
+   */
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const rightFloat = root.querySelector<HTMLElement>(`[data-testid="${TITLEBAR_RIGHT_FLOAT_TESTID}"]`)
+    const allocate = (): void => {
+      const band = root.getBoundingClientRect()
+      const right = rightFloat?.getBoundingClientRect() ?? null
+      const reserve = resolveTitlebarRightReserve({
+        bandWidth: band.width,
+        rightFloatLeft: right ? right.left - band.left : null
+      })
+      if (reserve === null) {
+        root.style.removeProperty(TITLEBAR_RIGHT_RESERVE_VAR)
+        return
+      }
+      root.style.setProperty(TITLEBAR_RIGHT_RESERVE_VAR, `${reserve}px`)
+    }
+    allocate()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', allocate)
+      return () => window.removeEventListener('resize', allocate)
+    }
+    // A tool appearing in the right group, a sidebar resize or a window resize
+    // all land on one of these two boxes; nothing else may re-plan the row.
+    const observer = new ResizeObserver(() => allocate())
+    observer.observe(root)
+    if (rightFloat) observer.observe(rightFloat)
+    return () => observer.disconnect()
+  }, [])
+
   return (
-    <TitlebarRoot data-testid="chat-titlebar">
+    <TitlebarRoot ref={rootRef} data-testid="chat-titlebar">
       <Fade aria-hidden="true" />
       <ChatBranchFloat assistant={activeAssistant} activeTopic={activeTopic} setActiveTopic={setActiveTopic} />
       <ChatFloatingTools activeTopicId={activeTopic.id} />

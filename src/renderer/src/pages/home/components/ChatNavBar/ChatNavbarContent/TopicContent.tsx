@@ -239,8 +239,11 @@ const TopicContent = ({ activeTopic }: TopicContentProps) => {
   // A never-branched topic renders no branch UI here.
   if (!hasBranches) return null
 
+  // The row takes the float's whole definite width down its own chain: the
+  // float is allocated by the band (see resolveTitlebarRightReserve), so the
+  // path may never decide how much room the path gets.
   return (
-    <div className="flex min-w-0 items-center">
+    <div className="flex w-full min-w-0 items-center">
       {/* The branch selector trigger and breadcrumb in a segmented pill group */}
       {hasBranches ? (
         <BranchSegmentedGroup data-testid="branch-segmented-group">
@@ -311,6 +314,14 @@ const TopicContent = ({ activeTopic }: TopicContentProps) => {
 
 /**
  * Container uniting the branch button and the breadcrumb into a single segmented pill.
+ *
+ * Width comes from the row above (`w-full` + `flex: 1 1 0` + `min-width: 0`), so
+ * the breadcrumb's own rendered path cannot resize the box it is measured in.
+ * It declares no app-region: it spans the whole left area now, and a wide
+ * no-drag box would cut that area out of the window's drag region. The
+ * interactive leaves (the entry button and the crumb plate) carry their own
+ * no-drag instead, and the hit-transparent float above means blank pixels
+ * still reach the drag root.
  */
 const BranchSegmentedGroup = styled.div`
   display: flex;
@@ -318,9 +329,6 @@ const BranchSegmentedGroup = styled.div`
   min-width: 0;
   flex: 1 1 0;
   max-width: 100%;
-  // Non-draggable content row: only the top titlebar band drags; the branch
-  // entry/crumb buttons must never start a window drag.
-  -webkit-app-region: no-drag;
 `
 
 /**
@@ -335,8 +343,9 @@ const BranchIconButton = styled(Button)`
      justify-content: center;
      height: 26px;
      padding: 0 7px 0 9px;
-    // Interactive entry inside the draggable chat header: opt out so the
-    // click reaches the button instead of starting a window drag.
+    // Interactive entry inside the hit-transparent branch float: restore the
+    // hits the float gives up and keep the click out of the window drag.
+    pointer-events: auto;
     -webkit-app-region: no-drag;
     border: none;
      border-radius: 9999px 0 0 9999px;

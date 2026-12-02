@@ -15,13 +15,15 @@ import { chooseCrumbEntries, type CrumbEntry } from './branchTreeModel'
  *
  * Two boxes, two jobs:
  *
- * - the slot is the flex item between the branch entry and the tool group, so
- *   the path gets every pixel the row does not need elsewhere (no arbitrary cap
- *   of its own);
+ * - the slot is the flex item between the branch entry and the tool group. Its
+ *   width is allocated above it — the titlebar band publishes the room the right
+ *   tool group owns and every wrapper down to this slot passes that definite
+ *   width along — so the path gets every pixel the row does not need elsewhere,
+ *   and the path itself never decides how much room it gets;
  * - the plate inside it hugs the path — dark, rounded, thin bordered — and the
  *   current segment keeps its translucent green chip. Measuring the slot (never
- *   the plate) is what keeps the omission decision and the plate's own width
- *   from feeding back into each other.
+ *   the plate) keeps the omission decision and the plate's own width apart, which
+ *   only holds because the slot is allocated independently of what it renders.
  *
  * When the full path does not fit, whole middle segments are hidden
  * oldest-first (the most recent ancestors survive) and a single `…` marks the
@@ -50,8 +52,13 @@ interface BranchBreadcrumbProps {
   onSelect: (branchId: string | null) => void
 }
 
-/** Room the plate itself consumes: 6px inset on both sides plus its 1px border. */
-const CRUMB_CHROME_WIDTH = 14
+/** One crumb chip's horizontal padding — the measure layer renders the same box. */
+const SEGMENT_PADDING_X = 7
+/** The plate's own side insets. It carries no border, so these are all its chrome. */
+const PLATE_PADDING_LEFT = 8
+const PLATE_PADDING_RIGHT = 7
+/** Room the plate consumes around its path: its two side insets, nothing else. */
+const CRUMB_CHROME_WIDTH = PLATE_PADDING_LEFT + PLATE_PADDING_RIGHT
 /** Per-segment cap, mirrored by the measure layer so measurement matches rendering. */
 const SEGMENT_MAX_WIDTH = 140
 const CURRENT_MAX_WIDTH = 180
@@ -99,6 +106,10 @@ export const BranchBreadcrumb = ({ segments, fullLabel, segmentTestId, onSelect 
     setEntries((previous) => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next))
   }, [segments.length])
 
+  // `entries` deliberately survives a change of `segments`: the decision is made
+  // against the slot's allocated width, which no crumb list can shrink, so the
+  // stale list is replaced by the next measuring pass instead of holding the slot
+  // small. A reset here would only paper over a slot that decides its own size.
   useLayoutEffect(() => {
     layout()
   }, [layout, fullLabel, fontTick])
@@ -181,6 +192,9 @@ const Slot = styled.div`
   align-items: center;
   flex: 1 1 0;
   min-width: 0;
+  // Allocated by the row above, never by the path it holds. Its blank pixels
+  // stay hit-transparent: the titlebar drag root behind them keeps them.
+  pointer-events: none;
 `
 
 /**
@@ -197,7 +211,7 @@ const Plate = styled.div`
   max-width: 100%;
   height: 26px;
   min-width: 0;
-  padding: 0 7px 0 8px;
+  padding: 0 ${PLATE_PADDING_RIGHT}px 0 ${PLATE_PADDING_LEFT}px;
   border: none;
   border-radius: 0 9999px 9999px 0;
   ${frostedPillSurface}
@@ -206,6 +220,11 @@ const Plate = styled.div`
     inset -1px 0 0 0 rgba(255, 255, 255, 0.08),
     inset 0 -1px 0 0 rgba(255, 255, 255, 0.03);
   overflow: hidden;
+  // The plate is the pill's own hit target: the slot around it is
+  // hit-transparent, and this box — never wider than the pill — restores the
+  // hits without cutting the window's drag region anywhere else.
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 
   &::before {
     content: '';
@@ -239,7 +258,7 @@ const Segment = styled.button`
    flex: none;
    max-width: ${SEGMENT_MAX_WIDTH}px;
    min-width: 0;
-   padding: 1px 7px;
+   padding: 1px ${SEGMENT_PADDING_X}px;
    border: 0;
    border-radius: 9999px;
    background: none;
@@ -314,7 +333,9 @@ const Measure = styled.div`
   & > span {
     display: inline-block;
     box-sizing: border-box;
-    padding: 2px 6px;
+    // The same horizontal box as the rendered chip: one padding token, so a
+    // chip measures the width it really paints.
+    padding: 1px ${SEGMENT_PADDING_X}px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

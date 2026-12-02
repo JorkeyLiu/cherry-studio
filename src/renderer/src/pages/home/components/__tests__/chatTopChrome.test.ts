@@ -10,10 +10,11 @@
  *     NavbarIcon contract (other pages) is untouched.
  * (5) Composer overlay contract: message/composer planes share one measured
  *     tail inset; internal z ladder and inputbar bottom gap stay pinned.
- * (6) The positioning slots declare no pointer/app-region of their own (the
- *     drag root behind them stays effective); the visible plate is a
- *     hug-content 26px no-drag chip one level inside — never a
- *     full-band-height box with a background.
+ * (6) The right float is plateless with no pointer/app-region of its own (the
+ *     drag root behind it stays effective) while the visible plate is a
+ *     hug-content 26px no-drag chip one level inside — never a full-band-height
+ *     box with a background. The left float fills the band's allocated free
+ *     area, so it is hit-transparent instead and hands its hits to the pill.
  * (7) Sidebar bottom search moved to the right tool group, the duplicate
  *     new-topic entry is gone, the utility row renders only while an update
  *     is actionable, no sidebar re-open entry lives in the right group, and
@@ -58,6 +59,10 @@ const backToBottomSrc = () => fs.readFileSync('src/renderer/src/pages/home/Messa
 const messageOutlineSrc = () => fs.readFileSync('src/renderer/src/pages/home/Messages/MessageOutline.tsx', 'utf8')
 const topicSegmentLineSrc = () => fs.readFileSync('src/renderer/src/pages/home/Messages/TopicSegmentLine.tsx', 'utf8')
 const trashSrc = () => fs.readFileSync('src/renderer/src/pages/home/Tabs/components/TopicTrashPanel.tsx', 'utf8')
+const topicContentSrc = () =>
+  fs.readFileSync('src/renderer/src/pages/home/components/ChatNavBar/ChatNavbarContent/TopicContent.tsx', 'utf8')
+const crumbSrc = () =>
+  fs.readFileSync('src/renderer/src/pages/home/Messages/branchSelector/BranchBreadcrumb.tsx', 'utf8')
 const responsiveCssSrc = () => fs.readFileSync('src/renderer/src/assets/styles/responsive.css', 'utf8')
 
 /** Strip `//` line comments so prose may name a token without asserting it. */
@@ -190,15 +195,77 @@ describe('chat top-chrome layout contracts', () => {
     expect(rightSlot).not.toMatch(/border/)
     expect(rightSlot).not.toMatch(/pointer-events:/)
     expect(rightSlot).not.toMatch(/app-region:/)
-    // The left slot stays plateless too, with no child pointer recovery.
+    // The left float fills the band's allocated free area, so it is
+    // hit-transparent (blank pixels belong to the drag root) and ends at the
+    // row's reserve — never at a width of its own or a share of the window.
     const leftSlot = styledBlock(floats, 'export const TitlebarFloatLeft')
     expect(leftSlot).not.toMatch(/background:/)
-    expect(leftSlot).not.toMatch(/pointer-events:/)
+    expect(leftSlot).toMatch(/pointer-events:\s*none/)
+    expect(leftSlot).toMatch(/TITLEBAR_RIGHT_RESERVE_VAR/)
+    expect(leftSlot).not.toMatch(/right:\s*\d/)
+    expect(leftSlot).not.toMatch(/vw|vh|%/)
     expect(leftSlot).not.toMatch(/app-region:/)
     // The visible right plate keeps the tight local tool variant.
     const rightChip = styledBlock(floats, 'export const TitlebarChipRight')
     expect(rightChip).toMatch(/navbar-tools-right/)
     expect(rightChip).toMatch(/width:\s*16px/)
+  })
+
+  it('(13) the row allocates the left float from the right group’s own box, never from the rendered path', () => {
+    const overlay = codeOnly(overlaySrc())
+    // The band measures the two boxes it owns and publishes one reserve for the
+    // row, before the first paint and on any change to either box.
+    expect(overlay).toMatch(/resolveTitlebarRightReserve/)
+    expect(overlay).toMatch(/TITLEBAR_RIGHT_FLOAT_TESTID/)
+    expect(overlay).toMatch(/setProperty\(TITLEBAR_RIGHT_RESERVE_VAR/)
+    expect(overlay).toMatch(/getBoundingClientRect/)
+    expect(overlay).toMatch(/ResizeObserver/)
+    expect(overlay).toMatch(/useLayoutEffect/)
+    // The allocation is a measurement of real space: no window fraction and no
+    // hardcoded band width stands in for it.
+    expect(overlay).not.toMatch(/innerWidth/)
+    // The right float stays a hug-content, plateless slot; it only gains the
+    // test id the allocation measures, and only as a DOM attribute.
+    const floats = floatsSrc()
+    expect(floats).toMatch(/'data-testid': TITLEBAR_RIGHT_FLOAT_TESTID/)
+    expect(floats).toMatch(/styled\.div\.attrs\(rightSlotAttrs\)/)
+    expect(styledBlock(floats, 'export const TitlebarFloatRight')).not.toMatch(/width:/)
+    // The definite width travels down the row: the wrapper fills the float, and
+    // the pill group and the crumb slot flex inside it without content sizing.
+    const topic = topicContentSrc()
+    expect(topic).toMatch(/className="flex w-full min-w-0 items-center"/)
+    const group = styledBlock(topic, 'const BranchSegmentedGroup')
+    expect(group).toMatch(/flex:\s*1 1 0/)
+    expect(group).toMatch(/min-width:\s*0/)
+    // Only the interactive leaves opt out of window drag: the group spans the
+    // whole left area now, and a wide no-drag box would cut the drag region.
+    expect(group).not.toMatch(/app-region/)
+    const entry = styledBlock(topic, 'const BranchIconButton')
+    expect(entry).toMatch(/pointer-events:\s*auto/)
+    expect(entry).toMatch(/-webkit-app-region:\s*no-drag/)
+
+    // Hits follow the pill, not its allocation: the crumb slot is
+    // hit-transparent and the plate restores exactly its own box.
+    const crumb = crumbSrc()
+    const slot = styledBlock(crumb, 'const Slot')
+    expect(slot).toMatch(/flex:\s*1 1 0/)
+    expect(slot).toMatch(/min-width:\s*0/)
+    expect(slot).toMatch(/pointer-events:\s*none/)
+    const plate = styledBlock(crumb, 'const Plate')
+    expect(plate).toMatch(/pointer-events:\s*auto/)
+    expect(plate).toMatch(/-webkit-app-region:\s*no-drag/)
+    expect(plate).toMatch(/width:\s*max-content/)
+
+    // One token per real box: the plate's chrome derives from its own side
+    // insets and the measure layer renders the chips' own padding, so a chip is
+    // measured as the width it paints (no 14-vs-15 or 6-vs-7 drift).
+    expect(crumb).toMatch(/const CRUMB_CHROME_WIDTH = PLATE_PADDING_LEFT \+ PLATE_PADDING_RIGHT/)
+    expect(crumb).toMatch(/const SEGMENT_PADDING_X = 7/)
+    const segment = styledBlock(crumb, 'const Segment')
+    expect(segment).toMatch(/padding:\s*1px \$\{SEGMENT_PADDING_X\}px/)
+    expect(styledBlock(crumb, 'const Measure')).toMatch(/padding:\s*1px \$\{SEGMENT_PADDING_X\}px/)
+    expect(crumb).not.toMatch(/padding:\s*1px 7px/)
+    expect(crumb).not.toMatch(/padding:\s*2px 6px/)
   })
 
   it('(7) sidebar search moved to the right group; utility row renders only for an actionable update', () => {
