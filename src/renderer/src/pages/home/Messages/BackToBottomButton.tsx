@@ -65,6 +65,7 @@ const BackToBottomButton: FC<BackToBottomButtonProps> = ({ onScrollToBottom, con
   const { t } = useTranslation()
   const [isAtBottom, setIsAtBottom] = useState(true)
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const frameRef = useRef<number | null>(null)
 
   const resolveContainer = useCallback((): HTMLElement | null => {
     const fromRef = containerRef?.current ?? null
@@ -72,7 +73,12 @@ const BackToBottomButton: FC<BackToBottomButtonProps> = ({ onScrollToBottom, con
     return document.getElementById('messages')
   }, [containerRef])
 
-  const refresh = useCallback(() => {
+  /**
+   * Synchronous geometry read. Only the mount path calls this directly, so the
+   * first committed render is already correct; every later trigger goes
+   * through the queued frame below.
+   */
+  const readNow = useCallback(() => {
     const metrics = readContainerMetrics(resolveContainer())
     if (metrics === null) return
     setIsAtBottom((prev) => {
@@ -81,28 +87,51 @@ const BackToBottomButton: FC<BackToBottomButtonProps> = ({ onScrollToBottom, con
     })
   }, [resolveContainer])
 
+  /**
+   * Coalesce scroll / resize / mutation into at most one pending frame. The
+   * frame callback re-reads the container, so a burst in one frame costs ONE
+   * read of the settled geometry (latest scrollTop / scrollHeight /
+   * clientHeight) instead of one read per event. A frame is armed only by a
+   * real trigger and disarmed after it runs or on cleanup — never polled.
+   */
+  const scheduleRefresh = useCallback(() => {
+    if (frameRef.current !== null) return
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null
+      readNow()
+    })
+  }, [readNow])
+
   useEffect(() => {
-    refresh()
+    // Mount read stays synchronous: the initial bottom state must not be
+    // wrong while the first queued frame waits to be served.
+    readNow()
     const container = resolveContainer()
     if (!container) return
-    const onScroll = (): void => refresh()
+    const onScroll = (): void => scheduleRefresh()
     container.addEventListener('scroll', onScroll, { passive: true })
     let resizeObserver: ResizeObserver | null = null
     try {
-      resizeObserver = new ResizeObserver(() => refresh())
+      resizeObserver = new ResizeObserver(() => scheduleRefresh())
       resizeObserver.observe(container)
     } catch {
       resizeObserver = null
     }
     let mutationObserver: MutationObserver | null = null
     try {
-      mutationObserver = new MutationObserver(() => refresh())
+      mutationObserver = new MutationObserver(() => scheduleRefresh())
       mutationObserver.observe(container, { childList: true, subtree: true, characterData: true })
     } catch {
       mutationObserver = null
     }
     return () => {
       container.removeEventListener('scroll', onScroll)
+      // Cancel the pending frame before it can write state: unmount must
+      // neither setState nor leave a queued callback behind.
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+      }
       try {
         resizeObserver?.disconnect()
       } catch {}
@@ -110,7 +139,7 @@ const BackToBottomButton: FC<BackToBottomButtonProps> = ({ onScrollToBottom, con
         mutationObserver?.disconnect()
       } catch {}
     }
-  }, [refresh, resolveContainer])
+  }, [readNow, resolveContainer, scheduleRefresh])
 
   // Newest-bottom semantics: the physical gate alone cannot decide. A
   // historical window whose lower edge sits at scrollTop 0 still has newer

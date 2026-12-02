@@ -13,6 +13,42 @@ const connectedSpan = (text: string) => {
   return span
 }
 
+/** Count DOM reads so "untouched" completed units are observable, not timed. */
+const trackedSpan = (text: string) => {
+  const span = connectedSpan(text)
+  const reads = { connected: 0, display: 0, text: 0 }
+  Object.defineProperty(span, 'isConnected', {
+    configurable: true,
+    get() {
+      reads.connected += 1
+      return true
+    }
+  })
+  const display = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'display')!
+  Object.defineProperty(span.style, 'display', {
+    configurable: true,
+    get() {
+      reads.display += 1
+      return display.get!.call(span.style) as string
+    },
+    set(value: string) {
+      display.set!.call(span.style, value)
+    }
+  })
+  const textContent = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!
+  Object.defineProperty(span, 'textContent', {
+    configurable: true,
+    get() {
+      reads.text += 1
+      return textContent.get!.call(span) as string
+    },
+    set(value: string) {
+      textContent.set!.call(span, value)
+    }
+  })
+  return { span, reads }
+}
+
 describe('reveal registry DOM projection', () => {
   afterEach(() => {
     document.body.replaceChildren()
@@ -136,5 +172,88 @@ describe('reveal registry DOM projection', () => {
     const incremental = connectedSpan('next')
     registry.register({}, incremental, { text: 'next', start: 14, end: 18 })
     expect(incremental.style.display).toBe('none')
+  })
+
+  it('does not revisit a fully displayed unit on later frames', () => {
+    const registry = new RevealRegistry()
+    const done = trackedSpan('abcd')
+    const partial = trackedSpan('efgh')
+    registry.register({}, done.span, { text: 'abcd', start: 0, end: 4 })
+    registry.register({}, partial.span, { text: 'efgh', start: 4, end: 8 })
+
+    registry.project(6)
+    expect(done.span.style.display).toBe('contents')
+    expect(partial.span.textContent).toBe('ef')
+    const before = { ...done.reads }
+
+    registry.project(7)
+    registry.project(8)
+    expect(done.reads.connected).toBe(before.connected)
+    expect(done.reads.display).toBe(before.display)
+    expect(done.reads.text).toBe(before.text)
+  })
+
+  it('initializes an updated unit from the last boundary without hiding shown text', () => {
+    const registry = new RevealRegistry()
+    const span = connectedSpan('abcdef')
+    const key = {}
+    registry.register(key, span, { text: 'abcdef', start: 0, end: 6 })
+    registry.project(4)
+    expect(span.textContent).toBe('abcd')
+    expect(span.style.display).toBe('contents')
+
+    // Same DOM identity, grown text from a new parsed snapshot.
+    registry.register(key, span, { text: 'abcdefghij', start: 0, end: 10 })
+    expect(span.style.display).toBe('contents')
+    expect(span.textContent).toBe('abcd')
+    registry.project(6)
+    expect(span.textContent).toBe('abcdef')
+  })
+
+  it('rebuilds active units on a backwards cursor and resets accurately', () => {
+    const registry = new RevealRegistry()
+    const a = connectedSpan('abcd')
+    const b = connectedSpan('efgh')
+    const c = connectedSpan('ijkl')
+    registry.register({}, a, { text: 'abcd', start: 0, end: 4 })
+    registry.register({}, b, { text: 'efgh', start: 4, end: 8 })
+    registry.register({}, c, { text: 'ijkl', start: 8, end: 12 })
+
+    registry.project(10)
+    expect(a.textContent).toBe('abcd')
+    expect(b.textContent).toBe('efgh')
+    expect(c.textContent).toBe('ij')
+
+    registry.project(2)
+    expect(a.textContent).toBe('ab')
+    expect(b.style.display).toBe('none')
+    expect(c.style.display).toBe('none')
+
+    registry.project(12)
+    expect(a.textContent).toBe('abcd')
+    expect(b.textContent).toBe('efgh')
+    expect(c.textContent).toBe('ijkl')
+  })
+
+  it('keeps registration for terminal reveal and late changed registration without hiding', () => {
+    const registry = new RevealRegistry()
+    const early = connectedSpan('early')
+    registry.register({}, early, { text: 'early', start: 0, end: 5 })
+    registry.project(3)
+    registry.revealAll()
+    expect(early.textContent).toBe('early')
+
+    const late = connectedSpan('late tail')
+    registry.register({}, late, { text: 'late tail', start: 5, end: 14 })
+    expect(late.style.display).toBe('contents')
+    expect(late.textContent).toBe('late tail')
+
+    // Incremental projection resumes: both units follow the boundary again.
+    registry.project(0)
+    expect(early.style.display).toBe('none')
+    expect(late.style.display).toBe('none')
+    registry.project(9)
+    expect(early.textContent).toBe('early')
+    expect(late.textContent).toBe('late')
   })
 })

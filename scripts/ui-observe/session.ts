@@ -205,6 +205,11 @@ export async function runObservationSession(options: ObservationSessionOptions):
         mockPort,
         outputDir: options.outputDir
       },
+      // Same-process typed handle: no new IPC/HTTP seam and no global config.
+      mockControl: {
+        setSyntheticStream: (config) => mockServer.setSyntheticStream(config),
+        clearSyntheticStream: () => mockServer.clearSyntheticStream()
+      },
       capture: async (name) => {
         const artifactPath = artifactResolver('png', name)
         await mainWindow.screenshot({ path: artifactPath })

@@ -22,7 +22,7 @@ import rehypeScalableSvg from './plugins/rehypeScalableSvg'
 import remarkDisableConstructs from './plugins/remarkDisableConstructs'
 import { createRevealComponents } from './revealComponents'
 import { RevealRegistry } from './revealRegistry'
-import { buildGraphemeIndex } from './revealStream'
+import { appendGraphemeIndex, buildGraphemeIndex, type GraphemeIndex } from './revealStream'
 import { useStreamingReveal } from './useStreamingReveal'
 
 const ALLOWED_ELEMENTS =
@@ -155,7 +155,16 @@ const MarkdownBody: FC<MarkdownBodyProps> = memo(
       () => createRevealComponents(revealRegistry, blockId, hasStyle),
       [blockId, hasStyle, revealRegistry]
     )
-    const graphemeIndex = useMemo(() => buildGraphemeIndex(messageContent), [messageContent])
+    // Per-component index cache: identical text reuses the same object, a
+    // prefix append only re-segments the tail, and a non-prefix rewrite builds
+    // fresh. The ref dies with MarkdownBody, so no index leaks across blocks.
+    const graphemeIndexRef = useRef<GraphemeIndex | null>(null)
+    const graphemeIndex = useMemo(() => {
+      const previous = graphemeIndexRef.current
+      const next = previous ? appendGraphemeIndex(previous, messageContent) : buildGraphemeIndex(messageContent)
+      graphemeIndexRef.current = next
+      return next
+    }, [messageContent])
     useStreamingReveal({
       active: isStreaming,
       index: graphemeIndex,

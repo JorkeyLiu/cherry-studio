@@ -2,12 +2,26 @@ import { describe, expect, it } from 'vitest'
 
 import {
   advanceRevealCursor,
+  appendGraphemeIndex,
   buildGraphemeIndex,
   createRevealCursorState,
   DEFAULT_REVEAL_TIMING,
   graphemeOffset,
+  type GraphemeSegmenter,
   noteRevealTarget
 } from '../revealStream'
+
+/** Segmenter that records every string it was asked to segment. */
+const recordingSegmenter = () => {
+  const calls: string[] = []
+  const segmenter: GraphemeSegmenter = {
+    segment(input: string) {
+      calls.push(input)
+      return new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(input)
+    }
+  }
+  return { calls, segmenter }
+}
 
 describe('streaming reveal cursor', () => {
   it('segments grapheme clusters and slices only at safe boundaries', () => {
@@ -93,5 +107,76 @@ describe('streaming reveal cursor', () => {
     state = noteRevealTarget(state, 10, 16)
     const advanced = advanceRevealCursor(state, 32)
     expect(advanced.state.cursor).toBe(10)
+  })
+})
+
+describe('append-only grapheme index', () => {
+  it('returns the same index for identical text without segmenting', () => {
+    const index = buildGraphemeIndex('already built')
+    const { calls, segmenter } = recordingSegmenter()
+    expect(appendGraphemeIndex(index, index.source, segmenter)).toBe(index)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('equals a full segmenter index for every one-code-unit prefix', () => {
+    const sources = [
+      'plain ascii words here',
+      'e\u0301 and e\u0301\u0301',
+      'a👩\u200d💻b 👨\u200d👩\u200d👧\u200d👦',
+      '\uD83C\uDDFA\uD83C\uDDF8 \uD83C\uDDEF\uD83C\uDDF5 flags',
+      'line\r\nnext\r\nstop',
+      '👍\uD83C\uDFFD skin',
+      'a\u0915\u094D\u0937\u093F b',
+      'x\uD83D\uDE80y\uD83D\uDE80z'
+    ]
+    for (const source of sources) {
+      let index = buildGraphemeIndex('')
+      for (let length = 1; length <= source.length; length++) {
+        const prefix = source.slice(0, length)
+        index = appendGraphemeIndex(index, prefix)
+        const full = buildGraphemeIndex(prefix)
+        expect(index.boundaries, `${JSON.stringify(source)} prefix=${length}`).toEqual(full.boundaries)
+        expect(index.source).toBe(prefix)
+        expect(index.length).toBe(full.length)
+      }
+      expect(index.boundaries).toEqual(buildGraphemeIndex(source).boundaries)
+    }
+  })
+
+  it('keeps a suffix ending in half a surrogate pair equal to the full current text', () => {
+    const hasLoneSurrogate = (value: string) =>
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)
+    const rocket = '\uD83D\uDE80'
+    const half = `text ${rocket.slice(0, 1)}`
+    const whole = `text ${rocket} tail`
+
+    const index = buildGraphemeIndex(half)
+    const appended = appendGraphemeIndex(index, whole)
+    expect(appended.boundaries).toEqual(buildGraphemeIndex(whole).boundaries)
+    expect(appended.source).toBe(whole)
+    for (const offset of appended.boundaries) {
+      expect(hasLoneSurrogate(whole.slice(0, offset))).toBe(false)
+    }
+  })
+
+  it('segments only a short tail when a prefix append extends a large document', () => {
+    const doc = 'a'.repeat(5000)
+    const index = buildGraphemeIndex(doc)
+    const { calls, segmenter } = recordingSegmenter()
+    const appended = appendGraphemeIndex(index, `${doc}x`, segmenter)
+
+    expect(appended.boundaries).toEqual(buildGraphemeIndex(`${doc}x`).boundaries)
+    expect(calls.length).toBeGreaterThan(0)
+    // No call re-segments the whole document; work stays at the tail.
+    for (const call of calls) expect(call.length).toBeLessThan(32)
+  })
+
+  it('rebuilds from scratch on a non-prefix rewrite', () => {
+    const index = buildGraphemeIndex('abcdef')
+    const { calls, segmenter } = recordingSegmenter()
+    const rewritten = appendGraphemeIndex(index, 'zzz-abc', segmenter)
+
+    expect(rewritten.boundaries).toEqual(buildGraphemeIndex('zzz-abc').boundaries)
+    expect(calls).toEqual(['zzz-abc'])
   })
 })

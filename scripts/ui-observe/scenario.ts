@@ -16,9 +16,18 @@ import type { ElectronApplication, Page } from '@playwright/test'
 import * as fs from 'fs'
 import * as path from 'path'
 
+import type { MockServerHandle } from '../../tests/e2e/fixtures/mock-openai-server'
+/**
+ * Optional in-process control of the session-owned mock server. No IPC/HTTP
+ * seam: the scenario module and the mock handle live in the same process.
+ */
+export interface ObservationMockControl {
+  setSyntheticStream: MockServerHandle['setSyntheticStream']
+  clearSyntheticStream: MockServerHandle['clearSyntheticStream']
+}
+
 /** Session metadata handed to every scenario (LOCK-OBS-003 disposable contract). */
 export interface ObservationSessionMetadata {
-  /** Unique disposable profile dir passed to Electron via --user-data-dir. */
   userDataDir: string
   /** Runtime appDataPath asserted to exactly equal `userDataDir`. */
   runtimeAppDataPath: string
@@ -50,6 +59,8 @@ export interface ObservationContext {
    * sanitized and deduplicated; returns the absolute path of the written file.
    */
   writeText(name: string, content: string): Promise<string>
+  /** Optional session-owned mock control; absent when no server is active. */
+  mockControl?: ObservationMockControl
 }
 
 /** A validated observation scenario. */

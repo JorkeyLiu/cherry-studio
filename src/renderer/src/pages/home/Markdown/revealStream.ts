@@ -15,6 +15,101 @@ export interface GraphemeIndex {
   length: number
 }
 
+/** The only `Intl.Segmenter` surface the index builder needs (injectable in tests). */
+export interface GraphemeSegmenter {
+  segment(input: string): Iterable<{ index: number }>
+}
+
+const createDefaultSegmenter = (): GraphemeSegmenter | null => {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    return new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  }
+  return null
+}
+
+/** Grapheme starts of `source`, including `0` and `source.length`. */
+const segmentBoundaries = (source: string, segmenter: GraphemeSegmenter | null): number[] => {
+  const boundaries: number[] = []
+  if (segmenter) {
+    for (const segment of segmenter.segment(source)) boundaries.push(segment.index)
+  } else {
+    for (let offset = 0; offset < source.length; ) {
+      boundaries.push(offset)
+      const codePoint = source.codePointAt(offset) ?? 0
+      offset += codePoint > 0xffff ? 2 : 1
+    }
+  }
+  boundaries.push(source.length)
+  return boundaries
+}
+
+const sameBoundaries = (left: number[], right: number[]): boolean => {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+/** Build a reusable grapheme index for one document snapshot. */
+export function buildGraphemeIndex(source: string, segmenter?: GraphemeSegmenter | null): GraphemeIndex {
+  const actual = segmenter === undefined ? createDefaultSegmenter() : segmenter
+  const boundaries = segmentBoundaries(source, actual)
+  return { source, boundaries, length: boundaries.length - 1 }
+}
+
+/**
+ * Reuse an index when a snapshot only appends to the previous source.
+ *
+ * Identical text returns the very same object (zero segmentation). A non-prefix
+ * rewrite builds a fresh full index, so nothing outlives its block/message.
+ * For a prefix append, segmentation starts at the last grapheme and covers only
+ * a short tail. A second run carrying one grapheme of left context verifies the
+ * restart is still a real boundary and that both runs agree from there; when a
+ * combining mark, ZWJ, regional-indicator pair, CRLF, skin-tone modifier, Indic
+ * conjunct or a completed surrogate pair changed an earlier boundary, the
+ * overlap widens one grapheme at a time and the extreme case re-segments the
+ * whole source. The result always equals `buildGraphemeIndex(source)`.
+ *
+ * Immutability is kept: a fresh boundary array is produced and the stable
+ * prefix is copied (O(n) in grapheme count). The gain is avoiding a repeated
+ * full Intl.Segmenter pass, not an O(delta) array claim. Never slices a broken
+ * surrogate: boundaries always come from a complete segmenter run.
+ */
+export function appendGraphemeIndex(
+  previous: GraphemeIndex,
+  source: string,
+  segmenter?: GraphemeSegmenter | null
+): GraphemeIndex {
+  if (source === previous.source) return previous
+  if (!source.startsWith(previous.source)) return buildGraphemeIndex(source, segmenter)
+
+  const actual = segmenter === undefined ? createDefaultSegmenter() : segmenter
+
+  for (let start = Math.max(0, previous.length - 1); start >= 0; start--) {
+    const restartOffset = previous.boundaries[start] ?? 0
+    const boundaries = segmentBoundaries(source.slice(restartOffset), actual).map((offset) => restartOffset + offset)
+
+    // Starting at offset 0 already re-segments the whole document.
+    if (start === 0) return { source, boundaries, length: boundaries.length - 1 }
+
+    // A run that begins at a boundary loses the left context UAX #29 uses for
+    // ZWJ, Indic and regional-indicator clusters. Re-segment one grapheme
+    // earlier: the restart must still be a boundary there and both runs must
+    // agree from the restart onward, otherwise widen conservatively.
+    const contextOffset = previous.boundaries[start - 1] ?? 0
+    const withContext = segmentBoundaries(source.slice(contextOffset), actual).map((offset) => contextOffset + offset)
+    if (!withContext.includes(restartOffset)) continue
+    const fromRestart = withContext.filter((offset) => offset >= restartOffset)
+    if (!sameBoundaries(fromRestart, boundaries)) continue
+
+    const prefix = previous.boundaries.slice(0, start)
+    return { source, boundaries: prefix.concat(boundaries), length: prefix.length + boundaries.length - 1 }
+  }
+
+  return buildGraphemeIndex(source, actual)
+}
+
 export interface RevealCursorState {
   cursor: number
   target: number
@@ -40,25 +135,6 @@ const MIN_RATE = 0.12
 const MAX_RATE = 2
 
 const clampRate = (value: number) => Math.min(MAX_RATE, Math.max(MIN_RATE, value))
-
-/** Build a reusable grapheme index once per document snapshot. */
-export function buildGraphemeIndex(source: string): GraphemeIndex {
-  const boundaries: number[] = []
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    for (const segment of segmenter.segment(source)) {
-      boundaries.push(segment.index)
-    }
-  } else {
-    for (let offset = 0; offset < source.length; ) {
-      boundaries.push(offset)
-      const codePoint = source.codePointAt(offset) ?? 0
-      offset += codePoint > 0xffff ? 2 : 1
-    }
-  }
-  boundaries.push(source.length)
-  return { source, boundaries, length: boundaries.length - 1 }
-}
 
 /** Code-unit boundary for a grapheme cursor; always safe to slice at. */
 export function graphemeOffset(index: GraphemeIndex, cursor: number): number {

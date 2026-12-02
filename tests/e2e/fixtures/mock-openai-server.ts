@@ -13,11 +13,100 @@
  * streamed word-by-word with an inter-chunk delay so the spec has a real
  * interaction window while the response is still streaming. This is opt-in and
  * deterministic; no existing spec uses the marker.
+ *
+ * Diagnostic synthetic-stream seam: a scenario in the same process may opt a
+ * marker into an exact answer / fixed chunks / fixed delay on THIS server
+ * instance only. The default echo routes are untouched, and the config is
+ * cleared on explicit release, server close, and `stopMockServer()`.
  */
+import type { Server } from 'http'
 import * as http from 'http'
 
 import { createMonotonicRequestLog } from '../../../src/main/test-utils/monotonicRequestLog'
 
+export const SYNTHETIC_STREAM_LIMITS = {
+  maxMarkerLength: 128,
+  maxAnswerLength: 32000,
+  maxChunkSize: 256,
+  maxChunkDelayMs: 1000
+} as const
+
+/**
+ * Bounded opt-in synthetic streaming spec. Detection is exact to this marker;
+ * every other request keeps the long-standing deterministic echo routes.
+ */
+export interface SyntheticStreamConfig {
+  marker: string
+  answer: string
+  chunkSize: number
+  chunkDelayMs: number
+}
+
+/** Typed seam for the in-process owner of one mock server instance. */
+export interface MockServerHandle extends MockServerPort {
+  setSyntheticStream(config: SyntheticStreamConfig): void
+  clearSyntheticStream(): void
+}
+
+export function normalizeSyntheticStreamConfig(config: SyntheticStreamConfig): SyntheticStreamConfig {
+  if (!config || typeof config !== 'object') throw new Error('synthetic stream config must be an object')
+  const { marker, answer, chunkSize, chunkDelayMs } = config
+  if (!/^[A-Za-z0-9_-]{4,128}$/.test(marker)) {
+    throw new Error('synthetic stream marker must be 4-128 [A-Za-z0-9_-] characters')
+  }
+  if (typeof answer !== 'string' || answer.length === 0 || answer.length > SYNTHETIC_STREAM_LIMITS.maxAnswerLength) {
+    throw new Error(`synthetic stream answer must be 1-${SYNTHETIC_STREAM_LIMITS.maxAnswerLength} characters`)
+  }
+  if (!Number.isSafeInteger(chunkSize) || chunkSize < 1 || chunkSize > SYNTHETIC_STREAM_LIMITS.maxChunkSize) {
+    throw new Error(`synthetic stream chunkSize must be an integer in 1-${SYNTHETIC_STREAM_LIMITS.maxChunkSize}`)
+  }
+  if (
+    !Number.isSafeInteger(chunkDelayMs) ||
+    chunkDelayMs < 0 ||
+    chunkDelayMs > SYNTHETIC_STREAM_LIMITS.maxChunkDelayMs
+  ) {
+    throw new Error(`synthetic stream chunkDelayMs must be an integer in 0-${SYNTHETIC_STREAM_LIMITS.maxChunkDelayMs}`)
+  }
+  return { marker, answer, chunkSize, chunkDelayMs }
+}
+
+interface ActiveSyntheticStream {
+  config: SyntheticStreamConfig
+  chunks: Array<Record<string, unknown>>
+}
+
+function buildSyntheticChunks(config: SyntheticStreamConfig): ActiveSyntheticStream {
+  const id = `chatcmpl-synthetic-${Date.now()}`
+  const created = Math.floor(Date.now() / 1000)
+  const chunks: Array<Record<string, unknown>> = []
+  for (let offset = 0, i = 0; offset < config.answer.length; offset += config.chunkSize, i += 1) {
+    const content = config.answer.slice(offset, offset + config.chunkSize)
+    chunks.push({
+      id,
+      object: 'chat.completion.chunk',
+      created,
+      model: 'mock-model',
+      choices: [
+        {
+          index: 0,
+          delta: i === 0 ? { role: 'assistant', content } : { content },
+          finish_reason: null
+        }
+      ]
+    })
+  }
+  chunks.push({
+    id,
+    object: 'chat.completion.chunk',
+    created,
+    model: 'mock-model',
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+  })
+  return { config, chunks }
+}
+
+/** One active config per live server; never a module-level default. */
+const handleByServer = new WeakMap<Server, MockServerHandle>()
 export interface MockServerPort {
   port: number
 }
@@ -817,10 +906,11 @@ function writeAnthropicStream(res: import('http').ServerResponse, model: string,
   send('message_stop', { type: 'message_stop' })
 }
 
-function createMockServer(): Promise<MockServerPort> {
+function createMockServer(): Promise<MockServerHandle> {
   // Per-test isolation: each new server starts with permissive (`both`)
   // behavior so no thinking-format config leaks across specs.
   anthropicThinkingBehaviors.clear()
+  let activeSyntheticStream: ActiveSyntheticStream | null = null
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       let body = ''
@@ -908,6 +998,29 @@ function createMockServer(): Promise<MockServerPort> {
               'Cache-Control': 'no-cache',
               Connection: 'keep-alive'
             })
+
+            // Synthetic diagnostic route: exact opt-in per live server only;
+            // no marker hit keeps every pre-existing route byte-identical.
+            const synthetic = activeSyntheticStream
+            if (synthetic && typeof lastUserContent === 'string' && lastUserContent.includes(synthetic.config.marker)) {
+              let i = 0
+              const timer = setInterval(() => {
+                if (res.writableEnded || res.destroyed) {
+                  clearInterval(timer)
+                  return
+                }
+                res.write(`data: ${JSON.stringify(synthetic.chunks[i])}\n\n`)
+                i += 1
+                if (i >= synthetic.chunks.length) {
+                  clearInterval(timer)
+                  res.write('data: [DONE]\n\n')
+                  res.end()
+                }
+              }, synthetic.config.chunkDelayMs)
+              res.on('close', () => clearInterval(timer))
+              res.on('error', () => clearInterval(timer))
+              return
+            }
 
             const reasoningLeak = typeof lastUserContent === 'string' && lastUserContent.includes(REASONING_LEAK_MARKER)
 
@@ -1122,7 +1235,21 @@ function createMockServer(): Promise<MockServerPort> {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address()
       if (typeof addr === 'object' && addr !== null) {
-        resolve({ port: addr.port })
+        const handle: MockServerHandle = {
+          port: addr.port,
+          setSyntheticStream(config) {
+            activeSyntheticStream = buildSyntheticChunks(normalizeSyntheticStreamConfig(config))
+          },
+          clearSyntheticStream() {
+            activeSyntheticStream = null
+          }
+        }
+        handleByServer.set(server, handle)
+        server.once('close', () => {
+          activeSyntheticStream = null
+          handleByServer.delete(server)
+        })
+        resolve(handle)
       } else {
         reject(new Error('Failed to get server address'))
       }
@@ -1134,8 +1261,10 @@ function createMockServer(): Promise<MockServerPort> {
 }
 
 export function stopMockServer(): void {
-  const server = (globalThis as any).__mockOpenAIServer
+  const server = (globalThis as any).__mockOpenAIServer as Server | null
   if (server) {
+    // Owned config is released before/with the owned server, never globally.
+    handleByServer.get(server)?.clearSyntheticStream()
     server.close()
     ;(globalThis as any).__mockOpenAIServer = null
   }

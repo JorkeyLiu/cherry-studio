@@ -1154,26 +1154,40 @@ test.describe('Streaming click-to-pause follow', () => {
     // on every chunk, which can collapse a range anchored in it. Wheel the
     // user message into view first with genuine scrolls (pause persists
     // through ordinary scroll-aways by design).
-    const findUserTextPoint = (): Promise<{ x: number; y: number } | null> =>
+    // A floating chat titlebar overlays the TOP of #messages with a
+    // `user-select:none` layer. The point must be hit-tested, not merely
+    // inside the container rect: a press at the clipped top edge lands on
+    // that overlay and selects nothing even though the user text is in DOM.
+    const findUserTextPoint = (): Promise<{ x: number; y: number; head: string } | null> =>
       page.evaluate(() => {
         const els = Array.from(document.querySelectorAll('#messages .message-user .markdown')) as HTMLElement[]
         if (els.length === 0) return null
         const container = document.getElementById('messages') as HTMLElement | null
         const c = container?.getBoundingClientRect()
         if (!c) return null
+        const occluder =
+          'button,a,input,textarea,select,summary,video,audio,img,[contenteditable],[data-testid="chat-titlebar"],[data-testid="answer-group-selector"],[role="button"],[role="menu"]'
         // Newest user message first: the paused viewport sits near the stream
         // tail, so earlier user messages are out of view.
         for (let i = els.length - 1; i >= 0; i--) {
           const r = els[i].getBoundingClientRect()
           if (r.width < 60 || r.height < 8) continue
-          const x = r.x + Math.min(20, r.width / 4)
-          const y = r.y + r.height / 2
-          if (x < c.left || x > c.right || y < c.top + 4 || y > c.bottom - 4) continue
-          return { x, y }
+          const head = (els[i].textContent ?? '').slice(0, 40)
+          for (const pt of [
+            { x: r.x + Math.min(20, r.width / 4), y: r.y + r.height / 2 },
+            { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+          ]) {
+            if (pt.x < c.left || pt.x > c.right || pt.y < c.top + 4 || pt.y > c.bottom - 4) continue
+            const hit = document.elementFromPoint(pt.x, pt.y) as HTMLElement | null
+            if (!hit || hit.closest?.(occluder)) continue
+            if (hit.closest?.('#messages .message-user .markdown') !== els[i]) continue
+            if (getComputedStyle(hit).userSelect === 'none') continue
+            return { x: pt.x, y: pt.y, head }
+          }
         }
         return null
       })
-    let userTextPoint: { x: number; y: number } | null = null
+    let userTextPoint: { x: number; y: number; head: string } | null = null
     // Dense small strides: a large wheel step can stride clean over the
     // short user message between samples. Stop at the oldest extreme.
     for (let i = 0; i < 60; i++) {
@@ -1213,11 +1227,37 @@ test.describe('Streaming click-to-pause follow', () => {
     }
     expect(userTextPoint, 'visible user-message text point must exist').not.toBeNull()
     expect(await readDistBottom(page), 'ordinary scroll-away stays paused').toBeGreaterThan(PAUSED_MIN)
+    // Move the physical mouse to the verified point and re-check at event
+    // time that the SAME user text is still the hit (hover can reveal a
+    // control) before pressing. Only a real mouse drag selects — no
+    // programmatic ranges — and the selectedLength assertion is unchanged.
     const selPreAnchor = await readAnchor(page)
-    await page.mouse.move(userTextPoint!.x, userTextPoint!.y)
-    await page.mouse.down()
-    await page.mouse.move(userTextPoint!.x + 100, userTextPoint!.y, { steps: 6 })
-    await page.mouse.up()
+    let pressed = false
+    for (let attempt = 0; attempt < 6 && userTextPoint; attempt++) {
+      await page.mouse.move(userTextPoint.x, userTextPoint.y)
+      const fresh = await page.evaluate(({ x, y, head }: { x: number; y: number; head: string }) => {
+        const hit = document.elementFromPoint(x, y) as HTMLElement | null
+        const md = hit?.closest?.('#messages .message-user .markdown') as HTMLElement | null
+        return {
+          same: !!md && (md.textContent ?? '').slice(0, 40) === head && getComputedStyle(hit!).userSelect !== 'none'
+        }
+      }, userTextPoint)
+      console.log(
+        `[E2E] select-press attempt=${attempt} x=${Math.round(userTextPoint.x)} y=${Math.round(userTextPoint.y)} ` +
+          `head=${JSON.stringify(userTextPoint.head.slice(0, 24))} same=${fresh.same}`
+      )
+      if (!fresh.same) {
+        await page.waitForTimeout(120)
+        userTextPoint = await findUserTextPoint()
+        continue
+      }
+      await page.mouse.down()
+      await page.mouse.move(userTextPoint.x + 100, userTextPoint.y, { steps: 6 })
+      await page.mouse.up()
+      pressed = true
+      break
+    }
+    expect(pressed, 'verified user-text press must be delivered').toBe(true)
     const selectedLength = await page.evaluate(() => (window.getSelection()?.toString() ?? '').length)
     expect(selectedLength, 'text selection stays usable while paused').toBeGreaterThan(0)
     const selAnchor = await readAnchor(page)

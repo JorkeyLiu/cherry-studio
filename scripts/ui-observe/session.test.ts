@@ -32,8 +32,11 @@ import {
 } from '../../tests/e2e/utils/prepare-app'
 import { createOwnedTmpRoot, removeOwnedTmpRoot, validateProfileLaunchToken } from '../../tests/e2e/utils/run-ownership'
 import { probeAndAssertRuntimeAppData } from '../../tests/e2e/utils/runtime-app-data'
-import type { ObservationScenario } from './scenario'
+import type { ObservationContext, ObservationScenario } from './scenario'
 import { runObservationSession } from './session'
+
+const setSyntheticStream = vi.fn()
+const clearSyntheticStream = vi.fn()
 
 vi.mock('../../tests/e2e/fixtures/mock-openai-server', () => ({
   createMockServer: vi.fn(),
@@ -92,7 +95,7 @@ function installDefaultMocks(): void {
   vi.mocked(removeOwnedTmpRoot).mockImplementation(async (root: string) => {
     fs.rmSync(root, { recursive: true, force: true })
   })
-  vi.mocked(createMockServer).mockResolvedValue({ port: 1 })
+  vi.mocked(createMockServer).mockResolvedValue({ port: 1, setSyntheticStream, clearSyntheticStream })
   vi.mocked(stopMockServer).mockReturnValue(undefined)
 
   const fakePage = { screenshot: vi.fn(async () => undefined) }
@@ -211,5 +214,27 @@ describe('runObservationSession result contract', () => {
     // the CLI even though the bounded wait already failed.
     expect(result.scenarioPending).toBe(false)
     expect(vi.mocked(closeElectronWithExactCleanup)).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands the scenario a per-session mock control that delegates both directions', async () => {
+    const contexts: ObservationContext[] = []
+    const config = { marker: '__E2E_DIAG_SESSION__', answer: 'diagnostic answer', chunkSize: 8, chunkDelayMs: 0 }
+    const scenario: ObservationScenario = {
+      name: 'mock-control',
+      run: async (context) => {
+        contexts.push(context)
+        expect(context.mockControl).toBeDefined()
+        context.mockControl?.setSyntheticStream(config)
+        context.mockControl?.clearSyntheticStream()
+      }
+    }
+
+    const result = await runObservationSession(sessionOptions(scenario))
+
+    expect(result.ok).toBe(true)
+    expect(contexts).toHaveLength(1)
+    expect(setSyntheticStream).toHaveBeenCalledWith(config)
+    expect(clearSyntheticStream).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(stopMockServer)).toHaveBeenCalledTimes(1)
   })
 })

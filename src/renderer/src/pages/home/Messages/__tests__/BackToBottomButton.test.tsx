@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => {
   const onScrollToBottom = vi.fn()
@@ -16,8 +16,67 @@ vi.mock('lucide-react', () => ({
 
 import BackToBottomButton from '../BackToBottomButton'
 
+const originalRequestAnimationFrame = globalThis.requestAnimationFrame
+const originalCancelAnimationFrame = globalThis.cancelAnimationFrame
+
+let pendingFrames: Map<number, FrameRequestCallback> = new Map()
+let frameSeq = 0
+let rafCalls = 0
+let cancelledIds: number[] = []
+
+/** Serve exactly the frames currently queued; a callback queued by a frame waits for the next flush. */
+const flushFrame = (): void => {
+  const due = [...pendingFrames.values()]
+  pendingFrames.clear()
+  for (const callback of due) {
+    act(() => callback(performance.now()))
+  }
+}
+
 const setScrollTop = (el: HTMLElement, value: number): void => {
   Object.defineProperty(el, 'scrollTop', { value, configurable: true })
+}
+
+interface MetricReads {
+  scrollTop: number
+  scrollHeight: number
+  clientHeight: number
+}
+
+/** Count each geometry reading so a coalesced burst is provably ONE metrics read. */
+const instrumentMetrics = (
+  container: HTMLElement,
+  initial: { scrollTop: number; scrollHeight: number; clientHeight: number }
+): { reads: MetricReads; setTop: (value: number) => void } => {
+  const live = { ...initial }
+  const reads: MetricReads = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
+  Object.defineProperty(container, 'scrollTop', {
+    configurable: true,
+    get: () => {
+      reads.scrollTop += 1
+      return live.scrollTop
+    }
+  })
+  Object.defineProperty(container, 'scrollHeight', {
+    configurable: true,
+    get: () => {
+      reads.scrollHeight += 1
+      return live.scrollHeight
+    }
+  })
+  Object.defineProperty(container, 'clientHeight', {
+    configurable: true,
+    get: () => {
+      reads.clientHeight += 1
+      return live.clientHeight
+    }
+  })
+  return {
+    reads,
+    setTop: (value: number) => {
+      live.scrollTop = value
+    }
+  }
 }
 
 /**
@@ -43,6 +102,25 @@ describe('BackToBottomButton genuine-bottom visibility + explicit callback', () 
   beforeEach(() => {
     vi.clearAllMocks()
     document.body.innerHTML = ''
+    pendingFrames = new Map()
+    frameSeq = 0
+    rafCalls = 0
+    cancelledIds = []
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+      rafCalls += 1
+      frameSeq += 1
+      pendingFrames.set(frameSeq, cb)
+      return frameSeq
+    }
+    globalThis.cancelAnimationFrame = (id: number): void => {
+      cancelledIds.push(id)
+      pendingFrames.delete(id)
+    }
+  })
+
+  afterEach(() => {
+    globalThis.requestAnimationFrame = originalRequestAnimationFrame
+    globalThis.cancelAnimationFrame = originalCancelAnimationFrame
   })
 
   it('stays mounted but hidden at the genuine physical bottom (scrollTop ~= 0)', () => {
@@ -72,6 +150,7 @@ describe('BackToBottomButton genuine-bottom visibility + explicit callback', () 
     setScrollTop(container, -50)
     render(<BackToBottomButton onScrollToBottom={mocks.onScrollToBottom} containerRef={ref} />)
     fireEvent.scroll(container)
+    flushFrame()
     // 50px away is only snapshot vicinity, never the physical bottom — visible.
     expectShown(screen.getByTestId('conversation-back-to-bottom'))
   })
@@ -89,6 +168,7 @@ describe('BackToBottomButton genuine-bottom visibility + explicit callback', () 
 
     setScrollTop(container, -240)
     fireEvent.scroll(container)
+    flushFrame()
     const button = await screen.findByTestId('conversation-back-to-bottom')
     // Same DOM node across the hidden -> shown transition (no insert/remove).
     expect(button).toBe(before)
@@ -112,6 +192,7 @@ describe('BackToBottomButton genuine-bottom visibility + explicit callback', () 
 
     setScrollTop(container, 0)
     fireEvent.scroll(container)
+    flushFrame()
     await waitFor(() => {
       expectHidden(screen.getByTestId('conversation-back-to-bottom'))
     })
@@ -195,5 +276,139 @@ describe('BackToBottomButton genuine-bottom visibility + explicit callback', () 
     // the meaningful contract here).
     expect(button.tabIndex).toBe(-1)
     expect(button.disabled).toBe(true)
+  })
+
+  // Instrumented containers below use scrollHeight 1000 / clientHeight 300:
+  // physical bottom is scrollTop 700, and 460 is 240px away from it.
+  it('reads synchronously on mount and arms no frame until a real trigger arrives', () => {
+    const container = document.createElement('div')
+    container.id = 'messages'
+    document.body.appendChild(container)
+    const { reads, setTop } = instrumentMetrics(container, { scrollTop: 460, scrollHeight: 1000, clientHeight: 300 })
+
+    const ref = { current: container as unknown as HTMLElement | null }
+    render(<BackToBottomButton onScrollToBottom={mocks.onScrollToBottom} containerRef={ref} />)
+    // First committed render is already correct — no initial wrong state.
+    expect(reads).toEqual({ scrollTop: 1, scrollHeight: 1, clientHeight: 1 })
+    expect(rafCalls).toBe(0)
+    expect(pendingFrames.size).toBe(0)
+    expectShown(screen.getByTestId('conversation-back-to-bottom'))
+
+    setTop(700)
+    fireEvent.scroll(container)
+    expect(rafCalls).toBe(1)
+    flushFrame()
+    expectHidden(screen.getByTestId('conversation-back-to-bottom'))
+  })
+
+  it('coalesces scroll + mutation + resize in one frame into a single latest-metrics read', async () => {
+    const originalResizeObserver = globalThis.ResizeObserver
+    let resizeCallback: ResizeObserverCallback | null = null
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    try {
+      const container = document.createElement('div')
+      container.id = 'messages'
+      document.body.appendChild(container)
+      const { reads, setTop } = instrumentMetrics(container, { scrollTop: 700, scrollHeight: 1000, clientHeight: 300 })
+
+      const ref = { current: container as unknown as HTMLElement | null }
+      render(<BackToBottomButton onScrollToBottom={mocks.onScrollToBottom} containerRef={ref} />)
+      const node = screen.getByTestId('conversation-back-to-bottom')
+      expectHidden(node)
+      expect(reads.scrollTop).toBe(1) // mount read only
+      expect(rafCalls).toBe(0)
+
+      fireEvent.scroll(container) // 1st trigger: scroll
+      container.appendChild(document.createElement('span')) // 2nd trigger: MO
+      await act(async () => {
+        resizeCallback?.([], {} as ResizeObserver) // 3rd trigger: RO
+      })
+
+      expect(rafCalls).toBe(1)
+      expect(pendingFrames.size).toBe(1)
+      expect(reads.scrollTop).toBe(1) // no trigger reads geometry directly
+      expectHidden(node)
+
+      // Latest geometry settles before the frame is served.
+      setTop(460)
+      flushFrame()
+      expect(reads).toEqual({ scrollTop: 2, scrollHeight: 2, clientHeight: 2 })
+      expectShown(node)
+      expect(screen.getByTestId('conversation-back-to-bottom')).toBe(node)
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver
+    }
+  })
+
+  it('updates on consecutive frames, bails out on equal geometry, and keeps the same node', () => {
+    const container = document.createElement('div')
+    container.id = 'messages'
+    document.body.appendChild(container)
+    const { reads, setTop } = instrumentMetrics(container, { scrollTop: 700, scrollHeight: 1000, clientHeight: 300 })
+
+    const ref = { current: container as unknown as HTMLElement | null }
+    render(<BackToBottomButton onScrollToBottom={mocks.onScrollToBottom} containerRef={ref} />)
+    const node = screen.getByTestId('conversation-back-to-bottom')
+    expectHidden(node)
+
+    setTop(460)
+    fireEvent.scroll(container)
+    flushFrame()
+    expect(reads.scrollTop).toBe(2)
+    expectShown(node)
+
+    // Same metrics again: still one read, but the equal-value bailout keeps state.
+    fireEvent.scroll(container)
+    flushFrame()
+    expect(reads.scrollTop).toBe(3)
+    expectShown(node)
+
+    setTop(700)
+    fireEvent.scroll(container)
+    flushFrame()
+    expect(reads.scrollTop).toBe(4)
+    expectHidden(node)
+
+    setTop(460)
+    fireEvent.scroll(container)
+    flushFrame()
+    expect(reads.scrollTop).toBe(5)
+    expectShown(node)
+
+    expect(rafCalls).toBe(4) // one frame per served burst, no permanent polling
+    expect(pendingFrames.size).toBe(0)
+    expect(screen.getByTestId('conversation-back-to-bottom')).toBe(node)
+  })
+
+  it('cancels a pending frame on unmount without reading or writing state afterwards', () => {
+    const container = document.createElement('div')
+    container.id = 'messages'
+    document.body.appendChild(container)
+    const { reads, setTop } = instrumentMetrics(container, { scrollTop: 700, scrollHeight: 1000, clientHeight: 300 })
+
+    const ref = { current: container as unknown as HTMLElement | null }
+    const { unmount } = render(<BackToBottomButton onScrollToBottom={mocks.onScrollToBottom} containerRef={ref} />)
+    expectHidden(screen.getByTestId('conversation-back-to-bottom'))
+
+    setTop(460)
+    fireEvent.scroll(container)
+    expect(rafCalls).toBe(1)
+    expect(pendingFrames.size).toBe(1)
+    expect(reads.scrollTop).toBe(1) // frame has not run yet
+
+    unmount()
+    expect(cancelledIds).toEqual([1])
+    expect(pendingFrames.size).toBe(0)
+    flushFrame()
+    expect(reads.scrollTop).toBe(1) // no post-unmount geometry read
+    expect(screen.queryByTestId('conversation-back-to-bottom')).toBeNull()
   })
 })
