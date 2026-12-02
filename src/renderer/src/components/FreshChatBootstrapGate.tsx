@@ -32,23 +32,9 @@ const Welcome = styled.div`
 `
 
 const WelcomeLogo = styled.img`
-  width: clamp(72px, 16vw, 112px);
+  width: 100px;
+  border-radius: 50px;
   height: auto;
-`
-
-const WelcomeTitle = styled.h1`
-  margin: 0;
-  color: var(--color-text);
-  font-size: clamp(24px, 4vw, 32px);
-  font-weight: 600;
-  line-height: 1.25;
-`
-
-const WelcomeMessage = styled.p`
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: 14px;
-  line-height: 1.5;
 `
 
 const StyledAlert = styled(Alert)`
@@ -114,10 +100,8 @@ export function FreshChatBootstrapGate({ children }: { children: React.ReactNode
 
   return (
     <Container data-testid="startup-readiness-loading" aria-busy="true" aria-label={t('startup.readiness.loading')}>
-      <Welcome role="status" aria-live="polite">
+      <Welcome role="status" aria-live="polite" aria-label={t('startup.readiness.loading')}>
         <WelcomeLogo src={AppLogo} alt={APP_NAME} />
-        <WelcomeTitle>{APP_NAME}</WelcomeTitle>
-        <WelcomeMessage>{t('startup.readiness.loading')}</WelcomeMessage>
       </Welcome>
     </Container>
   )

@@ -16,7 +16,6 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect } from 'react'
 
 import { useDefaultModel } from './useAssistant'
-import { useDismissStartupSpinner } from './useDismissStartupSpinner'
 import useFullScreenNotice from './useFullScreenNotice'
 import { useSettings } from './useSettings'
 import useUpdateHandler from './useUpdateHandler'
@@ -37,8 +36,6 @@ export function useAppInit() {
   const { setDefaultModel, setQuickModel, setTranslateModel } = useDefaultModel()
   const avatar = useLiveQuery(() => db.settings.get('image://avatar'))
   const { theme } = useTheme()
-
-  useDismissStartupSpinner()
 
   useEffect(() => {
     // eslint-disable-next-line no-restricted-syntax
