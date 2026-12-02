@@ -436,6 +436,10 @@ describe('block-only write route threading', () => {
       { content: 'text-delta', metadata: { any: 1 } } as never,
       MessageBlockType.MAIN_TEXT
     )
+    // The same-block structural patch is queued behind the still-in-flight
+    // leading text write by the singleflight chain. Wait for that chain to
+    // release its next snapshot before asserting the ordinary write route.
+    await flushMicrotasks()
     expect(mocks.updateSingleBlock).toHaveBeenLastCalledWith(
       'b-text',
       { content: 'text-delta', metadata: { any: 1 } },

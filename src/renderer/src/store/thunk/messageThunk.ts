@@ -878,6 +878,8 @@ const fetchAndProcessAssistantResponseImpl = async (
         writeScheduler.schedule(id, blockUpdate, mirrorEligible === true),
       flushAllThrottledUpdates: () => writeScheduler.flushAll(),
       cancelThrottledBlockUpdate: (id: string) => writeScheduler.cancel(id),
+      enqueueImmediateBlockWrite: (id: string, write: () => Promise<unknown> | unknown) =>
+        writeScheduler.enqueueImmediateWrite(id, write),
       drainMirrors: () => writeScheduler.drainMirrors(),
       notifyExecutionDelta: () => execOverlay.notifyDelta()
     })
@@ -5130,6 +5132,8 @@ export const setupChannelStream = (
       channelScheduler.schedule(id, blockUpdate, mirrorEligible === true),
     flushAllThrottledUpdates: () => channelScheduler.flushAll(),
     cancelThrottledBlockUpdate: (id: string) => channelScheduler.cancel(id),
+    enqueueImmediateBlockWrite: (id: string, write: () => Promise<unknown> | unknown) =>
+      channelScheduler.enqueueImmediateWrite(id, write),
     drainMirrors: () => channelScheduler.drainMirrors()
   })
 

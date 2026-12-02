@@ -71,6 +71,13 @@ interface BlockManagerDependencies {
   flushAllThrottledUpdates: () => void
   cancelThrottledBlockUpdate: (id: string) => void
   /**
+   * Queue an authoritative direct save on the block's scheduler write chain.
+   * The callback is invoked only after older scheduler writes for that block
+   * settle; later throttled updates queue behind it. Optional for legacy
+   * callers/tests without a live scheduler.
+   */
+  enqueueImmediateBlockWrite?: (id: string, write: () => Promise<unknown> | unknown) => Promise<void>
+  /**
    * Notify the execution-owned UI overlay that the local execution fact
    * advanced. The overlay piggybacks this call on the existing streaming
    * cadence (throttle/RAF mirror + immediate/transition writes) — it owns no
@@ -212,17 +219,17 @@ export class BlockManager {
       const existingContent = thinkingBlock.content
       return existingContent == null || (typeof existingContent === 'string' && existingContent.trim() === '')
     })()
-    const hasIncomingContentString = (c: Partial<MessageBlock>): c is Partial<MessageBlock> & { content: string } => {
-      return 'content' in c && typeof (c as { content?: unknown }).content === 'string'
-    }
-    const isIncomingNonEmpty = hasIncomingContentString(changes) && changes.content.trim() !== ''
+    // Only a potential first thinking chunk needs an incoming trim check;
+    // other streaming deltas never pay a full-string scan here.
+    const incomingContent = 'content' in changes && typeof changes.content === 'string' ? changes.content : undefined
     const isFirstThinkingChunk =
       blockType === MessageBlockType.THINKING &&
       isExistingThinkingEmpty &&
-      isIncomingNonEmpty &&
+      incomingContent !== undefined &&
       this._lastBlockType === blockType &&
       !isBlockTypeChanged &&
-      !isComplete
+      !isComplete &&
+      incomingContent.trim() !== ''
     if (isBlockTypeChanged || isComplete || isFirstThinkingChunk) {
       // 如果块类型改变，则排空待写的节流更新（保留最后状态，由scheduler统一pending范围）
       if (isBlockTypeChanged && this._activeBlockInfo) {
@@ -241,9 +248,28 @@ export class BlockManager {
       }
       // Serialization boundary: the DB layer structured-clones the payload
       // and never mutates it, so the frozen internal ref crosses unchanged.
-      this.trackSave(
-        this.deps.saveUpdatedBlockToDB(blockId, this.deps.assistantMsgId, this.deps.topicId, localAfter as MessageBlock)
-      )
+      // Read the execution fact at write time: a first-thinking/complete patch
+      // can be followed by more deltas before a slow older slot settles, and
+      // those newer deltas must not be replaced by the captured snapshot.
+      const writeImmediate = (): Promise<void> => {
+        const current = this.exec.getBlock(blockId) ?? localAfter
+        return this.deps.saveUpdatedBlockToDB(
+          blockId,
+          this.deps.assistantMsgId,
+          this.deps.topicId,
+          current as MessageBlock
+        )
+      }
+      if (this.deps.enqueueImmediateBlockWrite) {
+        // Same per-block chain: older in-flight/queued writes settle first,
+        // this authoritative patch runs next, later deltas queue behind it.
+        // No cross-channel IPC FIFO assumption.
+        this.trackSave(this.deps.enqueueImmediateBlockWrite(blockId, writeImmediate))
+      } else {
+        // Legacy callers without a scheduler: flush already preserved any
+        // trailing state, so write directly without cancelling it.
+        this.trackSave(writeImmediate())
+      }
       this._lastBlockType = blockType
     } else {
       this._activeBlockInfo = { id: blockId, type: blockType } // 更新活跃块信息

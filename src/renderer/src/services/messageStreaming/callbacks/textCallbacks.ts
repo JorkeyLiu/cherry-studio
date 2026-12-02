@@ -1,13 +1,17 @@
 import { loggerService } from '@logger'
 import { WEB_SEARCH_SOURCE } from '@renderer/types'
 import type { ProviderMetadata } from '@renderer/types/chunk'
-import type { CitationMessageBlock, MessageBlock } from '@renderer/types/newMessage'
+import type { CitationMessageBlock, MainTextMessageBlock, MessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
 import { createMainTextBlock } from '@renderer/utils/messageUtils/create'
 
 import type { BlockManager } from '../BlockManager'
 
 const logger = loggerService.withContext('TextCallbacks')
+type CitationRefs = NonNullable<MainTextMessageBlock['citationReferences']>
+
+const EMPTY_CITATION_REFERENCES: CitationRefs = []
+Object.freeze(EMPTY_CITATION_REFERENCES)
 
 import type { AssistantExecutionState } from '../executionState'
 
@@ -23,6 +27,28 @@ interface TextCallbacksDependencies {
 export const createTextCallbacks = (deps: TextCallbacksDependencies) => {
   const { blockManager, getState, assistantMsgId, getCitationBlockId, getCitationBlockIdFromTool } = deps
   const executionState = deps.executionState
+
+  // One citation pair is the common streaming shape. Reuse the exact array
+  // for identical 0/1-reference patches so downstream postProcess sees a
+  // stable prop between deltas; a changed id/source still creates a fresh one.
+  let cachedCitationKey: string | null = null
+  let cachedCitationRefs: CitationRefs | null = null
+  const citationRefsFor = (blockId: string | null, source: unknown): CitationRefs => {
+    if (!blockId) {
+      return EMPTY_CITATION_REFERENCES
+    }
+    const key = `${blockId}\u0000${String(source)}`
+    if (cachedCitationKey === key && cachedCitationRefs) {
+      return cachedCitationRefs
+    }
+    const refs: CitationRefs = [
+      { citationBlockId: blockId, citationBlockSource: source as CitationRefs[number]['citationBlockSource'] }
+    ]
+    Object.freeze(refs)
+    cachedCitationKey = key
+    cachedCitationRefs = refs
+    return refs
+  }
 
   // 内部维护的状态
   let mainTextBlockId: string | null = null
@@ -64,7 +90,7 @@ export const createTextCallbacks = (deps: TextCallbacksDependencies) => {
         const blockChanges: Partial<MessageBlock> = {
           content: text,
           status: MessageBlockStatus.STREAMING,
-          citationReferences: citationBlockId ? [{ citationBlockId, citationBlockSource }] : []
+          citationReferences: citationRefsFor(citationBlockId, citationBlockSource)
         }
         blockManager.smartBlockUpdate(mainTextBlockId!, blockChanges, MessageBlockType.MAIN_TEXT)
       }

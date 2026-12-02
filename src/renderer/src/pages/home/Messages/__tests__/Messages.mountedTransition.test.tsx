@@ -2585,7 +2585,6 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
     const state = controlledState(topicB.id)
     const seen: any[] = []
     const receipts: any[] = []
-    installRealDeferredRead(state, seen, receipts)
     mocks.fetchMessagesWindow.mockImplementation(async (req: any) =>
       validWindowResponse(req, ['u1', 'a1'], {
         blocks: [{ id: 'blk-1', messageId: 'a1' }],
@@ -2606,6 +2605,13 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
     await act(async () => {})
     mocks.simulatePassiveKeyUpdate(`topic-${topicA.id}`)
     mocks.dispatchMock.mockClear()
+    // The setup render of topic A must keep the default immediate (void)
+    // deferred read: a real async read for the outgoing topic can still own
+    // the single-pipeline fetch-hold when topic B rerenders, and the production
+    // route effect then legitimately skips topic B (a load-sensitive race).
+    // Install the real receipt read only for the topic under test, after the
+    // outgoing topic's effect has settled.
+    installRealDeferredRead(state, seen, receipts)
     await act(async () => {
       rerender(
         <Messages

@@ -12,7 +12,8 @@ import Markdown, { MARKDOWN_PARSE_CADENCE_MS } from '../Markdown'
 /**
  * Markdown streaming behavior tests:
  *   - streaming content is parsed at most once per cadence window from the
- *     latest raw block content, with no animation-frame/grapheme queue
+ *     latest raw block content; animation frames only project the already
+ *     parsed document and never trigger another parse
  *   - a short silence still delivers the tail (one pending trailing timer)
  *   - completion / error / pause flush the exact authoritative content
  *   - block switches / non-prefix rewrites / clears flush immediately
@@ -171,7 +172,7 @@ describe('Markdown streaming cadence', () => {
     expect(lastRendered()).toBe(updatedContent)
   })
 
-  it('does not use animation frames for streaming content; one cadence timer delivers the latest text', () => {
+  it('uses animation frames only for reveal projection; one cadence timer delivers the latest text', () => {
     const requestAnimationFrameSpy = vi.spyOn(globalThis, 'requestAnimationFrame')
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
     const { rerender } = render(<Markdown block={makeBlock('block-1', 'start', MessageBlockStatus.STREAMING)} />)
@@ -193,7 +194,9 @@ describe('Markdown streaming cadence', () => {
     expect(lastRendered()).toBe('start delta')
 
     expect(setTimeoutSpy.mock.calls.length).toBe(timersAtMount + 1)
-    expect(requestAnimationFrameSpy).not.toHaveBeenCalled()
+    // Frames may advance visible text after the cadence commit, but the full
+    // parse/ReactMarkdown commit above remains bounded to one timer window.
+    expect(requestAnimationFrameSpy.mock.calls.length).toBeGreaterThan(0)
   })
 
   it('flushes the exact final content when completion arrives before the cadence window closes', () => {
@@ -290,15 +293,20 @@ describe('Markdown streaming cadence', () => {
     }
     expect(lastRendered()).toBe(content)
 
-    // No permanent RAF/grapheme catching-up: the final text stays stable.
+    // No permanent RAF/grapheme catching-up: the final text stays stable and
+    // the reveal loop stops once the last parsed target is fully visible.
     const parseCount = parseTimes.length
     const commitCount = md.commits.length
     act(() => {
-      vi.advanceTimersByTime(MARKDOWN_PARSE_CADENCE_MS * 10)
+      vi.advanceTimersByTime(MARKDOWN_PARSE_CADENCE_MS * 20)
     })
     expect(parseTimes.length).toBe(parseCount)
     expect(md.commits.length).toBe(commitCount)
-    expect(requestAnimationFrameSpy).not.toHaveBeenCalled()
+    const rafCallsWhenSettled = requestAnimationFrameSpy.mock.calls.length
+    act(() => {
+      vi.advanceTimersByTime(MARKDOWN_PARSE_CADENCE_MS * 10)
+    })
+    expect(requestAnimationFrameSpy.mock.calls.length).toBe(rafCallsWhenSettled)
   })
 
   it('flushes the new block content immediately and exactly on block switch', () => {

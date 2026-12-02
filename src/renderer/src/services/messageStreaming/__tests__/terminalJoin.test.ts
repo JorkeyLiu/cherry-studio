@@ -143,12 +143,19 @@ interface Harness {
   events: string[]
   mirrors: string[]
   releaseFinal: () => void
+  writeReleases: Array<() => void>
+  releaseWrite: (index: number) => void
+  immediatePayloads: string[]
+  releaseImmediate: (index: number) => void
+  persistedContent: () => string | undefined
   saveFinal: ReturnType<typeof vi.fn>
   saveUpdatesTransition: ReturnType<typeof vi.fn>
   saveUpdatesFinal: ReturnType<typeof vi.fn>
 }
 
-async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Promise<Harness> {
+async function createHarness(
+  opts: { deferTerminalPersist?: boolean; deferBlockWrites?: boolean; deferImmediateWrites?: boolean } = {}
+): Promise<Harness> {
   const store = createTestStore()
   storeHolder.current = store
   const message = {
@@ -167,6 +174,10 @@ async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Pro
   const events: string[] = []
   const mirrors: string[] = []
   const barrier = new WriteBarrier()
+  const writeReleases: Array<() => void> = []
+  const immediateReleases: Array<() => void> = []
+  const immediatePayloads: string[] = []
+  let persistedContent: string | undefined
   let finalGateResolve: (() => void) | null = null
   const finalGate = opts.deferTerminalPersist ? new Promise<void>((r) => (finalGateResolve = r)) : null
 
@@ -184,6 +195,14 @@ async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Pro
     },
     performWrite: (_id, update) => {
       events.push(`write:${String(update?.content ?? '')}`)
+      if (opts.deferBlockWrites) {
+        return new Promise<void>((resolve) => {
+          writeReleases.push(() => {
+            persistedContent = String(update?.content ?? '')
+            resolve()
+          })
+        })
+      }
       return Promise.resolve()
     },
     mirrorToRedux: (id, update) => {
@@ -200,8 +219,16 @@ async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Pro
   const executionState = new AssistantExecutionState(message, [])
   // BlockManager-scoped streaming saves (transitions, immediate marks):
   // always immediate so quiescence only waits on real DB latency.
-  const saveUpdatedBlockToDB = vi.fn().mockImplementation(async () => {
+  const saveUpdatedBlockToDB = vi.fn().mockImplementation(async (_blockId, _messageId, _topicId, block) => {
     events.push('immediate-save')
+    const content = String(block?.content ?? '')
+    immediatePayloads.push(content)
+    persistedContent = content
+    if (opts.deferImmediateWrites) {
+      await new Promise<void>((resolve) => {
+        immediateReleases.push(resolve)
+      })
+    }
   })
   const saveUpdatesTransition = vi.fn().mockImplementation(async () => {
     events.push('transition-save')
@@ -227,6 +254,8 @@ async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Pro
       scheduler.schedule(id, blockUpdate, mirrorEligible === true),
     flushAllThrottledUpdates: () => scheduler.flushAll(),
     cancelThrottledBlockUpdate: (id: string) => scheduler.cancel(id),
+    enqueueImmediateBlockWrite: (id: string, write: () => Promise<unknown> | unknown) =>
+      scheduler.enqueueImmediateWrite(id, write),
     drainMirrors: () => scheduler.drainMirrors()
   })
   const saveFinal = vi.fn().mockImplementation(async () => {
@@ -259,6 +288,11 @@ async function createHarness(opts: { deferTerminalPersist?: boolean } = {}): Pro
     events,
     mirrors,
     releaseFinal: () => finalGateResolve?.(),
+    writeReleases,
+    releaseWrite: (index: number) => writeReleases[index]?.(),
+    immediatePayloads,
+    releaseImmediate: (index: number) => immediateReleases[index]?.(),
+    persistedContent: () => persistedContent,
     saveFinal,
     saveUpdatesTransition,
     saveUpdatesFinal
@@ -353,6 +387,129 @@ describe('Terminal join: owner waits for the triggered terminal before dispose',
     // even though no RAF ever fired and dispose cancels RAF.
     expect(h.mirrors.some((m) => m.endsWith(':hello-part-1-part-2'))).toBe(true)
     expect(h.store.getState().messages.entities[ASSISTANT_MSG_ID]?.status).toBe(AssistantMessageStatus.SUCCESS)
+  })
+
+  it('success with slow storage: barrier waits for the future tail before the atomic final', async () => {
+    const h = await createHarness({ deferTerminalPersist: true, deferBlockWrites: true })
+    owned.push(h.scheduler)
+    await streamTwoChunks(h.dispatchChunk)
+
+    h.dispatchChunk({ type: ChunkType.BLOCK_COMPLETE, response: successResponse })
+    await tick(0)
+    // Quiesce has flushed the trailing snapshot, but the busy slot has not
+    // produced it yet; the final persist must not start in that window.
+    expect(h.events.filter((e) => e.startsWith('write:'))).toEqual(['write:hello-part-1'])
+    expect(h.saveFinal).not.toHaveBeenCalled()
+
+    h.releaseWrite(0)
+    await vi.waitFor(() => expect(h.events).toContain('write:hello-part-1-part-2'))
+    expect(h.saveFinal).not.toHaveBeenCalled()
+
+    h.releaseWrite(1)
+    await vi.waitFor(() => expect(h.saveFinal).toHaveBeenCalledTimes(1))
+    expect(h.events).not.toContain('final-end')
+    h.releaseFinal()
+    await h.manager.awaitTerminal()
+    h.scheduler.dispose()
+
+    const writeEvents = h.events.filter((e) => e.startsWith('write:'))
+    expect(writeEvents).toEqual(['write:hello-part-1', 'write:hello-part-1-part-2'])
+    const tailIdx = h.events.indexOf('write:hello-part-1-part-2')
+    const finalIdx = h.events.indexOf('final-end')
+    const disposedIdx = h.events.indexOf('disposed')
+    expect(tailIdx).toBeLessThan(finalIdx)
+    expect(finalIdx).toBeLessThan(disposedIdx)
+  })
+
+  it('text.complete immediate write supersedes a deferred tail; no stale write after terminal', async () => {
+    const h = await createHarness({ deferBlockWrites: true, deferImmediateWrites: true })
+    owned.push(h.scheduler)
+    await streamTwoChunks(h.dispatchChunk)
+    // The TEXT_START type transition also uses the immediate save path; settle
+    // it so only the completion save is under test.
+    h.releaseImmediate(0)
+    await tick(0)
+    const immediateBefore = h.immediatePayloads.length
+
+    h.dispatchChunk({ type: ChunkType.TEXT_COMPLETE, text: 'final-answer' })
+    await tick(0)
+    // The authoritative save waits behind the still-in-flight old DB write.
+    expect(h.immediatePayloads).toHaveLength(immediateBefore)
+    h.releaseWrite(0)
+    await vi.waitFor(() => expect(h.immediatePayloads).toHaveLength(immediateBefore + 1))
+    expect(h.immediatePayloads[immediateBefore]).toBe('final-answer')
+    expect(h.events.filter((e) => e.startsWith('write:'))).toEqual(['write:hello-part-1'])
+
+    h.releaseImmediate(immediateBefore)
+    await tick(0)
+    expect(h.persistedContent()).toBe('final-answer')
+
+    h.dispatchChunk({ type: ChunkType.BLOCK_COMPLETE, response: successResponse })
+    await vi.waitFor(() => expect(h.saveFinal).toHaveBeenCalledTimes(1))
+    await h.manager.awaitTerminal()
+    h.scheduler.dispose()
+
+    expect(h.events.filter((e) => e.startsWith('write:'))).toEqual(['write:hello-part-1'])
+    expect(h.persistedContent()).toBe('final-answer')
+    const immediateIdx = h.events.findLastIndex((e) => e === 'immediate-save')
+    const finalIdx = h.events.indexOf('final-start')
+    const endIdx = h.events.indexOf('final-end')
+    const disposedIdx = h.events.indexOf('disposed')
+    expect(immediateIdx).toBeLessThan(finalIdx)
+    expect(finalIdx).toBeLessThan(endIdx)
+    expect(endIdx).toBeLessThan(disposedIdx)
+    const textBlock = Object.values(h.store.getState().messageBlocks.entities).find(
+      (b) => b?.type === MessageBlockType.MAIN_TEXT
+    )
+    expect(textBlock?.content).toBe('final-answer')
+  })
+  it('block switch immediate save waits for the stale in-flight scheduler write', async () => {
+    const h = await createHarness({ deferBlockWrites: true, deferImmediateWrites: true })
+    owned.push(h.scheduler)
+    h.scheduler.schedule('b-switch', { content: 'stale' }, true)
+    h.scheduler.schedule('b-switch', { content: 'stale-latest' }, true)
+    h.manager.smartBlockUpdate(
+      'b-switch',
+      { type: MessageBlockType.MAIN_TEXT, content: 'switched', status: MessageBlockStatus.STREAMING },
+      MessageBlockType.MAIN_TEXT,
+      true
+    )
+    await tick(0)
+    expect(h.events).not.toContain('immediate-save')
+
+    h.releaseWrite(0)
+    await vi.waitFor(() => expect(h.events).toContain('immediate-save'))
+    expect(h.immediatePayloads).toEqual(['switched'])
+    expect(h.events.filter((e) => e.startsWith('write:'))).toEqual(['write:stale'])
+    h.releaseImmediate(0)
+    await h.manager.quiesceWrites()
+    expect(h.persistedContent()).toBe('switched')
+  })
+
+  it('first thinking chunk reads the current execution fact after the stale slot settles', async () => {
+    const h = await createHarness({ deferBlockWrites: true, deferImmediateWrites: true })
+    owned.push(h.scheduler)
+    h.manager.executionState.upsertBlock({
+      id: 'b-think',
+      messageId: ASSISTANT_MSG_ID,
+      type: MessageBlockType.THINKING,
+      status: MessageBlockStatus.STREAMING,
+      content: ''
+    } as never)
+    h.manager.lastBlockType = MessageBlockType.THINKING
+    h.scheduler.schedule('b-think', { content: 'stale' }, true)
+    h.scheduler.schedule('b-think', { content: 'stale-latest' }, true)
+    h.manager.smartBlockUpdate('b-think', { content: 'first-thought' }, MessageBlockType.THINKING, false)
+    await tick(0)
+    expect(h.events).not.toContain('immediate-save')
+
+    h.releaseWrite(0)
+    await vi.waitFor(() => expect(h.events).toContain('immediate-save'))
+    expect(h.immediatePayloads).toEqual(['first-thought'])
+    expect(h.events.filter((e) => e.startsWith('write:'))).toEqual(['write:stale'])
+    h.releaseImmediate(0)
+    await h.manager.quiesceWrites()
+    expect(h.persistedContent()).toBe('first-thought')
   })
 
   it('error: pending trailing is flushed and the error terminal persists before owner dispose', async () => {

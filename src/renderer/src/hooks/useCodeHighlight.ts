@@ -24,6 +24,10 @@ export const useCodeHighlight = ({ rawLines, language, callerId }: UseCodeHighli
   const latestRequestedContentRef = useRef<string | null>(null)
   const tokenLinesCountRef = useRef(0)
   const shikiThemeRef = useRef(activeShikiTheme)
+  // The debounced caller recreates `highlightLines` only when the context
+  // service changes, not on every streamed line. Always read the newest lines.
+  const rawLinesRef = useRef(rawLines)
+  rawLinesRef.current = rawLines
 
   useEffect(() => {
     tokenLinesCountRef.current = tokenLines.length
@@ -31,12 +35,13 @@ export const useCodeHighlight = ({ rawLines, language, callerId }: UseCodeHighli
 
   const highlightLines = useCallback(
     async (count?: number) => {
-      const targetCount = count === undefined ? rawLines.length : Math.min(count, rawLines.length)
+      const lines = rawLinesRef.current
+      const targetCount = count === undefined ? lines.length : Math.min(count, lines.length)
 
       // 数量相等也可能内容不同，交给 ShikiStreamService 处理
       if (targetCount < tokenLinesCountRef.current) return
 
-      const currentContent = rawLines.slice(0, targetCount).join('\n').trimEnd()
+      const currentContent = lines.slice(0, targetCount).join('\n').trimEnd()
 
       // 记录最新要处理的内容，为了保证最终状态正确
       latestRequestedContentRef.current = currentContent
@@ -68,7 +73,7 @@ export const useCodeHighlight = ({ rawLines, language, callerId }: UseCodeHighli
         processingRef.current = false
       }
     },
-    [rawLines, highlightStreamingCode, language, callerId]
+    [callerId, highlightStreamingCode, language]
   )
 
   const resetHighlight = useCallback(() => {

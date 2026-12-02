@@ -359,16 +359,35 @@ const CodeViewer = ({
     callerId
   })
 
-  // 防抖高亮提高流式响应的性能，数字大一点也不会影响用户体验
-  const debouncedHighlightLines = useMemo(() => debounce(highlightLines, 300), [highlightLines])
+  // A single debounce instance lives for the viewer's lifetime. Capsules
+  // arrive per chunk; the wrapper always calls the newest highlight callback
+  // instead of recreating a timer around a stale closure.
+  const latestHighlightRef = useRef(highlightLines)
+  latestHighlightRef.current = highlightLines
+  const debouncedHighlightLines = useMemo(
+    () => debounce((count?: number) => void latestHighlightRef.current?.(count), 300),
+    []
+  )
+
+  useEffect(() => {
+    return () => {
+      debouncedHighlightLines.cancel()
+    }
+  }, [debouncedHighlightLines])
+
+  // A language switch must not let a pending timer highlight old text with the
+  // new tokenizer (or the reverse).
+  useEffect(() => {
+    debouncedHighlightLines.cancel()
+  }, [debouncedHighlightLines, language])
 
   // 渐进式高亮
   useEffect(() => {
     if (virtualItems.length > 0 && shikiThemeRef.current) {
       const lastIndex = virtualItems[virtualItems.length - 1].index
-      void debouncedHighlightLines(lastIndex + 1)
+      debouncedHighlightLines(lastIndex + 1)
     }
-  }, [virtualItems, debouncedHighlightLines])
+  }, [language, virtualItems, debouncedHighlightLines])
 
   // Monitor selection changes, clear stale selection state, and auto-expand in collapsed state
   const handleSelectionChange = useMemo(

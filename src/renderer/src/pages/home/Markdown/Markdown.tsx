@@ -1,31 +1,29 @@
 import 'remark-github-blockquote-alert/alert.css'
 
 import { loggerService } from '@logger'
-import ImageViewer from '@renderer/components/ImageViewer'
-import MarkdownShadowDOMRenderer from '@renderer/components/MarkdownShadowDOMRenderer'
 import type { MainTextMessageBlock, ThinkingMessageBlock, TranslationMessageBlock } from '@renderer/types/newMessage'
 import { removeSvgEmptyLines } from '@renderer/utils/formats'
 import { normalizeAttachedBlockMathClose, processLatexBrackets } from '@renderer/utils/markdown'
 import { isEmpty } from 'lodash'
 import { type FC, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import rehypeRaw from 'rehype-raw'
 import remarkCjkFriendly from 'remark-cjk-friendly'
 import remarkGfm from 'remark-gfm'
 import remarkAlert from 'remark-github-blockquote-alert'
 import type { Pluggable } from 'unified'
 
-import CodeBlock from './CodeBlock'
 import { containsMath } from './containsMath'
-import Link from './Link'
-import MarkdownSvgRenderer from './MarkdownSvgRenderer'
 import { loadMathRuntime, type MathRuntime } from './mathLoader'
 import { scheduleParsedContentCommit } from './parsedContentSchedule'
 import rehypeHeadingIds from './plugins/rehypeHeadingIds'
 import rehypeScalableSvg from './plugins/rehypeScalableSvg'
 import remarkDisableConstructs from './plugins/remarkDisableConstructs'
-import Table from './Table'
+import { createRevealComponents } from './revealComponents'
+import { RevealRegistry } from './revealRegistry'
+import { buildGraphemeIndex } from './revealStream'
+import { useStreamingReveal } from './useStreamingReveal'
 
 const ALLOWED_ELEMENTS =
   /<(style|p|div|span|b|i|strong|em|ul|ol|li|table|tr|td|th|thead|tbody|h[1-6]|blockquote|pre|code|br|hr|svg|path|circle|rect|line|polyline|polygon|text|g|defs|title|desc|tspan|sub|sup|details|summary)/i
@@ -60,142 +58,140 @@ interface Props {
 interface MarkdownBodyProps {
   blockId: string
   isPausedEmpty: boolean
+  isStreaming: boolean
   parsedContent: string
+  revealEpoch: number
   t: (key: string) => string
 }
 
-const MarkdownBody: FC<MarkdownBodyProps> = memo(({ blockId, isPausedEmpty, parsedContent, t }: MarkdownBodyProps) => {
-  const messageContent = useMemo(() => {
-    if (isPausedEmpty) {
-      return t('message.chat.completion.paused')
-    }
-    return removeSvgEmptyLines(normalizeAttachedBlockMathClose(processLatexBrackets(parsedContent)))
-  }, [isPausedEmpty, parsedContent, t])
-
-  const [mathRuntime, setMathRuntime] = useState<MathRuntime | null>(null)
-  const mathFailureCountRef = useRef(0)
-  const lastMathBlockIdRef = useRef(blockId)
-  const logger = useMemo(() => loggerService.withContext('Markdown'), [])
-
-  useEffect(() => {
-    if (blockId !== lastMathBlockIdRef.current) {
-      mathFailureCountRef.current = 0
-      lastMathBlockIdRef.current = blockId
-    }
-    if (!containsMath(messageContent)) {
-      if (mathFailureCountRef.current !== 0) {
-        mathFailureCountRef.current = 0
+const MarkdownBody: FC<MarkdownBodyProps> = memo(
+  ({ blockId, isPausedEmpty, isStreaming, parsedContent, revealEpoch, t }: MarkdownBodyProps) => {
+    const messageContent = useMemo(() => {
+      if (isPausedEmpty) {
+        return t('message.chat.completion.paused')
       }
-      return
-    }
-    if (mathRuntime) {
-      return
-    }
-    if (mathFailureCountRef.current >= MATH_LOAD_MAX_ATTEMPTS_PER_BLOCK) {
-      return
-    }
-    let cancelled = false
-    loadMathRuntime()
-      .then((runtime) => {
-        if (cancelled) {
-          return
+      return removeSvgEmptyLines(normalizeAttachedBlockMathClose(processLatexBrackets(parsedContent)))
+    }, [isPausedEmpty, parsedContent, t])
+
+    const [mathRuntime, setMathRuntime] = useState<MathRuntime | null>(null)
+    const mathFailureCountRef = useRef(0)
+    const lastMathBlockIdRef = useRef(blockId)
+    const logger = useMemo(() => loggerService.withContext('Markdown'), [])
+
+    useEffect(() => {
+      if (blockId !== lastMathBlockIdRef.current) {
+        mathFailureCountRef.current = 0
+        lastMathBlockIdRef.current = blockId
+      }
+      if (!containsMath(messageContent)) {
+        if (mathFailureCountRef.current !== 0) {
+          mathFailureCountRef.current = 0
         }
-        setMathRuntime(runtime)
-      })
-      .catch((error: unknown) => {
-        if (cancelled) {
-          return
-        }
-        if (blockId === lastMathBlockIdRef.current) {
-          mathFailureCountRef.current += 1
-        }
-        const err = error instanceof Error ? error : new Error(String(error))
-        logger.error('Failed to load math runtime', err)
-      })
-    return () => {
-      cancelled = true
-    }
-  })
+        return
+      }
+      if (mathRuntime) {
+        return
+      }
+      if (mathFailureCountRef.current >= MATH_LOAD_MAX_ATTEMPTS_PER_BLOCK) {
+        return
+      }
+      let cancelled = false
+      loadMathRuntime()
+        .then((runtime) => {
+          if (cancelled) {
+            return
+          }
+          setMathRuntime(runtime)
+        })
+        .catch((error: unknown) => {
+          if (cancelled) {
+            return
+          }
+          if (blockId === lastMathBlockIdRef.current) {
+            mathFailureCountRef.current += 1
+          }
+          const err = error instanceof Error ? error : new Error(String(error))
+          logger.error('Failed to load math runtime', err)
+        })
+      return () => {
+        cancelled = true
+      }
+    })
 
-  // Hoisted/stabilized plugin configuration: module-level plugin references
-  // and a fixed plugin list — the array identity does not change between
-  // parses, so ReactMarkdown's processor inputs are stable per parsed commit.
-  // Math plugins are only included after the atomic runtime load succeeds,
-  // preserving ordinary Markdown rendering during pending/failure.
-  const remarkPlugins = useMemo(() => {
-    const plugins: Pluggable[] = [
-      [remarkGfm, { singleTilde: false }] as Pluggable,
-      [remarkAlert] as Pluggable,
-      remarkCjkFriendly,
-      remarkDisableConstructs(['codeIndented'])
-    ]
-    if (mathRuntime) {
-      plugins.push([mathRuntime.remarkMath, { singleDollarTextMath: true }] as Pluggable)
-    }
-    return plugins
-  }, [mathRuntime])
+    // Hoisted/stabilized plugin configuration: module-level plugin references
+    // and a fixed plugin list — the array identity does not change between
+    // parses, so ReactMarkdown's processor inputs are stable per parsed commit.
+    // Math plugins are only included after the atomic runtime load succeeds,
+    // preserving ordinary Markdown rendering during pending/failure.
+    const remarkPlugins = useMemo(() => {
+      const plugins: Pluggable[] = [
+        [remarkGfm, { singleTilde: false }] as Pluggable,
+        [remarkAlert] as Pluggable,
+        remarkCjkFriendly,
+        remarkDisableConstructs(['codeIndented'])
+      ]
+      if (mathRuntime) {
+        plugins.push([mathRuntime.remarkMath, { singleDollarTextMath: true }] as Pluggable)
+      }
+      return plugins
+    }, [mathRuntime])
 
-  const rehypePlugins = useMemo(() => {
-    const plugins: Pluggable[] = []
-    if (ALLOWED_ELEMENTS.test(messageContent)) {
-      plugins.push(rehypeRaw, rehypeScalableSvg)
-    }
-    plugins.push([rehypeHeadingIds, { prefix: `heading-${blockId}` }])
-    if (mathRuntime) {
-      // LOCK-106: KaTeX is the fixed math renderer; atomic with remarkMath.
-      plugins.push(mathRuntime.rehypeKatex as unknown as Pluggable)
-    }
-    return plugins
-  }, [messageContent, blockId, mathRuntime])
+    const rehypePlugins = useMemo(() => {
+      const plugins: Pluggable[] = []
+      if (ALLOWED_ELEMENTS.test(messageContent)) {
+        plugins.push(rehypeRaw, rehypeScalableSvg)
+      }
+      plugins.push([rehypeHeadingIds, { prefix: `heading-${blockId}` }])
+      if (mathRuntime) {
+        // LOCK-106: KaTeX is the fixed math renderer; atomic with remarkMath.
+        plugins.push(mathRuntime.rehypeKatex as unknown as Pluggable)
+      }
+      return plugins
+    }, [messageContent, blockId, mathRuntime])
 
-  const components = useMemo(() => {
-    return {
-      a: (props: any) => <Link {...props} />,
-      code: (props: any) => <CodeBlock {...props} blockId={blockId} />,
-      table: (props: any) => <Table {...props} blockId={blockId} />,
-      img: (props: any) => <ImageViewer style={{ maxWidth: 500, maxHeight: 500 }} {...props} />,
-      pre: (props: any) => <pre style={{ overflow: 'visible' }} {...props} />,
-      p: (props) => {
-        const hasImage = props?.node?.children?.some((child: any) => child.tagName === 'img')
-        if (hasImage) return <div {...props} />
-        return <p {...props} />
-      },
-      svg: MarkdownSvgRenderer
-    } as Partial<Components>
-  }, [blockId])
+    const hasStyle = /<style\b[^>]*>/i.test(messageContent)
+    const revealRegistry = useMemo(() => new RevealRegistry(), [])
+    const components = useMemo(
+      () => createRevealComponents(revealRegistry, blockId, hasStyle),
+      [blockId, hasStyle, revealRegistry]
+    )
+    const graphemeIndex = useMemo(() => buildGraphemeIndex(messageContent), [messageContent])
+    useStreamingReveal({
+      active: isStreaming,
+      index: graphemeIndex,
+      registry: revealRegistry,
+      resetKey: `${blockId}:${revealEpoch}`
+    })
 
-  if (/<style\b[^>]*>/i.test(messageContent)) {
-    components.style = MarkdownShadowDOMRenderer as any
+    const urlTransform = useCallback((value: string) => {
+      if (value.startsWith('data:image/png') || value.startsWith('data:image/jpeg')) return value
+      return defaultUrlTransform(value)
+    }, [])
+
+    const remarkRehypeOptions = useMemo(
+      () => ({
+        footnoteLabel: t('common.footnotes'),
+        footnoteLabelTagName: 'h4',
+        footnoteBackContent: ' '
+      }),
+      [t]
+    )
+
+    return (
+      <div className="markdown">
+        <ReactMarkdown
+          rehypePlugins={rehypePlugins}
+          remarkPlugins={remarkPlugins}
+          components={components}
+          disallowedElements={DISALLOWED_ELEMENTS}
+          urlTransform={urlTransform}
+          remarkRehypeOptions={remarkRehypeOptions}>
+          {messageContent}
+        </ReactMarkdown>
+      </div>
+    )
   }
-
-  const urlTransform = useCallback((value: string) => {
-    if (value.startsWith('data:image/png') || value.startsWith('data:image/jpeg')) return value
-    return defaultUrlTransform(value)
-  }, [])
-
-  const remarkRehypeOptions = useMemo(
-    () => ({
-      footnoteLabel: t('common.footnotes'),
-      footnoteLabelTagName: 'h4',
-      footnoteBackContent: ' '
-    }),
-    [t]
-  )
-
-  return (
-    <div className="markdown">
-      <ReactMarkdown
-        rehypePlugins={rehypePlugins}
-        remarkPlugins={remarkPlugins}
-        components={components}
-        disallowedElements={DISALLOWED_ELEMENTS}
-        urlTransform={urlTransform}
-        remarkRehypeOptions={remarkRehypeOptions}>
-        {messageContent}
-      </ReactMarkdown>
-    </div>
-  )
-})
+)
 
 const Markdown: FC<Props> = ({ block, postProcess }) => {
   const { t } = useTranslation()
@@ -206,6 +202,10 @@ const Markdown: FC<Props> = ({ block, postProcess }) => {
   // is not re-processed on every render) and is already the authoritative
   // text: streaming mounts never start from a cleared intermediate state.
   const [parsedContent, setParsedContent] = useState(() => (postProcess ? postProcess(block.content) : block.content))
+  // Bumped only by exact/terminal transitions so a mid-stream reveal cursor
+  // cannot survive a block switch, rewrite, clear or completion.
+  const [revealEpoch, setRevealEpoch] = useState(0)
+  const hasMountedRef = useRef(false)
 
   // Raw block content is the single authority for what gets parsed; the
   // processed text derived from it is what the bounded cadence publishes.
@@ -280,6 +280,10 @@ const Markdown: FC<Props> = ({ block, postProcess }) => {
     (raw: string, processText: Props['postProcess'], reprocess: boolean) => {
       cancelPendingTimer()
       generationRef.current += 1
+      // The first render's exact initialization has no reveal cursor to reset.
+      if (hasMountedRef.current) {
+        setRevealEpoch((epoch) => epoch + 1)
+      }
       if (reprocess || raw !== lastParsedRawRef.current || processText !== lastParsedProcessRef.current) {
         lastParsedRawRef.current = raw
         lastParsedProcessRef.current = processText
@@ -320,6 +324,12 @@ const Markdown: FC<Props> = ({ block, postProcess }) => {
     }
   }, [block.content, block.id, block.status, postProcess, flushExactContent, scheduleStreamingParse])
 
+  // Set after the first block effect so an exact initialization does not bump
+  // the reveal epoch for content that was already complete on mount.
+  useEffect(() => {
+    hasMountedRef.current = true
+  }, [])
+
   // A pending trailing timer never outlives the component.
   useEffect(() => {
     return () => {
@@ -330,7 +340,16 @@ const Markdown: FC<Props> = ({ block, postProcess }) => {
 
   const isPausedEmpty = 'status' in block && block.status === 'paused' && isEmpty(block.content)
 
-  return <MarkdownBody blockId={block.id} isPausedEmpty={isPausedEmpty} parsedContent={parsedContent} t={t} />
+  return (
+    <MarkdownBody
+      blockId={block.id}
+      isPausedEmpty={isPausedEmpty}
+      isStreaming={block.status === 'streaming'}
+      parsedContent={parsedContent}
+      revealEpoch={revealEpoch}
+      t={t}
+    />
+  )
 }
 
 export default memo(Markdown)

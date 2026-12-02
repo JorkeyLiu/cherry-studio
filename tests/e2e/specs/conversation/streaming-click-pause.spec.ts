@@ -42,6 +42,8 @@ import {
   SLOW_STREAM_MARKER
 } from '../../fixtures/mock-openai-server'
 
+import { ensureComposerExpanded } from '../../utils/composer'
+
 const MODEL = 'mock-model'
 const BOTTOM_TOL = 100
 const PAUSED_MIN = 200
@@ -59,9 +61,12 @@ interface Anchor {
 
 /** Type text into the real textarea and submit via Enter (production send path). */
 async function uiSendMessage(page: Page, text: string): Promise<void> {
+  // Restore the production-supported expanded composer state before typing.
+  // After a send/pause/route change the dual-mode island can collapse, and a
+  // bare visibility check passes during its collapse transition (keystrokes
+  // then land on body). The shared helper reproduces the real user path.
+  await ensureComposerExpanded(page)
   const textarea = page.locator('.inputbar textarea, textarea[placeholder]').first()
-  await textarea.waitFor({ state: 'visible', timeout: 15000 })
-  await textarea.click()
   await page.evaluate(
     ({ selector, value }: { selector: string; value: string }) => {
       const el = document.querySelector(selector) as HTMLTextAreaElement
@@ -743,16 +748,28 @@ async function performAtomicPauseProbe(
   return probe
 }
 
-/** Live device-pixel quantum + wrapper extent (same wrapper the keeper writes). */
-async function readWrapperQuantum(page: Page): Promise<{ dpr: number; inlineVar: string; height: number }> {
+/**
+ * Live native-DPR + normal-flow scrollport geometry at the current zoom.
+ * The intrinsic content wrapper no longer carries a device-pixel rounding
+ * variable; only real window/DPR and extent geometry are observable.
+ */
+async function readZoomGeometry(page: Page): Promise<{
+  dpr: number
+  st: number
+  sh: number
+  ch: number
+  wrapperHeight: number
+}> {
   return page.evaluate(() => {
     const container = document.getElementById('messages') as HTMLElement | null
     const wrapper = (container?.firstElementChild ?? null) as HTMLElement | null
     const r = wrapper?.getBoundingClientRect()
     return {
       dpr: window.devicePixelRatio ?? NaN,
-      inlineVar: wrapper?.style.getPropertyValue('--messages-pixel-size') ?? '',
-      height: r?.height ?? NaN
+      st: container?.scrollTop ?? NaN,
+      sh: container?.scrollHeight ?? NaN,
+      ch: container?.clientHeight ?? NaN,
+      wrapperHeight: r?.height ?? NaN
     }
   })
 }
@@ -1757,40 +1774,44 @@ test.describe('Streaming click-to-pause follow', () => {
         const size = win.getSize() as [number, number]
         win.setSize(size[0], size[1])
       })
-      // Let the existing observers/layout converge on the new quantum.
+      // Let real layout/zoom geometry converge after the zoom/size change.
+      // No removed internal device-pixel variable is consulted: this waits
+      // only on observable scrollport and DPR state.
       await page.waitForFunction(
         () => {
           const container = document.getElementById('messages') as HTMLElement | null
           const wrapper = (container?.firstElementChild ?? null) as HTMLElement | null
-          if (!wrapper) return false
-          return wrapper.style.getPropertyValue('--messages-pixel-size').length > 0
+          if (!container || !wrapper) return false
+          return (
+            Number.isFinite(window.devicePixelRatio) &&
+            window.devicePixelRatio > 0 &&
+            container.scrollHeight > container.clientHeight
+          )
         },
         undefined,
         { timeout: 15000 }
       )
       await page.waitForTimeout(800)
-      const geo = await readWrapperQuantum(page)
+      const geo = await readZoomGeometry(page)
+      const appliedZoom = await electronApp.evaluate(({ BrowserWindow }) => {
+        const win = (BrowserWindow as any).getAllWindows()[0]
+        return win.webContents.getZoomFactor() as number
+      })
       expect(Number.isFinite(geo.dpr) && geo.dpr > 0, 'actual window.devicePixelRatio must be finite positive').toBe(
         true
       )
-      const expectedQuantum = 1 / geo.dpr
-      const parsedVar = parseFloat(geo.inlineVar)
+      expect(appliedZoom, 'zoomFactor actually applied (zoom acts alone)').toBeCloseTo(1.25, 6)
+      const nativeDpr = geo.dpr / appliedZoom
+      expect(Number.isFinite(nativeDpr) && nativeDpr > 0, 'native DPR provenance must be finite positive').toBe(true)
       console.log(
-        `[E2E] zoom-provenance: effectiveZoom=1.25 actualDPR=${geo.dpr} (physical machine factor 1 is a separate label, not the asserted value) ` +
-          `var=${geo.inlineVar} expected=${expectedQuantum}px height=${geo.height}`
+        `[E2E] zoom-provenance: appliedZoom=${appliedZoom} nativeDPR=${nativeDpr} effectiveDPR=${geo.dpr} ` +
+          `scrollTop=${geo.st} scrollHeight=${geo.sh} clientHeight=${geo.ch} wrapperHeight=${geo.wrapperHeight}`
       )
-      // CSS variable quantum matches the ACTUAL DPR — never a pretend native DPR2 (0.5px).
-      expect(Math.abs(parsedVar - expectedQuantum), 'keeper quantum matches actual DPR').toBeLessThanOrEqual(1e-6)
-      if (Math.abs(geo.dpr - 2) > 1e-3) {
-        expect(Math.abs(parsedVar - 0.5), 'quantum is not a pretend DPR2 constant').toBeGreaterThan(1e-3)
-      }
-      // Wrapper extent is a multiple of the live quantum (browser layout
-      // quantum tolerance 1/64 CSS px + float epsilon).
-      if (Number.isFinite(geo.height) && geo.height > 0) {
-        const multiples = geo.height / expectedQuantum
-        const errPx = Math.abs(multiples - Math.round(multiples)) * expectedQuantum
-        expect(errPx, 'wrapper extent is a quantum multiple').toBeLessThanOrEqual(1 / 64 + 1e-6)
-      }
+      expect(geo.sh - geo.ch, 'scrollport has measurable overflow extent at zoom').toBeGreaterThan(500)
+      expect(
+        Number.isFinite(geo.wrapperHeight) && geo.wrapperHeight > 0,
+        'intrinsic wrapper has real height at zoom'
+      ).toBe(true)
       // Bottom follow resumes correctly through the zoom change (no new state).
       expect(await readDistBottom(page), 'bottom follow resumes after zoom').toBeLessThanOrEqual(BOTTOM_TOL)
 
@@ -1815,6 +1836,7 @@ test.describe('Streaming click-to-pause follow', () => {
       // paragraph (event-time ACTUAL hit, null assertion unchanged).
       const probe = await performAtomicPauseProbe(page, pauseHint, blockZoom)
       expect(probe?.event, 'zoom pause probe must capture the pointerdown tuple').toBeTruthy()
+      expect(probe.event.dpr, 'zoom pause sampler reads real effective DPR (not a hardcoded 2)').toBeCloseTo(geo.dpr, 6)
       expect(probe?.micro, 'zoom pause probe must capture the microtask tuple').toBeTruthy()
       expect(probe?.raf, 'zoom pause probe must capture the first-rAF tuple').toBeTruthy()
       expect(probe.event.rowId, 'zoom pause press must hit a real reading row').toBeTruthy()
