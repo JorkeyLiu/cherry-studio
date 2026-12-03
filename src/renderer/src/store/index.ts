@@ -614,7 +614,7 @@ const persistedReducer = persistReducer<RootState>(
   {
     key: 'cherry-studio',
     storage,
-    version: 233,
+    version: 234,
     transforms: [topicBranchPersistTransform],
     blacklist: [
       'runtime',

@@ -101,7 +101,6 @@ export { DEFAULT_SIDEBAR_ICONS }
 export type AssistantIconType = 'model' | 'emoji' | 'none'
 
 export type UserTheme = {
-  colorPrimary: string
   userFontFamily: string
   userCodeFontFamily: string
 }
@@ -320,7 +319,6 @@ export const initialState: SettingsState = {
   tray: false,
   theme: ThemeMode.system,
   userTheme: {
-    colorPrimary: '#00b96b',
     userFontFamily: '',
     userCodeFontFamily: ''
   },
@@ -524,9 +522,6 @@ const settingsSlice = createSlice({
     },
     setCustomCss: (state, action: PayloadAction<string>) => {
       state.customCss = action.payload
-    },
-    setUserTheme: (state, action: PayloadAction<UserTheme>) => {
-      state.userTheme = action.payload
     },
     setFontSize: (state, action: PayloadAction<number>) => {
       state.fontSize = action.payload
@@ -762,7 +757,6 @@ export const {
   setTrayOnClose,
   setTray,
   setTheme,
-  setUserTheme,
   setFontSize,
   setWindowStyle,
   setPasteLongTextAsFile,

@@ -4987,6 +4987,23 @@ const migrateConfig = {
       logger.error('migrate 233 error', error as Error)
       return state
     }
+  },
+  '234': (state: any) => {
+    try {
+      // Retired accent theme: the custom primary color is no longer read by any
+      // surface (neutral monochrome theme tokens replaced it). Drop the legacy
+      // persisted field; user font-family settings are left untouched.
+      // Idempotent and tolerant of missing containers.
+      const userTheme = state?.settings?.userTheme
+      if (userTheme && typeof userTheme === 'object') {
+        delete userTheme.colorPrimary
+      }
+      logger.info('migrate 234 success')
+      return state
+    } catch (error) {
+      logger.error('migrate 234 error', error as Error)
+      return state
+    }
   }
 }
 

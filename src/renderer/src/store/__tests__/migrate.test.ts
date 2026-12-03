@@ -2696,4 +2696,51 @@ describe('store migrations', () => {
       expect(second.settings.foldDisplayMode).toBeUndefined()
     })
   })
+
+  describe('migration 234: retire settings.userTheme.colorPrimary', () => {
+    it('drops the retired accent color and keeps font settings and other settings', async () => {
+      const state = {
+        settings: {
+          userTheme: {
+            colorPrimary: '#00b96b',
+            userFontFamily: 'Inter',
+            userCodeFontFamily: 'JetBrains Mono'
+          },
+          fontSize: 15,
+          theme: 'dark',
+          customCss: 'body { color: red }'
+        },
+        _persist: { version: 233, rehydrated: false }
+      }
+      const migrated: any = await migrate(state as any, 234)
+      expect('colorPrimary' in migrated.settings.userTheme).toBe(false)
+      expect(migrated.settings.userTheme).toEqual({
+        userFontFamily: 'Inter',
+        userCodeFontFamily: 'JetBrains Mono'
+      })
+      expect(migrated.settings.fontSize).toBe(15)
+      expect(migrated.settings.theme).toBe('dark')
+      expect(migrated.settings.customCss).toBe('body { color: red }')
+    })
+
+    it('tolerates missing containers and is idempotent', async () => {
+      const noSettings: any = await migrate({ _persist: { version: 233, rehydrated: false } } as any, 234)
+      expect(noSettings).toBeDefined()
+      const noUserTheme: any = await migrate(
+        { settings: { theme: 'light' }, _persist: { version: 233, rehydrated: false } } as any,
+        234
+      )
+      expect(noUserTheme.settings.theme).toBe('light')
+      const first: any = await migrate(
+        {
+          settings: { userTheme: { colorPrimary: '#ff0000', userFontFamily: 'A', userCodeFontFamily: 'B' } },
+          _persist: { version: 233, rehydrated: false }
+        } as any,
+        234
+      )
+      const second: any = await migrate(first, 234)
+      expect('colorPrimary' in second.settings.userTheme).toBe(false)
+      expect(second.settings.userTheme.userFontFamily).toBe('A')
+    })
+  })
 })

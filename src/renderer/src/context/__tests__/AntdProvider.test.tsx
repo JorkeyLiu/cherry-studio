@@ -16,13 +16,11 @@ const { mockLanguageState, mockLoggerError, mockLoggerWarn, localeMocks, deferre
   return { mockLanguageState, mockLoggerError, mockLoggerWarn, localeMocks, deferredMap, captured }
 })
 
-const mockColorPrimary = '#00b96b'
 const mockTheme = 'light'
 
 vi.mock('@renderer/hooks/useSettings', () => ({
   useSettings: () => ({
-    language: mockLanguageState.language,
-    userTheme: { colorPrimary: mockColorPrimary }
+    language: mockLanguageState.language
   })
 }))
 
