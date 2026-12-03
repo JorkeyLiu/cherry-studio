@@ -1,4 +1,3 @@
-import { getWindowsBackgroundMaterial } from '@main/utils/windowUtil'
 import { IpcChannel } from '@shared/IpcChannel'
 import { ThemeMode } from '@types'
 import { BrowserWindow, nativeTheme } from 'electron'
@@ -23,9 +22,6 @@ class ThemeService {
 
   themeUpdatadHandler() {
     BrowserWindow.getAllWindows().forEach((win) => {
-      if (win && !win.isDestroyed() && !getWindowsBackgroundMaterial() && win.setBackgroundColor) {
-        win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#141414' : '#FFFFFF')
-      }
       if (win && !win.isDestroyed() && win.setTitleBarOverlay) {
         try {
           win.setTitleBarOverlay(nativeTheme.shouldUseDarkColors ? titleBarOverlayDark : titleBarOverlayLight)
