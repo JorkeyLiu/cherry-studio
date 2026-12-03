@@ -4,15 +4,18 @@
  * Verifies:
  *  - 28x28 hit target with a 16px glyph lockdown for every composer tool;
  *  - enabled/disabled icon colors are distinct and explicit
- *    (`var(--color-text-1)` for the primary tone, `var(--color-text-3)`
- *    while disabled) so the global `.lucide` pin to `--color-icon` can no
- *    longer collapse both states into one color;
+ *    (`var(--color-text-1)` for the primary tone and active foreground,
+ *    `var(--color-text-3)` while disabled), with the default tone still
+ *    reading `var(--color-icon)`; active overrides that shared token instead
+ *    of adding another `!important` Tailwind color;
  *  - disabled never advertises the enabled action (active affordance is
  *    suppressed while disabled, no hover background);
  *  - native `disabled` is forwarded (actual constraint, not aria-only);
  *  - a visible keyboard focus indicator survives the global `*:focus` and
  *    antd focus-visible resets.
  */
+import * as fs from 'node:fs'
+
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -82,6 +85,11 @@ describe('ComposerIconButton', () => {
       </ComposerIconButton>
     )
     expect(screen.getByTestId('composer-inner')).toHaveAttribute('data-tone', 'primary')
+
+    const css = rules()
+    expect(css).toContain('color: var(--color-icon)')
+    expect(css).toContain('color: var(--color-text-1)')
+    expect(css).not.toContain('!important')
   })
 
   it('locks geometry to a 28x28 target with 16px glyphs', () => {
@@ -96,6 +104,15 @@ describe('ComposerIconButton', () => {
     expect(css).toContain('var(--color-text-1)')
     expect(css).toContain('var(--color-text-3)')
     expect(css).toContain(':disabled')
+    // The base button owns the active foreground by overriding the shared
+    // icon token, which every glyph now reads; the old `text-primary!` path
+    // competed with the tone rules instead of composing with them.
+    const actionSource = fs.readFileSync('src/renderer/src/components/Buttons/ActionIconButton.tsx', 'utf-8')
+    expect(actionSource).toContain('[color:var(--color-icon)]')
+    expect(actionSource).toContain('[--color-icon:var(--color-text-1)]')
+    expect(actionSource).not.toContain('text-icon')
+    expect(actionSource).not.toContain('text-primary!')
+    expect(actionSource).not.toContain('!important')
   })
 
   it('gives disabled no hover background and keeps a visible keyboard focus', () => {

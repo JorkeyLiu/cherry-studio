@@ -150,13 +150,8 @@ const ModelButton = styled(Button)<{ $open?: boolean }>`
     padding: 4px 8px;
     border: 1px solid transparent;
     border-radius: 8px;
-    color: var(--color-text);
     box-shadow: none;
     ${(p) => (p.$open ? 'background: var(--ant-button-text-hover-bg);' : '')}
-  }
-
-  &&:hover {
-    color: var(--color-text);
   }
 `
 

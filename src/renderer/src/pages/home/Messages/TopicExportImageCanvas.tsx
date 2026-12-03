@@ -76,8 +76,8 @@ export const selectVisibleExportMessages = (messages: Message[]): Message[] => {
  * heading/body colors. Only the *configuration* is re-applied here: the config
  * comes from the same builder the live `AntdProvider` uses, and the effective
  * mode is passed in from the live page, so nothing here resolves, writes or
- * listens for the global theme. The user's primary color is read from the same
- * settings state the live provider reads.
+ * listens for the global theme. It resolves no user color: the live theme and this detached
+ * root share the same neutral monochrome tokens.
  */
 const TopicExportAntdTheme = ({ themeMode, children }: PropsWithChildren<{ themeMode: ThemeMode }>) => {
   return <ConfigProvider theme={createAntdThemeConfig({ themeMode })}>{children}</ConfigProvider>

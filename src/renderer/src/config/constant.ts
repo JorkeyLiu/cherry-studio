@@ -29,19 +29,4 @@ export const INITIAL_MESSAGES_COUNT = 20
 export const LOAD_MORE_COUNT = 20
 export const SCROLL_CONTEXT_COUNT = 6
 
-export const DEFAULT_COLOR_PRIMARY = '#00b96b'
-export const THEME_COLOR_PRESETS = [
-  DEFAULT_COLOR_PRIMARY,
-  '#FF5470', // Coral Pink
-  '#14B8A6', // Teal
-  '#6366F1', // Indigo
-  '#8B5CF6', // Purple
-  '#EC4899', // Pink
-  '#3B82F6', // Blue
-  '#F59E0B', // Amber
-  '#6D28D9', // Violet
-  '#0EA5E9', // Sky Blue
-  '#0284C7' // Light Blue
-]
-
 export const MAX_COLLAPSED_CODE_HEIGHT = 350

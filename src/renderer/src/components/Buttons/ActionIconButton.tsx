@@ -17,9 +17,11 @@ const ActionIconButton: React.FC<ActionIconButtonProps> = ({ children, active, c
       type="text"
       shape="circle"
       className={cn(
-        '[&_.icon-a-addchat]:-mb-0.5 flex h-7.5 w-7.5 cursor-pointer flex-row items-center justify-center border-none p-0 text-base transition-all duration-300 ease-in-out [&_.anticon]:text-icon [&_.icon-a-addchat]:text-lg [&_.icon]:text-icon [&_.iconfont]:text-icon [&_.lucide]:text-icon',
-        active &&
-          '[&_.anticon]:text-primary! [&_.icon]:text-primary! [&_.iconfont]:text-primary! [&_.lucide]:text-primary!',
+        '[&_.icon-a-addchat]:-mb-0.5 flex h-7.5 w-7.5 cursor-pointer flex-row items-center justify-center border-none p-0 text-base transition-all duration-300 ease-in-out [&_.anticon]:[color:var(--color-icon)] [&_.icon-a-addchat]:text-lg [&_.icon]:[color:var(--color-icon)] [&_.iconfont]:[color:var(--color-icon)] [&_.lucide]:[color:var(--color-icon)]',
+        // Active is a foreground-state override of the shared icon token:
+        // every glyph reads `--color-icon`, including the layered `.lucide`
+        // pin, so no competing important color flag is needed.
+        active && 'text-[var(--color-text-1)] [--color-icon:var(--color-text-1)]',
         className
       )}
       {...props}>
