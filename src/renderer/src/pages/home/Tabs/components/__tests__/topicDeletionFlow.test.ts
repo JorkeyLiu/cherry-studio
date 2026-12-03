@@ -6,14 +6,15 @@ import { deleteTopicFlow } from '../topicDeletionFlow'
 
 // --- Fixtures -------------------------------------------------------------
 
-function makeTopic(id: string): Topic {
+function makeTopic(id: string, pinned?: boolean): Topic {
   return {
     id,
     assistantId: 'a-1',
     name: `Topic ${id}`,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
-    messages: []
+    messages: [],
+    ...(pinned === undefined ? {} : { pinned })
   } as Topic
 }
 
@@ -153,5 +154,51 @@ describe('deleteTopicFlow (Phase 5.2B, LOCK-528)', () => {
     await deleteTopicFlow({ topic: topics[0], topics, activeTopicId: 't-2', deps })
 
     expect(order).toEqual(['generation-settled', 'delete'])
+  })
+})
+
+describe('deleteTopicFlow active-topic selection after deletion', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('pinned topic leads: deleting the active first ordinary selects the first remaining ordinary', async () => {
+    const deps = makeDeps()
+    const pinned = makeTopic('t-pin', true)
+    const topics = [pinned, makeTopic('t-o1'), makeTopic('t-o2')]
+
+    await deleteTopicFlow({ topic: topics[1], topics, activeTopicId: 't-o1', deps })
+
+    expect(deps.setActiveTopic).toHaveBeenCalledExactlyOnceWith(topics[2])
+    expect(deps.setActiveTopic).not.toHaveBeenCalledWith(pinned)
+    expect(deps.createPersistedReplacement).not.toHaveBeenCalled()
+  })
+
+  it('deleting the active last ordinary selects the first remaining ordinary', async () => {
+    const deps = makeDeps()
+    const topics = [makeTopic('t-pin', true), makeTopic('t-o1'), makeTopic('t-o2')]
+
+    await deleteTopicFlow({ topic: topics[2], topics, activeTopicId: 't-o2', deps })
+
+    expect(deps.setActiveTopic).toHaveBeenCalledExactlyOnceWith(topics[1])
+  })
+  it('all surviving topics pinned: falls back to the first survivor, never to nothing', async () => {
+    const setActiveTopic = vi.fn()
+    const deps = makeDeps({ setActiveTopic })
+    const topics = [makeTopic('t-pin1', true), makeTopic('t-pin2', true), makeTopic('t-o1')]
+
+    await deleteTopicFlow({ topic: topics[2], topics, activeTopicId: 't-o1', deps })
+
+    expect(setActiveTopic).toHaveBeenCalledExactlyOnceWith(topics[0])
+    expect(setActiveTopic.mock.calls[0][0]).toBeDefined()
+  })
+
+  it('removing a non-active ordinary never re-selects, pinned or not', async () => {
+    const deps = makeDeps()
+    const topics = [makeTopic('t-pin', true), makeTopic('t-o1'), makeTopic('t-o2')]
+
+    await deleteTopicFlow({ topic: topics[2], topics, activeTopicId: 't-pin', deps })
+
+    expect(deps.setActiveTopic).not.toHaveBeenCalled()
   })
 })

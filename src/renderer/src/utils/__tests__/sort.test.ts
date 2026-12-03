@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { droppableReorder, selectDefaultTopic, sortByEnglishFirst } from '../sort'
+import { droppableReorder, selectDefaultTopic, selectTopicAfterRemoval, sortByEnglishFirst } from '../sort'
 
 describe('sort', () => {
   describe('droppableReorder', () => {
@@ -145,5 +145,31 @@ describe('selectDefaultTopic', () => {
   it('falls back to the default when the remembered id is stale', () => {
     const topics = [topic('p1', true), topic('o1')]
     expect(selectDefaultTopic(topics, 'gone')?.id).toBe('o1')
+  })
+})
+
+describe('selectTopicAfterRemoval', () => {
+  const topic = (id: string, pinned?: boolean) => ({ id, pinned })
+
+  it('keeps the selection when a non-active topic is removed', () => {
+    const remaining = [topic('p1', true), topic('o1')]
+    expect(selectTopicAfterRemoval(remaining, 'o2', 'o1')).toBeUndefined()
+    expect(selectTopicAfterRemoval(remaining, new Set(['o2']), 'o1')).toBeUndefined()
+  })
+
+  it('moves to the first remaining ordinary topic when the active one is removed', () => {
+    const remaining = [topic('p1', true), topic('o2'), topic('o3')]
+    expect(selectTopicAfterRemoval(remaining, 'o1', 'o1')?.id).toBe('o2')
+    expect(selectTopicAfterRemoval(remaining, new Set(['o1', 'o3']), 'o1')?.id).toBe('o2')
+  })
+
+  it('falls back to the first remaining topic when every survivor is pinned', () => {
+    const remaining = [topic('p1', true), topic('p2', true)]
+    expect(selectTopicAfterRemoval(remaining, 'o1', 'o1')?.id).toBe('p1')
+  })
+
+  it('returns undefined when the active topic is unknown or nothing remains', () => {
+    expect(selectTopicAfterRemoval([topic('o1')], 'o2')).toBeUndefined()
+    expect(selectTopicAfterRemoval([], 'o1', 'o1')).toBeUndefined()
   })
 })

@@ -1,10 +1,14 @@
 /**
  * Authoritative topic deletion invalidation — bounded integrated E2E evidence.
  *
- * This spec covers only the single-window hard-delete and empty-trash
- * projection invalidation paths. It intentionally does not cover window or
- * context-closure eviction granularity, stale in-flight timing races, or
- * multi-window behavior.
+ * This spec covers the single-window hard-delete and empty-trash projection
+ * invalidation paths, plus the UI soft-delete active-topic selection rule:
+ * after the active ordinary topic is deleted, the first remaining ordinary
+ * topic (never a pinned one) becomes active and its content is displayed, and
+ * deleting a non-active topic keeps the current selection.
+ *
+ * It intentionally does not cover window or context-closure eviction
+ * granularity, stale in-flight timing races, or multi-window behavior.
  */
 
 import type { Page } from '@playwright/test'
@@ -46,7 +50,12 @@ async function prepareAssistant(page: Page): Promise<string> {
   return assistantId as string
 }
 
-async function seedTopic(page: Page, assistantId: string, topicId: string): Promise<SeededTopic> {
+async function seedTopic(
+  page: Page,
+  assistantId: string,
+  topicId: string,
+  options: { pinned?: boolean } = {}
+): Promise<SeededTopic> {
   const name = `Deletion E2E ${topicId}`
   const messageIds = Array.from({ length: MESSAGE_COUNT }, (_, index) => `${topicId}-message-${index}`)
   const blockIds = messageIds.map((messageId) => `${messageId}-block`)
@@ -87,7 +96,7 @@ async function seedTopic(page: Page, assistantId: string, topicId: string): Prom
   })
 
   const added = await page.evaluate(
-    ({ assistantId, topicId, name }) => {
+    ({ assistantId, topicId, name, pinned }) => {
       try {
         ;(window as any).store.dispatch({
           type: 'assistants/addTopic',
@@ -97,6 +106,7 @@ async function seedTopic(page: Page, assistantId: string, topicId: string): Prom
               id: topicId,
               assistantId,
               name,
+              ...(pinned ? { pinned: true } : {}),
               createdAt: '2026-01-01T00:00:00.000Z',
               updatedAt: '2026-01-01T00:00:00.000Z'
             }
@@ -107,7 +117,7 @@ async function seedTopic(page: Page, assistantId: string, topicId: string): Prom
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
     },
-    { assistantId, topicId, name }
+    { assistantId, topicId, name, pinned: options.pinned === true }
   )
   expect(added.ok, `addTopic failed: ${(added as any).error}`).toBe(true)
 
@@ -318,5 +328,138 @@ test.describe('authoritative topic deletion invalidation — bounded single-wind
 
     await activateTopic(page, survivor.topicId)
     await assertProjectionPresent(page, survivor)
+  })
+})
+
+/**
+ * Deterministic Redux/sidebar topic order: the given ids first (pinned topic
+ * included, exactly as the product sorts pinned topics to the top), then every
+ * other topic. The applied order is asserted, so later selection assertions
+ * never depend on `addTopic` prepending.
+ */
+async function orderTopics(page: Page, assistantId: string, leadingTopicIds: string[]): Promise<void> {
+  const applied = await page.evaluate(
+    ({ assistantId, leadingTopicIds }) => {
+      const state = (window as any).store.getState()
+      const assistant = state.assistants.assistants.find((item: any) => item.id === assistantId)
+      const byId = new Map<string, any>(assistant.topics.map((topic: any) => [topic.id, topic]))
+      const leading = leadingTopicIds.map((id) => byId.get(id)).filter(Boolean)
+      const rest = assistant.topics.filter((topic: any) => !leadingTopicIds.includes(topic.id))
+      ;(window as any).store.dispatch({
+        type: 'assistants/updateTopics',
+        payload: { assistantId, topics: [...leading, ...rest] }
+      })
+      return (window as any).store
+        .getState()
+        .assistants.assistants.find((item: any) => item.id === assistantId)
+        .topics.slice(0, leadingTopicIds.length)
+        .map((topic: any) => topic.id) as string[]
+    },
+    { assistantId, leadingTopicIds }
+  )
+  expect(applied).toEqual(leadingTopicIds)
+}
+
+/** Soft-delete a topic through the real two-click delete gesture. */
+async function deleteTopicViaUi(page: Page, topicId: string): Promise<void> {
+  const topicItem = page.locator(`[data-testid="topic-item"][data-topic-id="${topicId}"]`)
+  await topicItem.waitFor({ state: 'attached', timeout: 15000 })
+  await topicItem.scrollIntoViewIfNeeded()
+  await topicItem.hover()
+
+  const deleteBtn = topicItem.locator('[data-testid="topic-delete-btn"]')
+  await deleteBtn.waitFor({ state: 'visible', timeout: 5000 })
+  // First click arms the delete, the second one confirms it.
+  await deleteBtn.click({ force: true })
+  await page.waitForTimeout(200)
+  await deleteBtn.click({ force: true })
+
+  await page.waitForFunction(
+    ({ topicId }) => {
+      return !document.querySelector(`[data-testid="topic-item"][data-topic-id="${topicId}"]`)
+    },
+    { topicId },
+    { timeout: 15000 }
+  )
+}
+
+/**
+ * The single active topic row AND the displayed chat content must both be the
+ * expected topic: the sidebar marks exactly one row active, and `#messages`
+ * shows that topic's projected messages.
+ */
+async function assertDisplayedTopic(page: Page, topic: SeededTopic): Promise<void> {
+  await page.waitForFunction(
+    ({ topicId, messageIds }) => {
+      const rows = Array.from(document.querySelectorAll('[data-testid="topic-item"]')) as HTMLElement[]
+      const activeRows = rows.filter((row) => row.className.split(/\s+/).includes('active'))
+      if (activeRows.length !== 1 || activeRows[0].dataset.topicId !== topicId) return false
+
+      const state = (window as any).store.getState()
+      const projected: string[] = state.messages?.messageIdsByTopic?.[topicId] ?? []
+      if (projected.length !== messageIds.length) return false
+
+      const domMessageIds = Array.from(document.querySelectorAll('#messages .message[data-message-id]')).map(
+        (element) => (element as HTMLElement).dataset.messageId ?? ''
+      )
+      return domMessageIds.length === messageIds.length && messageIds.every((id) => domMessageIds.includes(id))
+    },
+    { topicId: topic.topicId, messageIds: topic.messageIds },
+    { timeout: 30000 }
+  )
+}
+
+test.describe('UI topic deletion active-topic selection — bounded single-window evidence', () => {
+  test.setTimeout(180000)
+
+  test('deleting the active ordinary topic activates the first remaining ordinary topic, never the pinned one', async ({
+    mainWindow
+  }) => {
+    test.info().annotations.push({
+      type: 'evidence-tier',
+      description:
+        'INTEGRATED E2E: standard fixture, pinned-first topic order, real two-click UI soft delete, shared post-removal selection rule, sidebar active row and displayed chat content as independent oracles.'
+    })
+
+    const page = mainWindow
+    const assistantId = await prepareAssistant(page)
+    const stamp = Date.now()
+    const pinned = await seedTopic(page, assistantId, `selection-pinned-${stamp}`, { pinned: true })
+    const firstOrdinary = await seedTopic(page, assistantId, `selection-first-${stamp}`)
+    const nextOrdinary = await seedTopic(page, assistantId, `selection-next-${stamp}`)
+    const lastOrdinary = await seedTopic(page, assistantId, `selection-last-${stamp}`)
+    const untouchedOrdinary = await seedTopic(page, assistantId, `selection-nonactive-${stamp}`)
+
+    await orderTopics(page, assistantId, [
+      pinned.topicId,
+      firstOrdinary.topicId,
+      nextOrdinary.topicId,
+      lastOrdinary.topicId,
+      untouchedOrdinary.topicId
+    ])
+
+    // 1. The reported scenario: the pinned topic sits first and the active topic
+    // is the first ordinary one.
+    await activateTopic(page, firstOrdinary.topicId)
+    await assertDisplayedTopic(page, firstOrdinary)
+    await deleteTopicViaUi(page, firstOrdinary.topicId)
+    // The selection converges on the first remaining ORDINARY topic (never the
+    // leading pinned one), and the chat surface displays that topic's content.
+    await assertDisplayedTopic(page, nextOrdinary)
+
+    // 2. Deleting an active MIDDLE ordinary topic must also converge on the
+    // first remaining ordinary topic instead of jumping to a positional
+    // neighbour — the pre-convergence rule selected the adjacent topic here.
+    await activateTopic(page, lastOrdinary.topicId)
+    await assertDisplayedTopic(page, lastOrdinary)
+    await deleteTopicViaUi(page, lastOrdinary.topicId)
+    await assertDisplayedTopic(page, nextOrdinary)
+
+    // 3. Deleting a non-active topic keeps both the selection and its content.
+    await deleteTopicViaUi(page, untouchedOrdinary.topicId)
+    await assertDisplayedTopic(page, nextOrdinary)
+
+    // 4. The pinned topic is still a row of the list, it just was never activated.
+    await expect(page.locator(`[data-testid="topic-item"][data-topic-id="${pinned.topicId}"]`)).toBeVisible()
   })
 })

@@ -80,3 +80,23 @@ export function selectDefaultTopic<T extends { id: string; pinned?: boolean }>(
   }
   return topics.find((topic) => !topic.pinned) ?? topics[0]
 }
+/**
+ * The single rule for what the active topic becomes after topics leave the
+ * list (delete or move), shared by every such entry point.
+ *
+ * The selection only changes when the currently active topic is one of the
+ * removed ones — removing another topic never steals the selection. The
+ * remaining candidates then resolve through {@link selectDefaultTopic} (first
+ * ordinary topic, never a pinned one while an ordinary one remains). An
+ * undefined result means "leave the selection alone".
+ */
+export function selectTopicAfterRemoval<T extends { id: string; pinned?: boolean }>(
+  remaining: readonly T[] | undefined | null,
+  removedIds: string | ReadonlySet<string>,
+  activeTopicId?: string | null
+): T | undefined {
+  if (!activeTopicId) return undefined
+  const wasRemoved = typeof removedIds === 'string' ? removedIds === activeTopicId : removedIds.has(activeTopicId)
+  if (!wasRemoved) return undefined
+  return selectDefaultTopic(remaining)
+}

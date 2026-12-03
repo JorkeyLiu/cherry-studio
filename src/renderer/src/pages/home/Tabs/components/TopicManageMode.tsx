@@ -4,6 +4,7 @@ import { modelGenerating } from '@renderer/hooks/useRuntime'
 import { softDeleteOrdinaryTopic } from '@renderer/services/db/topicTrashLifecycle'
 import type { Assistant, Topic } from '@renderer/types'
 import { cn } from '@renderer/utils'
+import { selectTopicAfterRemoval } from '@renderer/utils/sort'
 import { Dropdown, Tooltip } from 'antd'
 import { CheckSquare, FolderOutput, Square, Trash2, XIcon } from 'lucide-react'
 import type { FC, PropsWithChildren } from 'react'
@@ -163,9 +164,13 @@ export const TopicManagePanel: React.FC<TopicManagePanelProps> = ({
     const actualRemainingTopics = assistant.topics.filter((topic) => !successfulIds.has(topic.id))
     updateTopics(actualRemainingTopics)
 
-    // Switch to first remaining topic if current topic was deleted
-    if (successfulIds.has(activeTopic.id) && actualRemainingTopics.length > 0) {
-      setActiveTopic(actualRemainingTopics[0])
+    // The selection follows the shared post-removal rule against the topics
+    // that ACTUALLY remain (partial failures stay in the list): it only moves
+    // when the active topic itself was removed, and then to the first remaining
+    // ordinary topic instead of the literal first row (which may be pinned).
+    const fallback = selectTopicAfterRemoval(actualRemainingTopics, successfulIds, activeTopic.id)
+    if (fallback) {
+      setActiveTopic(fallback)
     }
 
     if (successfulIds.size === topicsToDelete.length) {
@@ -216,8 +221,12 @@ export const TopicManagePanel: React.FC<TopicManagePanelProps> = ({
       const movedIds = new Set(
         results.flatMap((result, index) => (result.status === 'fulfilled' ? [movedTopics[index].id] : []))
       )
-      if (movedCount > 0 && movedIds.has(activeTopic.id)) {
-        setActiveTopic(remainingTopics[0])
+      // Candidates come from the moves that actually succeeded; the selection
+      // only moves when the active topic itself left the list.
+      const actualRemainingTopics = assistant.topics.filter((topic) => !movedIds.has(topic.id))
+      const fallback = selectTopicAfterRemoval(actualRemainingTopics, movedIds, activeTopic.id)
+      if (fallback) {
+        setActiveTopic(fallback)
       }
 
       if (movedCount === movedTopics.length) {

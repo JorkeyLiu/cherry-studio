@@ -11,10 +11,13 @@
  * 3. Soft delete the topic. A failure here propagates and leaves the UI
  *    completely untouched — no active-topic switch, no replacement topic.
  * 4. Only after the delete succeeded: expose the replacement (if any) or
- *    switch the active topic to the neighbouring topic.
+ *    switch the active topic through the shared post-removal rule (first
+ *    remaining ordinary topic, never a pinned one while an ordinary one
+ *    remains).
  */
 
 import type { Topic } from '@renderer/types'
+import { selectTopicAfterRemoval } from '@renderer/utils/sort'
 
 export interface TopicDeletionFlowDeps {
   /** Await in-flight generation before mutating topics. */
@@ -57,8 +60,11 @@ export async function deleteTopicFlow({ topic, topics, activeTopicId, deps }: To
   // soft delete has committed.
   const replacement = isLastTopic ? await deps.createPersistedReplacement() : null
 
-  const index = topics.findIndex((t) => t.id === topic.id)
-  const fallback = topics[index + 1 === topics.length ? index - 1 : index + 1]
+  // Candidates after the delete. The active selection follows the shared
+  // post-removal rule: it only moves when the active topic is the removed one,
+  // and it resolves to the first remaining ordinary topic rather than a
+  // positional neighbour (which could be pinned).
+  const remaining = topics.filter((t) => t.id !== topic.id)
 
   // LOCK-528: the soft delete must succeed before any UI mutation. A failed
   // delete propagates here and neither switches nor creates a UI topic.
@@ -67,7 +73,10 @@ export async function deleteTopicFlow({ topic, topics, activeTopicId, deps }: To
   if (replacement) {
     deps.addTopic(replacement)
     deps.setActiveTopic(replacement)
-  } else if (topic.id === activeTopicId && fallback) {
-    deps.setActiveTopic(fallback)
+  } else {
+    const fallback = selectTopicAfterRemoval(remaining, topic.id, activeTopicId)
+    if (fallback) {
+      deps.setActiveTopic(fallback)
+    }
   }
 }

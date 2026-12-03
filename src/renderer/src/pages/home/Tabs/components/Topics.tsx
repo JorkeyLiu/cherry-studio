@@ -34,13 +34,12 @@ import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { classNames } from '@renderer/utils'
 import { exportTopicAsMarkdown } from '@renderer/utils/export'
 import { createSnapshotBlockMap } from '@renderer/utils/messageUtils/snapshotBlocks'
-import { reorderTopicsForPin, sortTopicsPinnedFirst } from '@renderer/utils/sort'
+import { reorderTopicsForPin, selectTopicAfterRemoval, sortTopicsPinnedFirst } from '@renderer/utils/sort'
 import { mergeVisibleTopicReorder, resolveTopicOrderMode, sortTopicsByCreatedAtDesc } from '@renderer/utils/topicOrder'
 import type { MenuProps } from 'antd'
 import { Dropdown, Tooltip } from 'antd'
 import type { ItemType, MenuItemType } from 'antd/es/menu/interface'
 import dayjs from 'dayjs'
-import { findIndex } from 'lodash'
 import {
   ArrowUpDown,
   CheckSquare,
@@ -410,11 +409,18 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
   const onMoveTopic = useCallback(
     async (topic: Topic, toAssistant: Assistant) => {
       await modelGenerating()
-      const index = findIndex(assistant.topics, (t) => t.id === topic.id)
-      setActiveTopic(assistant.topics[index + 1 === assistant.topics.length ? 0 : index + 1])
+      // Only moving the ACTIVE topic can change the selection; the candidates
+      // are the list without the moved topic, resolved by the shared
+      // post-removal rule (first remaining ordinary topic, never a pinned one
+      // while an ordinary one remains).
+      const remaining = assistant.topics.filter((t) => t.id !== topic.id)
+      const fallback = selectTopicAfterRemoval(remaining, topic.id, activeTopic.id)
+      if (fallback) {
+        setActiveTopic(fallback)
+      }
       await moveTopic(topic, toAssistant)
     },
-    [assistant.topics, moveTopic, setActiveTopic]
+    [assistant.topics, activeTopic.id, moveTopic, setActiveTopic]
   )
 
   const onSwitchTopic = useCallback(
