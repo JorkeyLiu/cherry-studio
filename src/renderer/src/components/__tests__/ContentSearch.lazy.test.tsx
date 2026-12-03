@@ -291,4 +291,51 @@ describe('S3.5 ContentSearch lazy activation', () => {
     rerender(<Parent topicId="t2" active={false} />)
     expect(screen.queryByTestId('content-search')).not.toBeInTheDocument()
   })
+
+  it('converges filter toggles into a single popover menu and reports search text changes', async () => {
+    const filter: NodeFilter = { acceptNode: () => NodeFilter.FILTER_ACCEPT } as any
+    const target = document.createElement('div')
+    target.innerHTML =
+      '<div class="message message-assistant"><div class="message-content-container">Alpha alpha alphaWord</div></div>'
+    document.body.appendChild(target)
+    const onSearchTextChange = vi.fn()
+    const onClose = vi.fn()
+    const ref = { current: null as any } as React.RefObject<ContentSearchRef>
+    render(
+      <ContentSearch
+        ref={ref}
+        searchTarget={target}
+        filter={filter}
+        onSearchTextChange={onSearchTextChange}
+        onClose={onClose}
+      />
+    )
+    const bar = screen.getByTestId('content-search')
+    const input = bar.querySelector('input') as HTMLInputElement
+    fireEvent.input(input, { target: { value: 'alpha' } })
+    expect(onSearchTextChange).toHaveBeenCalledWith('alpha')
+
+    await act(async () => {
+      ref.current?.search()
+    })
+    await waitFor(() => expect(bar.textContent).toContain('1/3'))
+
+    const filterBtn = screen.getByTestId('content-search-filter-button')
+    fireEvent.click(filterBtn)
+    const caseItem = await screen.findByTestId('content-search-filter-case')
+    fireEvent.click(caseItem)
+    await waitFor(() => expect(bar.textContent).toContain('1/2'))
+
+    const wholeWordItem = screen.getByTestId('content-search-filter-whole-word')
+    fireEvent.click(wholeWordItem)
+    await waitFor(() => expect(bar.textContent).toContain('1/1'))
+
+    // Escape closes the filter popover first before dismissing search
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    document.body.removeChild(target)
+  })
 })

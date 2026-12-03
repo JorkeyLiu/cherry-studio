@@ -107,6 +107,7 @@ const ChatInner: FC<Props> = (props) => {
   // S3.5: ContentSearch is parent-owned lazy activation — zero instance before invocation.
   const [isContentSearchActive, setIsContentSearchActive] = useState(false)
   const [pendingSearchText, setPendingSearchText] = useState<string | undefined>(undefined)
+  const lastSearchTextRef = React.useRef<string>('')
   const isSearchActiveRef = React.useRef(isContentSearchActive)
   React.useEffect(() => {
     isSearchActiveRef.current = isContentSearchActive
@@ -187,10 +188,18 @@ const ChatInner: FC<Props> = (props) => {
       // Already mounted — forward imperatively without losing focus/text.
       contentSearchRef.current?.enable(initialText)
     } else {
-      setPendingSearchText(initialText)
+      const resolvedText = initialText && initialText.trim().length > 0 ? initialText : lastSearchTextRef.current
+      if (resolvedText && resolvedText.length > 0) {
+        lastSearchTextRef.current = resolvedText
+      }
+      setPendingSearchText(resolvedText && resolvedText.length > 0 ? resolvedText : undefined)
       isSearchActiveRef.current = true
       setIsContentSearchActive(true)
     }
+  }, [])
+
+  const handleContentSearchTextChange = React.useCallback((text: string) => {
+    lastSearchTextRef.current = text
   }, [])
 
   const disableContentSearch = React.useCallback(() => {
@@ -215,6 +224,10 @@ const ChatInner: FC<Props> = (props) => {
 
   useShortcut('search_message_in_chat', () => {
     try {
+      if (isSearchActiveRef.current) {
+        disableContentSearch()
+        return
+      }
       const selectedText = window.getSelection()?.toString().trim()
       enableContentSearch(selectedText)
     } catch (error) {
@@ -474,7 +487,10 @@ const ChatInner: FC<Props> = (props) => {
                       filter={contentSearchFilter}
                       includeUser={filterIncludeUser}
                       onIncludeUserChange={userOutlinedItemClickHandler}
+                      positionMode="absolute"
+                      topOffset="calc(var(--chat-band, var(--navbar-height)) + 8px)"
                       initialText={pendingSearchText}
+                      onSearchTextChange={handleContentSearchTextChange}
                       onLocateMatch={locateContentSearchMatch}
                       onClose={disableContentSearch}
                     />

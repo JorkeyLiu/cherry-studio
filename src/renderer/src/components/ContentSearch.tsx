@@ -1,8 +1,19 @@
+import { frostedGlassRim, frostedPopoverSurface } from '@renderer/assets/styles/glassSurface'
 import { ActionIconButton } from '@renderer/components/Buttons'
 import { scrollElementIntoView } from '@renderer/utils'
-import { Tooltip } from 'antd'
+import { Popover } from 'antd'
 import { debounce } from 'lodash'
-import { CaseSensitive, ChevronDown, ChevronUp, User, WholeWord, X } from 'lucide-react'
+import {
+  CaseSensitive,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Search,
+  SlidersHorizontal,
+  User,
+  WholeWord,
+  X
+} from 'lucide-react'
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
@@ -59,6 +70,10 @@ interface Props {
    */
   positionMode?: 'fixed' | 'absolute' | 'sticky'
   /**
+   * 顶部偏移量（例如在 ChatCanvas 内避开顶部标题栏带）
+   */
+  topOffset?: string
+  /**
    * S3.5: Parent-owned activation.
    * When ContentSearch is mounted it is always active; unmount is owned by the parent.
    * initialText is applied on mount (queue of imperative enable before mount).
@@ -66,6 +81,7 @@ interface Props {
    * parent can unmount. The component also clears highlights on unmount.
    */
   initialText?: string
+  onSearchTextChange?: (text: string) => void
   onClose?: () => void
   /**
    * Host-owned positioning for the currently located match.
@@ -258,7 +274,9 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
       onIncludeUserChange,
       showUserToggle = true,
       positionMode = 'fixed',
+      topOffset,
       initialText,
+      onSearchTextChange,
       onClose,
       onLocateMatch
     },
@@ -282,6 +300,7 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
     const [searchCompleted, setSearchCompleted] = useState(SearchCompletedState.NotSearched)
     const [isCaseSensitive, setIsCaseSensitive] = useState(false)
     const [isWholeWord, setIsWholeWord] = useState(false)
+    const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false)
     // B-08 bounded search session: at most one 500-match chunk materialized in liveRangesRef.
     // liveRangesRef is the single authoritative ownership for live Range handles; React state does not duplicate the array.
     const liveRangesRef = useRef<Range[]>([])
@@ -732,6 +751,7 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
     const implementation = useMemo(
       () => ({
         disable: () => {
+          setIsFilterMenuOpen(false)
           safeClearHighlights()
           clearLiveChunk()
           setSearchCompleted(SearchCompletedState.NotSearched)
@@ -1038,7 +1058,9 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
 
     const userInputHandler = useCallback(
       (event: React.ChangeEvent<HTMLInputElement>) => {
-        const value = event.target.value.trim()
+        const rawValue = event.target.value
+        onSearchTextChange?.(rawValue)
+        const value = rawValue.trim()
         if (value.length === 0) {
           resetSearch()
         } else {
@@ -1046,7 +1068,7 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
         }
         prevSearchText.current = value
       },
-      [searchHandler, resetSearch]
+      [searchHandler, resetSearch, onSearchTextChange]
     )
 
     const keyDownHandler = useCallback(
@@ -1065,10 +1087,14 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
           }
         } else if (event.key === 'Escape') {
           event.stopPropagation()
+          if (isFilterMenuOpen) {
+            setIsFilterMenuOpen(false)
+            return
+          }
           implementation.disable()
         }
       },
-      [implementation, resetSearch]
+      [implementation, resetSearch, isFilterMenuOpen]
     )
 
     const searchInputFocus = useCallback(() => {
@@ -1152,6 +1178,54 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
       searchInputFocus()
     }
 
+    const hasActiveFilter = (showUserToggle && includeUser) || isCaseSensitive || isWholeWord
+
+    const filterMenuContent = (
+      <FilterMenu role="menu" data-testid="content-search-filter-menu">
+        {showUserToggle && (
+          <FilterMenuItem
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={includeUser}
+            $active={includeUser}
+            data-testid="content-search-filter-user"
+            onClick={userOutlinedButtonOnClick}>
+            <FilterMenuItemIcon>
+              <User size={14} />
+            </FilterMenuItemIcon>
+            <FilterMenuItemLabel>{t('button.includes_user_questions')}</FilterMenuItemLabel>
+            <FilterMenuItemCheck aria-hidden="true">{includeUser ? <Check size={14} /> : null}</FilterMenuItemCheck>
+          </FilterMenuItem>
+        )}
+        <FilterMenuItem
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={isCaseSensitive}
+          $active={isCaseSensitive}
+          data-testid="content-search-filter-case"
+          onClick={caseSensitiveButtonOnClick}>
+          <FilterMenuItemIcon>
+            <CaseSensitive size={14} />
+          </FilterMenuItemIcon>
+          <FilterMenuItemLabel>{t('button.case_sensitive')}</FilterMenuItemLabel>
+          <FilterMenuItemCheck aria-hidden="true">{isCaseSensitive ? <Check size={14} /> : null}</FilterMenuItemCheck>
+        </FilterMenuItem>
+        <FilterMenuItem
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={isWholeWord}
+          $active={isWholeWord}
+          data-testid="content-search-filter-whole-word"
+          onClick={wholeWordButtonOnClick}>
+          <FilterMenuItemIcon>
+            <WholeWord size={14} />
+          </FilterMenuItemIcon>
+          <FilterMenuItemLabel>{t('button.whole_word')}</FilterMenuItemLabel>
+          <FilterMenuItemCheck aria-hidden="true">{isWholeWord ? <Check size={14} /> : null}</FilterMenuItemCheck>
+        </FilterMenuItem>
+      </FilterMenu>
+    )
+
     return (
       <Container
         ref={containerRef}
@@ -1160,65 +1234,67 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
         data-dom-generation={domGenerationRef.current}
         style={isParentOwned ? undefined : enableContentSearch ? {} : { display: 'none' }}
         $overlayPosition={positionMode === 'absolute' ? 'absolute' : 'static'}>
-        <div style={{ width: '100%' }}>
-          <SearchBarContainer ref={searchBarRef} $position={positionMode} data-testid="content-search">
-            <InputWrapper>
-              <Input
-                ref={searchInputRef}
-                onInput={userInputHandler}
-                onKeyDown={keyDownHandler}
-                placeholder={t('chat.assistant.search.placeholder')}
-                style={{ lineHeight: '20px' }}
-              />
-              <ToolBar>
-                {showUserToggle && (
-                  <Tooltip title={t('button.includes_user_questions')} mouseEnterDelay={0.8} placement="bottom">
-                    <ActionIconButton onClick={userOutlinedButtonOnClick}>
-                      <User size={18} style={{ color: includeUser ? 'var(--color-link)' : 'var(--color-icon)' }} />
-                    </ActionIconButton>
-                  </Tooltip>
-                )}
-                <Tooltip title={t('button.case_sensitive')} mouseEnterDelay={0.8} placement="bottom">
-                  <ActionIconButton onClick={caseSensitiveButtonOnClick}>
-                    <CaseSensitive
-                      size={18}
-                      style={{ color: isCaseSensitive ? 'var(--color-link)' : 'var(--color-icon)' }}
-                    />
-                  </ActionIconButton>
-                </Tooltip>
-                <Tooltip title={t('button.whole_word')} mouseEnterDelay={0.8} placement="bottom">
-                  <ActionIconButton onClick={wholeWordButtonOnClick}>
-                    <WholeWord size={18} style={{ color: isWholeWord ? 'var(--color-link)' : 'var(--color-icon)' }} />
-                  </ActionIconButton>
-                </Tooltip>
-              </ToolBar>
-            </InputWrapper>
-            <Separator></Separator>
-            <SearchResults>
-              {searchCompleted !== SearchCompletedState.NotSearched && totalCount > 0 ? (
-                <>
-                  <SearchResultCount>{globalIndex + 1}</SearchResultCount>
-                  <SearchResultSeparator>/</SearchResultSeparator>
-                  <SearchResultTotalCount>{totalCount}</SearchResultTotalCount>
-                </>
-              ) : (
-                <SearchResultsPlaceholder>0/0</SearchResultsPlaceholder>
-              )}
-            </SearchResults>
-            <ToolBar>
-              <ActionIconButton onClick={prevButtonOnClick} disabled={totalCount === 0}>
-                <ChevronUp size={18} />
-              </ActionIconButton>
-              <ActionIconButton onClick={nextButtonOnClick} disabled={totalCount === 0}>
-                <ChevronDown size={18} />
-              </ActionIconButton>
-              <ActionIconButton onClick={closeButtonOnClick}>
-                <X size={18} />
-              </ActionIconButton>
-            </ToolBar>
-          </SearchBarContainer>
-        </div>
-        <Placeholder />
+        <SearchBarContainer
+          ref={searchBarRef}
+          $position={positionMode}
+          $topOffset={topOffset}
+          data-testid="content-search">
+          <SearchIconWrap aria-hidden="true">
+            <Search size={14} />
+          </SearchIconWrap>
+          <InputWrapper>
+            <Input
+              ref={searchInputRef}
+              onInput={userInputHandler}
+              onKeyDown={keyDownHandler}
+              placeholder={t('chat.assistant.search.placeholder')}
+            />
+            <Popover
+              content={filterMenuContent}
+              trigger="click"
+              placement="bottomRight"
+              arrow={false}
+              open={isFilterMenuOpen}
+              onOpenChange={setIsFilterMenuOpen}
+              styles={{ body: { padding: 4 } }}>
+              <FilterTriggerWrap>
+                <SearchActionButton
+                  $active={hasActiveFilter}
+                  active={hasActiveFilter}
+                  data-testid="content-search-filter-button"
+                  aria-expanded={isFilterMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => searchInputFocus()}>
+                  <SlidersHorizontal size={14} />
+                </SearchActionButton>
+                {hasActiveFilter && <FilterActiveDot aria-hidden="true" />}
+              </FilterTriggerWrap>
+            </Popover>
+          </InputWrapper>
+          <Separator />
+          <SearchResults>
+            {searchCompleted !== SearchCompletedState.NotSearched && totalCount > 0 ? (
+              <>
+                <SearchResultCount>{globalIndex + 1}</SearchResultCount>
+                <SearchResultSeparator>/</SearchResultSeparator>
+                <SearchResultTotalCount>{totalCount}</SearchResultTotalCount>
+              </>
+            ) : (
+              <SearchResultsPlaceholder>0/0</SearchResultsPlaceholder>
+            )}
+          </SearchResults>
+          <ToolBar>
+            <SearchActionButton onClick={prevButtonOnClick} disabled={totalCount === 0}>
+              <ChevronUp size={15} />
+            </SearchActionButton>
+            <SearchActionButton onClick={nextButtonOnClick} disabled={totalCount === 0}>
+              <ChevronDown size={15} />
+            </SearchActionButton>
+            <SearchActionButton onClick={closeButtonOnClick}>
+              <X size={14} />
+            </SearchActionButton>
+          </ToolBar>
+        </SearchBarContainer>
       </Container>
     )
   }
@@ -1227,95 +1303,261 @@ export const ContentSearch = React.forwardRef<ContentSearchRef, Props>(
 ContentSearch.displayName = 'ContentSearch'
 
 const Container = styled.div<{ $overlayPosition: 'static' | 'absolute' }>`
-  display: flex;
-  flex-direction: row;
   position: ${({ $overlayPosition }) => $overlayPosition};
   top: ${({ $overlayPosition }) => ($overlayPosition === 'absolute' ? '0' : 'auto')};
   left: ${({ $overlayPosition }) => ($overlayPosition === 'absolute' ? '0' : 'auto')};
   right: ${({ $overlayPosition }) => ($overlayPosition === 'absolute' ? '0' : 'auto')};
-  z-index: 999;
+  z-index: 10;
+  pointer-events: none;
 `
 
-const SearchBarContainer = styled.div<{ $position: 'fixed' | 'absolute' | 'sticky' }>`
-  border: 1px solid var(--color-primary);
-  border-radius: 10px;
-  transition: all 0.2s ease;
+const SearchBarContainer = styled.div<{ $position: 'fixed' | 'absolute' | 'sticky'; $topOffset?: string }>`
   position: ${({ $position }) => $position};
-  top: 15px;
-  left: 20px;
-  right: 20px;
-  margin-bottom: 5px;
-  padding: 5px 15px;
+  top: ${({ $topOffset }) => $topOffset || '12px'};
+  ${({ $position }) => ($position === 'sticky' ? 'margin-left: auto; margin-right: 16px;' : 'right: 16px; left: auto;')}
+  width: 336px;
+  max-width: calc(100% - 32px);
+  height: 34px;
+  padding: 0 6px 0 11px;
+  border: none;
+  border-radius: 9999px;
+  overflow: clip;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: auto;
+  z-index: 10;
+  ${frostedPopoverSurface}
+  ${frostedGlassRim}
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.22),
+    0 1px 4px rgba(0, 0, 0, 0.12);
+  transition: box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+
+  body[theme-mode='light'] & {
+    box-shadow:
+      0 8px 24px rgba(0, 0, 0, 0.08),
+      0 1px 4px rgba(0, 0, 0, 0.04);
+  }
+
+  &:focus-within {
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.26),
+      0 2px 6px rgba(0, 0, 0, 0.14);
+  }
+
+  body[theme-mode='light'] &:focus-within {
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.11),
+      0 2px 6px rgba(0, 0, 0, 0.05);
+  }
+`
+
+const SearchIconWrap = styled.div`
   display: flex;
   align-items: center;
   justify-content: center;
-  background-color: var(--color-background);
-  flex: 1 1 auto; /* Take up input's previous space */
-`
+  flex-shrink: 0;
+  color: var(--color-text-3);
 
-const Placeholder = styled.div`
-  width: 5px;
+  .lucide {
+    color: inherit;
+  }
 `
 
 const InputWrapper = styled.div`
   display: flex;
   align-items: center;
-  flex: 1 1 auto; /* Take up input's previous space */
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
 `
 
 const Input = styled.input`
   border: none;
-  color: var(--color-text);
+  color: var(--color-text-1);
   background-color: transparent;
   outline: none;
   width: 100%;
-  padding: 0 5px; /* Adjust padding, wrapper will handle spacing */
-  flex: 1; /* Allow input to grow */
-  font-size: 14px;
-  font-family: Ubuntu;
+  min-width: 0;
+  padding: 0;
+  flex: 1;
+  font-size: 13px;
+  line-height: 20px;
+  font-family: inherit;
+
+  &::placeholder {
+    color: var(--color-text-3);
+  }
 `
 
 const ToolBar = styled.div`
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: tpx;
+  gap: 1px;
+  flex-shrink: 0;
+`
+
+const FilterTriggerWrap = styled.div`
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+`
+
+const FilterActiveDot = styled.span`
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background-color: var(--color-primary);
+  pointer-events: none;
+`
+
+const FilterMenu = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 164px;
+`
+
+const FilterMenuItem = styled.button<{ $active?: boolean }>`
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background-color: ${({ $active }) =>
+    $active ? 'color-mix(in srgb, var(--color-primary) 10%, transparent)' : 'transparent'};
+  color: ${({ $active }) => ($active ? 'var(--color-text-1)' : 'var(--color-text-2)')};
+  font-size: 13px;
+  line-height: 18px;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:hover {
+    background-color: ${({ $active }) =>
+      $active ? 'color-mix(in srgb, var(--color-primary) 16%, transparent)' : 'var(--color-list-item-hover)'};
+    color: var(--color-text-1);
+  }
+`
+
+const FilterMenuItemIcon = styled.span`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  flex-shrink: 0;
+  color: var(--color-icon);
+
+  .lucide {
+    color: inherit;
+  }
+`
+
+const FilterMenuItemLabel = styled.span`
+  flex: 1 1 auto;
+  white-space: nowrap;
+`
+
+const FilterMenuItemCheck = styled.span`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+  color: var(--color-primary);
+
+  .lucide {
+    color: inherit;
+  }
+`
+
+const SearchActionButton = styled(ActionIconButton)<{ $active?: boolean }>`
+  && {
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    padding: 0;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    background-color: ${({ $active }) =>
+      $active ? 'color-mix(in srgb, var(--color-primary) 14%, transparent)' : 'transparent'};
+    transition:
+      background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+      color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &&:not(:disabled):not(.ant-btn-disabled):hover {
+    background-color: ${({ $active }) =>
+      $active ? 'color-mix(in srgb, var(--color-primary) 20%, transparent)' : 'var(--color-list-item)'};
+  }
+
+  && .lucide {
+    color: ${({ $active }) => ($active ? 'var(--color-primary)' : 'var(--color-icon)')};
+    transition: color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &&:not(:disabled):not(.ant-btn-disabled):hover .lucide {
+    color: ${({ $active }) => ($active ? 'var(--color-primary)' : 'var(--color-text-1)')};
+  }
+
+  &&:disabled,
+  &&.ant-btn-disabled {
+    background-color: transparent;
+    cursor: not-allowed;
+  }
+
+  &&:disabled .lucide,
+  &&.ant-btn-disabled .lucide {
+    color: var(--color-text-3);
+  }
 `
 
 const Separator = styled.div`
   width: 1px;
-  height: 1.5em;
+  height: 14px;
   background-color: var(--color-border);
-  margin-left: 2px;
-  margin-right: 2px;
+  margin: 0 2px;
   flex: 0 0 auto;
 `
 
 const SearchResults = styled.div`
   display: flex;
+  align-items: center;
   justify-content: center;
-  width: 80px;
-  margin: 0 2px;
+  min-width: 34px;
+  padding: 0 2px;
   flex: 0 0 auto;
-  color: var(--color-text-1);
-  font-size: 14px;
-  font-family: Ubuntu;
+  color: var(--color-text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
 `
 
 const SearchResultsPlaceholder = styled.span`
-  color: var(--color-text-1);
-  opacity: 0.5;
+  color: var(--color-text-3);
 `
 
 const SearchResultCount = styled.span`
-  color: var(--color-text);
+  color: var(--color-text-1);
 `
 
 const SearchResultSeparator = styled.span`
-  color: var(--color-text);
-  margin: 0 4px;
+  color: var(--color-text-3);
+  margin: 0 2px;
 `
 
 const SearchResultTotalCount = styled.span`
-  color: var(--color-text);
+  color: var(--color-text-2);
 `
