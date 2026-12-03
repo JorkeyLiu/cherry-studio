@@ -1922,15 +1922,9 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
      border-radius: 12px;
      ${frostedPopoverSurface}
      box-shadow:
-       inset 0 1px 0 0 rgba(255, 255, 255, 0.1),
-       inset 0 0 0 1px rgba(255, 255, 255, 0.075),
-       0 8px 24px 0 rgba(0, 0, 0, 0.22);
-     body[theme-mode='light'] & {
-       box-shadow:
-         inset 0 1px 0 0 rgba(255, 255, 255, 0.85),
-         inset 0 0 0 1px rgba(0, 0, 0, 0.07),
-         0 8px 24px 0 rgba(0, 0, 0, 0.08);
-     }
+       inset 0 1px 0 0 var(--glass-rim-top),
+       inset 0 0 0 1px var(--glass-rim-side),
+       var(--glass-shadow-popover);
      transition:
        padding ${EXPAND_TRANSITION_MS}ms ease-out,
        box-shadow ${EXPAND_TRANSITION_MS}ms ease-out,

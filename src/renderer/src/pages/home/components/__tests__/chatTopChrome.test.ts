@@ -165,9 +165,9 @@ describe('chat top-chrome layout contracts', () => {
     )
     expect(codeOnly(inputbarCoreSrc())).not.toMatch(/box-shadow:/)
     // Unified frosted-glass composer island and floating chrome pills (sharing
-    // frostedPillSurface + frostedGlassRim without box-shadow or legacy opacity
-    // token).
-    expect(codeOnly(inputbarCoreSrc())).toMatch(/backdrop-filter:/)
+    // glassSurface tokens/mixins without box-shadow or legacy opacity token).
+    expect(codeOnly(inputbarCoreSrc())).toMatch(/frostedComposerSurface/)
+    expect(codeOnly(inputbarCoreSrc())).toMatch(/frostedGlassRim/)
     expect(inputbarCoreSrc()).not.toMatch(/color-background-opacity/)
     expect(codeOnly(floatsSrc())).toMatch(/frostedPillSurface/)
     expect(codeOnly(floatsSrc())).toMatch(/frostedGlassRim/)

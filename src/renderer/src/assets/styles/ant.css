@@ -101,19 +101,29 @@
   border: 0.5px solid var(--color-border);
 }
 
-.ant-dropdown {
-  background-color: rgba(38, 38, 38, 0.86);
-  backdrop-filter: blur(20px) saturate(170%);
-  -webkit-backdrop-filter: blur(20px) saturate(170%);
-  overflow: hidden;
+/* Unified frosted-glass surface for Ant Design overlays (aligned with Input Island tokens) */
+.ant-dropdown,
+.ant-select-dropdown,
+.ant-dropdown-menu-submenu,
+.ant-popover .ant-popover-inner {
   border-radius: 12px;
-  user-select: none;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  background: var(--glass-bg-popover);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  box-shadow:
+    inset 0 1px 0 0 var(--glass-rim-top),
+    var(--glass-shadow-popover);
 }
 
-body[theme-mode='light'] .ant-dropdown {
-  background-color: rgba(252, 252, 254, 0.88);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
+body[theme-mode='light']
+  :is(.ant-dropdown, .ant-select-dropdown, .ant-dropdown-menu-submenu, .ant-popover .ant-popover-inner) {
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+}
+
+.ant-dropdown {
+  overflow: hidden;
+  user-select: none;
 }
 
 .ant-dropdown .ant-dropdown-menu {
@@ -139,30 +149,10 @@ body[theme-mode='light'] .ant-dropdown {
 
 .ant-select-dropdown {
   border: 0.5px solid var(--color-border);
-  border-radius: 12px;
-  background-color: rgba(38, 38, 38, 0.86);
-  backdrop-filter: blur(20px) saturate(170%);
-  -webkit-backdrop-filter: blur(20px) saturate(170%);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
-}
-
-body[theme-mode='light'] .ant-select-dropdown {
-  background-color: rgba(252, 252, 254, 0.9);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 
 .ant-dropdown-menu-submenu {
-  background-color: rgba(38, 38, 38, 0.86);
-  backdrop-filter: blur(20px) saturate(170%);
-  -webkit-backdrop-filter: blur(20px) saturate(170%);
   overflow: visible;
-  border-radius: 12px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
-}
-
-body[theme-mode='light'] .ant-dropdown-menu-submenu {
-  background-color: rgba(252, 252, 254, 0.9);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 
 /* Enable scrolling for Move To submenu - Issue #13350, #13948 */
@@ -200,16 +190,6 @@ body[theme-mode='light'] .ant-dropdown-menu-submenu {
 
 .ant-popover .ant-popover-inner {
   border: 0.5px solid var(--color-border);
-  border-radius: 12px;
-  background-color: rgba(38, 38, 38, 0.86);
-  backdrop-filter: blur(22px) saturate(175%);
-  -webkit-backdrop-filter: blur(22px) saturate(175%);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
-}
-
-body[theme-mode='light'] .ant-popover .ant-popover-inner {
-  background-color: rgba(252, 252, 254, 0.9);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 
 .ant-popover .ant-popover-inner .ant-popover-inner-content {

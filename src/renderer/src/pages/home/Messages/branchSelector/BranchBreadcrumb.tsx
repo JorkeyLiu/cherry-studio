@@ -1,4 +1,4 @@
-import { frostedPillSurface } from '@renderer/assets/styles/glassSurface'
+import { frostedGlassSplitRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import styled from 'styled-components'
 
@@ -215,10 +215,7 @@ const Plate = styled.div`
   border: none;
   border-radius: 0 9999px 9999px 0;
   ${frostedPillSurface}
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
-    inset -1px 0 0 0 rgba(255, 255, 255, 0.08),
-    inset 0 -1px 0 0 rgba(255, 255, 255, 0.03);
+  ${frostedGlassSplitRim('right')}
   overflow: hidden;
   // The plate is the pill's own hit target: the slot around it is
   // hit-transparent, and this box — never wider than the pill — restores the
@@ -236,13 +233,6 @@ const Plate = styled.div`
     height: 12px;
     background: var(--color-border);
     pointer-events: none;
-  }
-
-  body[theme-mode='light'] & {
-    box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.9),
-      inset -1px 0 0 0 rgba(0, 0, 0, 0.06),
-      inset 0 -1px 0 0 rgba(0, 0, 0, 0.08);
   }
 `
 

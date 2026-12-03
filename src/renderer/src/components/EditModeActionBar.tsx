@@ -1,4 +1,4 @@
-import { frostedGlassRim, frostedPopoverSurface } from '@renderer/assets/styles/glassSurface'
+import { frostedGlassRim, frostedPopoverShadow, frostedPopoverSurface } from '@renderer/assets/styles/glassSurface'
 import { useEditMode } from '@renderer/context/EditModeContext'
 import { Button, Tooltip } from 'antd'
 import { Clipboard, Copy, Redo2, Scissors, Trash2, Undo2, X } from 'lucide-react'
@@ -163,15 +163,7 @@ const ActionBar = styled.div`
   -webkit-app-region: no-drag;
   ${frostedPopoverSurface}
   ${frostedGlassRim}
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.22),
-    0 1px 4px rgba(0, 0, 0, 0.12);
-
-  body[theme-mode='light'] & {
-    box-shadow:
-      0 8px 24px rgba(0, 0, 0, 0.08),
-      0 1px 4px rgba(0, 0, 0, 0.04);
-  }
+  ${frostedPopoverShadow}
 `
 
 const Separator = styled.div`

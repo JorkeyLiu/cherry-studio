@@ -1,5 +1,6 @@
 import { HolderOutlined } from '@ant-design/icons'
 import { loggerService } from '@logger'
+import { frostedComposerSurface, frostedGlassRim } from '@renderer/assets/styles/glassSurface'
 import TranslateButton from '@renderer/components/TranslateButton'
 import { useRuntime } from '@renderer/hooks/useRuntime'
 import { useSettings } from '@renderer/hooks/useSettings'
@@ -704,12 +705,7 @@ const InputBarContainer = styled(motion.div)<{ $collapsed?: boolean }>`
   // BottomBar all live inside this plate, never floating on their own.
   border-radius: var(--list-item-border-radius);
   padding-top: ${(props) => (props.$collapsed ? '0' : '6px')};
-  background: ${(props) =>
-    props.$collapsed
-      ? 'linear-gradient(180deg, rgba(44, 44, 44, 0.56) 0%, rgba(34, 34, 34, 0.52) 100%)'
-      : 'linear-gradient(180deg, rgba(42, 42, 42, 0.74) 0%, rgba(33, 33, 33, 0.7) 100%)'};
-  backdrop-filter: ${(props) => (props.$collapsed ? 'blur(18px) saturate(180%)' : 'blur(22px) saturate(180%)')};
-  -webkit-backdrop-filter: ${(props) => (props.$collapsed ? 'blur(18px) saturate(180%)' : 'blur(22px) saturate(180%)')};
+  ${(props) => frostedComposerSurface(props.$collapsed)}
   ${(props) => (props.$collapsed ? 'border-radius: 9999px; cursor: pointer;' : '')}
   // Collapsed capsule affordance lives on the container (the single
   // interactive target): hover or keyboard focus widens the purely visual
@@ -724,47 +720,9 @@ const InputBarContainer = styled(motion.div)<{ $collapsed?: boolean }>`
   &:focus-visible {
     outline: none;
   }
-  body[theme-mode='light'] & {
-    background: ${(props) =>
-      props.$collapsed
-        ? 'linear-gradient(180deg, rgba(246, 246, 248, 0.66) 0%, rgba(232, 232, 236, 0.56) 100%)'
-        : 'linear-gradient(180deg, rgba(250, 250, 252, 0.78) 0%, rgba(238, 238, 242, 0.72) 100%)'};
-    backdrop-filter: ${(props) => (props.$collapsed ? 'blur(16px) saturate(160%)' : 'blur(22px) saturate(160%)')};
-    -webkit-backdrop-filter: ${(props) => (props.$collapsed ? 'blur(16px) saturate(160%)' : 'blur(22px) saturate(160%)')};
-  }
   // Unified directional 1px glass rim across both capsule and expanded composer
   // so the two states feel like one continuous piece of glass (no box-shadow).
-  &::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    pointer-events: none;
-    z-index: 4;
-    background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.16) 0%,
-      rgba(255, 255, 255, 0.05) 48%,
-      rgba(255, 255, 255, 0.015) 100%
-    );
-    -webkit-mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    mask-composite: exclude;
-  }
-  body[theme-mode='light'] &::after {
-    background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.95) 0%,
-      rgba(0, 0, 0, 0.05) 55%,
-      rgba(0, 0, 0, 0.11) 100%
-    );
-  }
+  ${frostedGlassRim}
   &.file-dragging {
     border: 2px dashed #2ecc71;
     &::after {

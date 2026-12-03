@@ -1874,7 +1874,7 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     expect(norm).toContain('background-color0slinear180ms')
     // Elevated frosted glass surface with soft ambient halo.
     expect(norm).toContain('backdrop-filter:blur(22px)saturate(175%)')
-    expect(norm).toContain('0 8px 24px 0 rgba(0,0,0,0.08)'.replace(/\s+/g, ''))
+    expect(norm).toContain('var(--glass-shadow-popover)')
     // Neither the text nor the fork label is display-swapped, so neither can pop.
     expect(norm).not.toContain('display:none')
     // Reduced motion drops every one of them, so the switch settles at once.

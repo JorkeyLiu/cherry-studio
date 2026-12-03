@@ -1,4 +1,4 @@
-import { frostedGlassRim, frostedPopoverSurface } from '@renderer/assets/styles/glassSurface'
+import { frostedGlassRim, frostedPopoverShadow, frostedPopoverSurface } from '@renderer/assets/styles/glassSurface'
 import { ActionIconButton } from '@renderer/components/Buttons'
 import { scrollElementIntoView } from '@renderer/utils'
 import { Popover } from 'antd'
@@ -1329,27 +1329,11 @@ const SearchBarContainer = styled.div<{ $position: 'fixed' | 'absolute' | 'stick
   z-index: 10;
   ${frostedPopoverSurface}
   ${frostedGlassRim}
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.22),
-    0 1px 4px rgba(0, 0, 0, 0.12);
+  ${frostedPopoverShadow}
   transition: box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 
-  body[theme-mode='light'] & {
-    box-shadow:
-      0 8px 24px rgba(0, 0, 0, 0.08),
-      0 1px 4px rgba(0, 0, 0, 0.04);
-  }
-
   &:focus-within {
-    box-shadow:
-      0 10px 28px rgba(0, 0, 0, 0.26),
-      0 2px 6px rgba(0, 0, 0, 0.14);
-  }
-
-  body[theme-mode='light'] &:focus-within {
-    box-shadow:
-      0 10px 28px rgba(0, 0, 0, 0.11),
-      0 2px 6px rgba(0, 0, 0, 0.05);
+    box-shadow: var(--glass-shadow-popover-focus);
   }
 `
 

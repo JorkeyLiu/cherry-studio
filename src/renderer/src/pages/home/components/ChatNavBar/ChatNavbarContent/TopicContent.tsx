@@ -1,4 +1,4 @@
-import { frostedPillSurface } from '@renderer/assets/styles/glassSurface'
+import { frostedGlassSplitRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import {
   BranchBreadcrumb,
   type BranchCrumbSegment
@@ -350,21 +350,11 @@ const BranchIconButton = styled(Button)`
     border: none;
      border-radius: 9999px 0 0 9999px;
      ${frostedPillSurface}
-     box-shadow:
-       inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
-       inset 1px 0 0 0 rgba(255, 255, 255, 0.08),
-       inset 0 -1px 0 0 rgba(255, 255, 255, 0.03);
+     ${frostedGlassSplitRim('left')}
      color: var(--color-icon);
      transition:
        background 0.18s cubic-bezier(0.22, 1, 0.36, 1),
        color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-
-    body[theme-mode='light'] & {
-      box-shadow:
-        inset 0 1px 0 0 rgba(255, 255, 255, 0.9),
-        inset 1px 0 0 0 rgba(0, 0, 0, 0.06),
-        inset 0 -1px 0 0 rgba(0, 0, 0, 0.08);
-    }
 
     &:hover {
       color: var(--color-text-1);
