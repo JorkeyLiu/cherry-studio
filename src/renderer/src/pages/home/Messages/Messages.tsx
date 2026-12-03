@@ -285,7 +285,11 @@ import {
 } from './routeViewportController'
 import { SegmentGroupPresentationProvider } from './SegmentGroupPresentation'
 import { MessagesContainer, MessagesWrapper, ScrollContainer } from './shared'
-import { hasActiveStreamingReply, shouldPauseStreamingOnPrimaryMouseDown } from './streamingPause'
+import {
+  findActiveStreamingReplyId,
+  hasActiveStreamingReply,
+  shouldPauseStreamingOnPrimaryMouseDown
+} from './streamingPause'
 import TopicSegmentLine from './TopicSegmentLine'
 import { requestTopicBranches, useBranchTree } from './useBranchTree'
 import { createViewportCommitWaiter, VIEWPORT_COMMIT_TIMEOUT_MS } from './viewportCommitWaiter'
@@ -1645,7 +1649,11 @@ const Messages = ({
   // anchor — it only compensates `scrollTop` to hold the active anchor
   // offset. Messages calls `requestHold` for no-intent scrolls (visual
   // compensation only); the atomic `userTakeover` path stays sole writer.
-  const anchorMaintainer = useStableVisualAnchor(scrollContainerRef)
+  // Event-time source for the streaming auto-stop keeper decision. Filled in
+  // below once the live viewport projection ref exists; the keeper reads it at
+  // hold time, so no React state or per-token store subscription is involved.
+  const autoStopSourceRef = useRef<{ getActiveReplyId: () => string | null }>({ getActiveReplyId: () => null })
+  const anchorMaintainer = useStableVisualAnchor(scrollContainerRef, autoStopSourceRef)
   const anchorMaintainerRef = useRef(anchorMaintainer)
   anchorMaintainerRef.current = anchorMaintainer
 
@@ -1719,6 +1727,28 @@ const Messages = ({
     viewportStateRef.current = viewportState
     viewportCommitWaiterRef.current.notify(viewportState)
   }, [viewportState])
+  // Streaming auto-stop candidate: the last active assistant reply of the
+  // DISPLAYED route's live projection. Event/hold-time only (same pattern as
+  // `attemptStreamingPause`): no store subscription, no per-token rerender.
+  // Route and provenance are checked through the controller, and the block
+  // status comes from the live store at read time.
+  const getActiveStreamingReplyId = useCallback((): string | null => {
+    try {
+      const displayed = controller.displayedRoute
+      if (displayed.topicId !== topicIdRef.current || displayed.route !== routeRef.current) return null
+      const list = viewportStateRef.current.window?.displayMessages
+      if (!list || list.length === 0) return null
+      const entities = (
+        store.getState() as unknown as {
+          messageBlocks?: { entities?: Record<string, { status?: unknown }> }
+        }
+      ).messageBlocks?.entities
+      return findActiveStreamingReplyId(list, (blockId) => entities?.[blockId]?.status)
+    } catch {
+      return null
+    }
+  }, [controller])
+  autoStopSourceRef.current.getActiveReplyId = getActiveStreamingReplyId
   // S6.1: clear per-topic window cache on topic change / generation reset
   useEffect(() => {
     windowCacheRef.current.clear()
@@ -4600,8 +4630,16 @@ const Messages = ({
     } catch {
       // fail-closed: navigation below still runs
     }
+    // Explicit back-to-bottom bypasses the streaming auto-stop cap for the
+    // CURRENT response only. Set synchronously before the navigation/keeper
+    // can observe growth; a new send clears it below.
+    try {
+      anchorMaintainerRef.current.bypassAutoStop(getActiveStreamingReplyId())
+    } catch {
+      // fail-closed: navigation below still runs
+    }
     navigateAndSave({ kind: 'bottom', source: 'imperative' })
-  }, [controller, navigateAndSave, notifyViewport])
+  }, [controller, getActiveStreamingReplyId, navigateAndSave, notifyViewport])
 
   /**
    * Explicit send intent (SEND_MESSAGE): only the matching topic may
@@ -4618,6 +4656,15 @@ const Messages = ({
    */
   const autoScrollToBottom = useCallback(
     (payload?: { topicId?: string }) => {
+      // A new send re-arms auto-stop for the incoming response. Unrelated
+      // topic sends keep the current response's bypass untouched.
+      if (!payload?.topicId || payload.topicId === topic.id) {
+        try {
+          anchorMaintainerRef.current.clearAutoStopBypass()
+        } catch {
+          // fail-closed: send-bottom intent proceeds unchanged
+        }
+      }
       void runSendBottomIntent(payload, topic.id, {
         controller,
         navigateToBottom: () => navigate({ kind: 'send-bottom', source: 'imperative' }),
@@ -6431,6 +6478,16 @@ const Messages = ({
         opts?.bottomFollow === true ? { bottomFollow: true } : undefined
       )
       if (!out.taken) return out
+      // A genuine physical-bottom user scroll resumes follow and bypasses the
+      // streaming auto-stop cap for the remainder of THIS response. Click-pause
+      // (no bottomFollow) and scroll-away takeovers never arm the bypass.
+      if (opts?.bottomFollow === true) {
+        try {
+          anchorMaintainerRef.current.bypassAutoStop(getActiveStreamingReplyId())
+        } catch {
+          // fail-closed: takeover state already advanced above
+        }
+      }
       // The takeover measured the real scroll result atomically (identity +
       // offset + scrollTop): publish that pair so the keeper's later holds use
       // the live reading row with a TRUE baseline instead of a fabricated one.
@@ -6489,6 +6546,7 @@ const Messages = ({
     [
       controller,
       endViewportScrollToken,
+      getActiveStreamingReplyId,
       publishAnchorSample,
       cancelReadingAnchorPendingTargetForUser,
       scheduleReadingAnchor

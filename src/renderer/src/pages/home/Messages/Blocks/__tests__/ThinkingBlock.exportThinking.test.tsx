@@ -27,6 +27,7 @@ vi.mock('@renderer/hooks/useTemporaryValue', () => ({
 }))
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: vi.fn() },
   useTranslation: () => ({
     t: (key: string, params?: { seconds?: string }) => (params?.seconds ? `${key}:${params.seconds}` : key)
   })

@@ -4,18 +4,22 @@ import ThinkingEffect from '@renderer/components/ThinkingEffect'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { useTemporaryValue } from '@renderer/hooks/useTemporaryValue'
 import { MessageBlockStatus, type ThinkingMessageBlock } from '@renderer/types/newMessage'
-import { Collapse, Tooltip } from 'antd'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Tooltip } from 'antd'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 import Markdown from '../../Markdown/Markdown'
+import { useMeasuredExpansion } from '../measuredHeightMotion'
+import { useOptionalRouteViewportCommands } from '../routeViewportContext'
 import { useExportThinkingExpansion } from './exportThinkingExpansion'
 
 const logger = loggerService.withContext('ThinkingBlock')
 interface Props {
   block: ThinkingMessageBlock
 }
+
+type FoldContentKind = 'preview' | 'body' | null
 
 const ThinkingBlock: React.FC<Props> = ({ block }) => {
   const [copied, setCopied] = useTemporaryValue(false, 2000)
@@ -32,6 +36,8 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
   const [activeKey, setActiveKey] = useState<'thought' | ''>(autoCollapse ? '' : 'thought')
 
   const isThinking = useMemo(() => block.status === MessageBlockStatus.STREAMING, [block.status])
+  const hasVisibleReasoning = useMemo(() => /\S/.test(block.content || ''), [block.content])
+  const expanded = activeKey === 'thought'
 
   useEffect(() => {
     setActiveKey(autoCollapse ? '' : 'thought')
@@ -52,60 +58,130 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
     }
   }, [block.content, setCopied, t])
 
+  // One owned body surface: the collapsed live preview and the expanded
+  // Markdown are mutually exclusive. Collapsing a STREAMING block mounts the
+  // preview in the same render, so the height owner retargets the one open
+  // frame from its live body height to the preview endpoint instead of closing
+  // to zero and growing the preview back as a second episode. Only a close to
+  // no content (terminal reasoning) keeps the outgoing body mounted for the
+  // whole close episode; its removal is driven by the height driver's own
+  // completion promise, never by a second timer or presence clock.
+  const desiredContent: FoldContentKind = expanded ? 'body' : isThinking && hasVisibleReasoning ? 'preview' : null
+  const [foldContent, setFoldContent] = useState<FoldContentKind>(desiredContent)
+  const desiredRef = useRef(desiredContent)
+  desiredRef.current = desiredContent
+  // The body must be in the DOM in the SAME render that opens the frame;
+  // otherwise the height owner measures an empty node and skips the motion.
+  const contentKind: FoldContentKind = expanded ? 'body' : desiredContent === 'preview' ? 'preview' : foldContent
+  const frameOpen = expanded || contentKind === 'preview'
+
+  useLayoutEffect(() => {
+    if (expanded) {
+      if (foldContent !== 'body') setFoldContent('body')
+      return
+    }
+    if (foldContent !== 'body' && foldContent !== desiredContent) setFoldContent(desiredContent)
+  }, [expanded, desiredContent, foldContent])
+
+  // One height owner for the whole folded surface: the fixed header stays
+  // chrome and every changing surface below it is measured and driven by the
+  // shared retraceable fold clock. While reasoning streams into the expanded
+  // body, the SAME frame retargets from its live height; Markdown's inner
+  // height follow is explicitly disabled below.
+  const frameRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const viewportCommands = useOptionalRouteViewportCommands()
+  useMeasuredExpansion({
+    expanded: frameOpen,
+    contentKey: contentKind,
+    frameRef,
+    contentRef,
+    onSettledLayout: () => {
+      try {
+        viewportCommands?.settleLayout?.('thinking-expand')
+      } catch {}
+    },
+    onFoldSettled: (landedOpen) => {
+      if (!landedOpen) setFoldContent(desiredRef.current)
+    },
+    observeContentGrowth: expanded && isThinking
+  })
+
   // Empty or whitespace-only reasoning never renders a shell: without visible
   // text there is no thinking to show and no timer to run. Visible thinking
   // renders in both STREAMING and terminal states.
-  if (!/\S/.test(block.content || '')) {
+  if (!hasVisibleReasoning) {
     return null
   }
 
   return (
     <CollapseContainer
-      activeKey={activeKey}
-      size="small"
-      onChange={() => setActiveKey((key) => (key ? '' : 'thought'))}
+      data-testid="collapse-container"
       className="message-thought-container"
-      ghost
-      items={[
-        {
-          key: 'thought',
-          label: (
-            <ThinkingEffect
-              expanded={activeKey === 'thought'}
-              isThinking={isThinking}
-              thinkingTimeText={
-                <ThinkingTimeSeconds blockThinkingTime={block.thinking_millsec} isThinking={isThinking} />
-              }
-              content={block.content}
-            />
-          ),
-          children: (
-            //  FIXME: 临时兼容
-            <ThinkingContent
-              style={{
-                fontSize
-              }}>
-              {!isThinking && (
-                <Tooltip title={t('common.copy')} mouseEnterDelay={0.8}>
-                  <ActionButton
-                    className="message-action-button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      copyThought()
-                    }}
-                    aria-label={t('common.copy')}>
-                    {!copied && <i className="iconfont icon-copy"></i>}
-                    {copied && <CheckOutlined style={{ color: 'var(--color-primary)' }} />}
-                  </ActionButton>
-                </Tooltip>
-              )}
-              <Markdown block={block} />
-            </ThinkingContent>
-          ),
-          showArrow: false
-        }
-      ]}
-    />
+      data-active-key={activeKey}
+      data-size="small"
+      $thinking={isThinking}>
+      <div data-testid="collapse-item-thought">
+        <FoldHeader
+          type="button"
+          className="thinking-fold-header"
+          data-testid="collapse-header-thought"
+          aria-expanded={expanded}
+          aria-controls={`thinking-fold-${block.id}`}
+          onClick={() => setActiveKey((key) => (key ? '' : 'thought'))}>
+          <ThinkingEffect
+            expanded={expanded}
+            isThinking={isThinking}
+            thinkingTimeText={
+              <ThinkingTimeSeconds blockThinkingTime={block.thinking_millsec} isThinking={isThinking} />
+            }
+            content={block.content}
+          />
+          <HeaderChevron $expanded={expanded} aria-hidden="true" />
+        </FoldHeader>
+        <FoldFrame
+          ref={frameRef}
+          id={`thinking-fold-${block.id}`}
+          data-thought-fold-frame="true"
+          aria-hidden={frameOpen ? undefined : true}
+          inert={frameOpen ? undefined : true}>
+          <FoldContent ref={contentRef} data-thought-fold-content="true" data-expanded={frameOpen ? 'true' : 'false'}>
+            {contentKind === 'preview' && (
+              <ThinkingEffect
+                variant="preview"
+                isThinking={isThinking}
+                thinkingTimeText={null}
+                content={block.content}
+              />
+            )}
+            {contentKind === 'body' && (
+              <div data-testid="collapse-content-thought">
+                <ThinkingContent
+                  style={{
+                    fontSize
+                  }}>
+                  {!isThinking && (
+                    <Tooltip title={t('common.copy')} mouseEnterDelay={0.8}>
+                      <ActionButton
+                        className="message-action-button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          copyThought()
+                        }}
+                        aria-label={t('common.copy')}>
+                        {!copied && <i className="iconfont icon-copy"></i>}
+                        {copied && <CheckOutlined style={{ color: 'var(--color-primary)' }} />}
+                      </ActionButton>
+                    </Tooltip>
+                  )}
+                  <Markdown block={block} heightFollow={false} />
+                </ThinkingContent>
+              </div>
+            )}
+          </FoldContent>
+        </FoldFrame>
+      </div>
+    </CollapseContainer>
   )
 }
 
@@ -198,31 +274,118 @@ const ThinkingTimeSeconds = memo(
   }
 )
 
-const CollapseContainer = styled(Collapse)`
+/** One surface: the rail belongs to the whole fold, not to the header alone. */
+const CollapseContainer = styled.div<{ $thinking: boolean }>`
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
   margin-bottom: 10px;
-  .ant-collapse-header {
-    padding: 0 !important;
-    &:hover {
-      .thinking-title-main {
-        color: var(--color-text-1);
-      }
-      svg {
-        opacity: 1;
-      }
+  padding-left: 10px;
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    border-radius: 1px;
+    background: ${(props) =>
+      props.$thinking ? 'var(--color-primary)' : 'color-mix(in srgb, var(--color-text-3) 38%, transparent)'};
+    transition: background-color 0.16s ease;
+  }
+`
+
+/** Fixed chrome row: identical box in both states, never depends on the owned height. */
+const FoldHeader = styled.button`
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  user-select: none;
+
+  .thinking-title-main {
+    color: var(--color-text-2);
+    transition: color 0.2s;
+  }
+
+  &:hover,
+  &:focus-visible {
+    .thinking-title-main {
+      color: var(--color-text-1);
+    }
+    svg {
+      opacity: 1;
     }
   }
-  .ant-collapse-content-box {
-    padding: 6px 0 4px 10px !important;
-    background: transparent;
-    border: none;
-    border-left: 1px solid var(--color-border-soft);
-    border-radius: 0;
-    color: var(--color-text-2);
+
+  &:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+`
+
+const HeaderChevron = styled.span<{ $expanded: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  color: var(--color-text-2);
+  opacity: 0.6;
+  transform: rotate(${(props) => (props.$expanded ? 90 : 0)}deg);
+  transition: transform 0.2s cubic-bezier(0.65, 0, 0.35, 1), opacity 0.2s;
+
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+`
+
+/** The single height-owned frame: clipped only while its inline height is set. */
+const FoldFrame = styled.div`
+  position: relative;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+`
+
+/** Measured inner node: always at natural height, never the clipped frame. */
+const FoldContent = styled.div`
+  position: relative;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  transition: opacity 0.2s cubic-bezier(0.65, 0, 0.35, 1);
+
+  &[data-thought-fold-content='true'][data-expanded='true'] {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
   }
 `
 
 const ThinkingContent = styled.div`
   position: relative;
+  padding: 6px 0 4px;
+  background: transparent;
+  border: none;
+  color: var(--color-text-2);
 `
 
 const ActionButton = styled.button`
@@ -239,7 +402,7 @@ const ActionButton = styled.button`
   transition: all 0.3s;
   position: absolute;
   right: 0;
-  top: -2px;
+  top: 0;
 
   &:hover {
     opacity: 1;

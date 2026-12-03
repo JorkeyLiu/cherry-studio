@@ -2,35 +2,111 @@
 
 exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
 .c0 {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
   margin-bottom: 10px;
+  padding-left: 10px;
 }
 
-.c0 .ant-collapse-header {
-  padding: 0!important;
-}
-
-.c0 .ant-collapse-header:hover .thinking-title-main {
-  color: var(--color-text-1);
-}
-
-.c0 .ant-collapse-header:hover svg {
-  opacity: 1;
-}
-
-.c0 .ant-collapse-content-box {
-  padding: 6px 0 4px 10px!important;
-  background: transparent;
-  border: none;
-  border-left: 1px solid var(--color-border-soft);
-  border-radius: 0;
-  color: var(--color-text-2);
+.c0::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--color-text-3) 38%, transparent);
+  transition: background-color 0.16s ease;
 }
 
 .c1 {
-  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  user-select: none;
+}
+
+.c1 .thinking-title-main {
+  color: var(--color-text-2);
+  transition: color 0.2s;
+}
+
+.c1:hover .thinking-title-main,
+.c1:focus-visible .thinking-title-main {
+  color: var(--color-text-1);
+}
+
+.c1:hover svg,
+.c1:focus-visible svg {
+  opacity: 1;
+}
+
+.c1:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 .c2 {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  color: var(--color-text-2);
+  opacity: 0.6;
+  transform: rotate(90deg);
+  transition: transform 0.2s cubic-bezier(0.65, 0, 0.35, 1),opacity 0.2s;
+}
+
+.c2 svg {
+  width: 12px;
+  height: 12px;
+}
+
+.c3 {
+  position: relative;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+}
+
+.c4 {
+  position: relative;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  transition: opacity 0.2s cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+.c4[data-thought-fold-content='true'][data-expanded='true'] {
+  opacity: 1;
+}
+
+.c5 {
+  position: relative;
+  padding: 6px 0 4px;
+  background: transparent;
+  border: none;
+  color: var(--color-text-2);
+}
+
+.c6 {
   background: none;
   border: none;
   color: var(--color-text-2);
@@ -44,21 +120,27 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   transition: all 0.3s;
   position: absolute;
   right: 0;
-  top: -2px;
+  top: 0;
 }
 
-.c2:hover {
+.c6:hover {
   opacity: 1;
   color: var(--color-text);
 }
 
-.c2:focus-visible {
+.c6:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 
-.c2 .iconfont {
+.c6 .iconfont {
   font-size: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .c4 {
+    transition: none;
+  }
 }
 
 <div
@@ -70,8 +152,12 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   <div
     data-testid="collapse-item-thought"
   >
-    <div
+    <button
+      aria-controls="thinking-fold-test-thinking-block-1"
+      aria-expanded="true"
+      class="c1 thinking-fold-header"
       data-testid="collapse-header-thought"
+      type="button"
     >
       <div
         data-content="I need to think about this carefully..."
@@ -85,34 +171,49 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
           Thought for 5.0s
         </div>
       </div>
-    </div>
+      <span
+        aria-hidden="true"
+        class="c2"
+      />
+    </button>
     <div
-      data-testid="collapse-content-thought"
+      class="c3"
+      data-thought-fold-frame="true"
+      id="thinking-fold-test-thinking-block-1"
     >
       <div
-        class="c1"
-        style="font-size: 14px;"
+        class="c4"
+        data-expanded="true"
+        data-thought-fold-content="true"
       >
         <div
-          data-mouse-enter-delay="0.8"
-          data-testid="tooltip"
-          title="Copy"
+          data-testid="collapse-content-thought"
         >
-          <button
-            aria-label="Copy"
-            class="c2 message-action-button"
+          <div
+            class="c5"
+            style="font-size: 14px;"
           >
-            <i
-              class="iconfont icon-copy"
-            />
-          </button>
-        </div>
-        <div
-          data-block-id="test-thinking-block-1"
-          data-testid="mock-markdown"
-        >
-          Markdown: 
-          I need to think about this carefully...
+            <div
+              data-mouse-enter-delay="0.8"
+              data-testid="tooltip"
+              title="Copy"
+            >
+              <button
+                aria-label="Copy"
+                class="c6 message-action-button"
+              >
+                <i
+                  class="iconfont icon-copy"
+                />
+              </button>
+            </div>
+            <div
+              data-block-id="test-thinking-block-1"
+              data-testid="mock-markdown"
+            >
+              Markdown: I need to think about this carefully...
+            </div>
+          </div>
         </div>
       </div>
     </div>

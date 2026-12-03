@@ -1564,3 +1564,89 @@ describe('canonical viewport intent lifecycle (cold default / saved-bottom / scr
     expect(c.getAnchorFor(displayed('t1', 'b1'))).toEqual({ kind: 'message', messageId: 'm9', offset: -200 })
   })
 })
+
+describe('automatic streaming reading (stop only)', () => {
+  const driveBottom = (c: RouteViewportController): number => {
+    const { epoch } = c.request({
+      kind: 'top',
+      topicId: 't1',
+      targetRoute: null,
+      saved: { scrollTop: 0, messageId: null, intraRowOffset: null, isAtBottom: true }
+    })
+    c.appliedWindow(epoch)
+    c.firstPositioned(epoch, 'placed')
+    c.revealed(epoch)
+    const out = c.commitStable(epoch, { messageId: null, intraRowOffset: null, scrollTop: 0, isAtBottom: true })
+    expect(out.committed).toBe(true)
+    expect(c.currentViewport).toBe('bottom')
+    return epoch
+  }
+  const expectRefusal = (
+    out: ReturnType<RouteViewportController['adoptAutomaticReadingAnchor']>,
+    reason: string
+  ): void => {
+    expect(out.taken).toBe(false)
+    if (!out.taken) expect(out.reason).toBe(reason)
+  }
+
+  it('turns bottom follow into route-qualified anchored reading without user intent, epoch or snapshot changes', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    const epoch = driveBottom(c)
+    const beforeRelease = c.releaseCount
+    const out = c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-1')
+    expect(out.taken).toBe(true)
+    expect(c.currentViewport).toBe('anchored')
+    expect(c.getAnchorFor(displayed('t1', null))).toEqual({ kind: 'message', messageId: 'assistant-1', offset: 0 })
+    expect(c.getAnchorFor(displayed('t2', null))).toBeNull()
+    expect(c.currentEpoch).toBe(epoch)
+    expect(c.releaseCount).toBe(beforeRelease)
+    expect(c.userIntentPending).toBe(false)
+    expect(c.programmaticOwned).toBe(false)
+  })
+
+  it('is a one-way stop: a second automatic adoption refuses and passive growth cannot re-arm', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    driveBottom(c)
+    expect(c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-1').taken).toBe(true)
+    expectRefusal(c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-1'), 'not-bottom-follow')
+    expect(c.currentViewport).toBe('anchored')
+  })
+
+  it('manual input outranks: a live interaction session vetoes the automatic stop', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    driveBottom(c)
+    c.declareUserIntent()
+    expectRefusal(c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-1'), 'user-interaction-active')
+    expect(c.currentViewport).toBe('bottom')
+    expect(c.getAnchorFor(displayed('t1', null))).toBeNull()
+    c.clearUserIntent()
+    expect(c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-1').taken).toBe(true)
+  })
+
+  it('refuses route mismatch, missing id, stale epoch and an owned session', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    const epoch = driveBottom(c)
+    expectRefusal(c.adoptAutomaticReadingAnchor(displayed('t2', null), 'assistant-1'), 'route-mismatch')
+    expectRefusal(c.adoptAutomaticReadingAnchor(displayed('t1', null), ''), 'invalid-message')
+    expectRefusal(
+      c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-1', { expectedEpoch: epoch - 1 }),
+      'stale-epoch'
+    )
+    c.request({ kind: 'top', topicId: 't1', targetRoute: null, saved: null })
+    expectRefusal(
+      c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-1', { expectedEpoch: c.currentEpoch }),
+      'owned-active'
+    )
+  })
+
+  it('explicit bottom re-arms auto-stop for the NEXT response only', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    driveBottom(c)
+    expect(c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-1').taken).toBe(true)
+    expect(c.beginSendBottom(displayed('t1', null))).toBe(true)
+    expect(c.currentViewport).toBe('bottom')
+    expect(c.getAnchorFor(displayed('t1', null))).toBeNull()
+    expect(c.adoptAutomaticReadingAnchor(displayed('t1', null), 'assistant-2').taken).toBe(true)
+    expect(c.getAnchorFor(displayed('t1', null))).toEqual({ kind: 'message', messageId: 'assistant-2', offset: 0 })
+  })
+})

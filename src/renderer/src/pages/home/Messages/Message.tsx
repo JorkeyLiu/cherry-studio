@@ -190,6 +190,7 @@ const MessageItem: FC<Props> = ({
             '.message-header > :first-child, ' +
             '.ant-image, ' +
             '.ant-collapse-header, ' +
+            '.thinking-fold-header, ' +
             '.message-attachments, ' +
             'video, ' +
             '.message-action-button, ' +

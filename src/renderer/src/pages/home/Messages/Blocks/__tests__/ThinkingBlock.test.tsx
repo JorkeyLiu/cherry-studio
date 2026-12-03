@@ -15,6 +15,7 @@ vi.mock('@renderer/hooks/useSettings', () => ({
 }))
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: vi.fn() },
   useTranslation: () => mockUseTranslation()
 }))
 
@@ -97,7 +98,7 @@ vi.mock('@renderer/pages/home/Markdown/Markdown', () => ({
   __esModule: true,
   default: ({ block }: any) => (
     <div data-testid="mock-markdown" data-block-id={block.id}>
-      Markdown: {block.content}
+      {`Markdown: ${block.content}`}
     </div>
   )
 }))

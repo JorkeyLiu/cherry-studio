@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { RouteViewportController } from '../routeViewportController'
 import {
+  findActiveStreamingReplyId,
   hasActiveStreamingReply,
   isActiveAssistantReplyStatus,
   isPrimaryMousePointerDown,
@@ -155,6 +156,35 @@ describe('active stream predicate', () => {
     expect(hasActiveStreamingReply([{ role: 'user', status: 'processing', blocks: ['b1'] }], () => 'streaming')).toBe(
       false
     )
+  })
+})
+
+describe('active streaming reply id (auto-stop candidate)', () => {
+  it('names the newest active assistant reply, including block-level streaming', () => {
+    const list = [
+      { id: 'old', role: 'assistant', status: 'success', blocks: ['done'] },
+      { id: 'user', role: 'user', status: 'processing', blocks: [] },
+      { id: 'current', role: 'assistant', status: 'success', blocks: ['b1'] }
+    ]
+    expect(findActiveStreamingReplyId(list, (id) => (id === 'b1' ? 'streaming' : 'success'))).toBe('current')
+  })
+
+  it('prefers the LAST active assistant when several are still active', () => {
+    const list = [
+      { id: 'first', role: 'assistant', status: 'processing' },
+      { id: 'second', role: 'assistant', status: 'streaming' as unknown as string, blocks: ['b2'] }
+    ]
+    expect(findActiveStreamingReplyId(list, () => 'streaming')).toBe('second')
+    expect(hasActiveStreamingReply(list, () => 'streaming')).toBe(true)
+  })
+
+  it('returns null for complete history, other roles, missing/invalid ids, and missing lists', () => {
+    expect(findActiveStreamingReplyId([{ id: 'done', role: 'assistant', status: 'success' }])).toBeNull()
+    expect(findActiveStreamingReplyId([{ id: 'u', role: 'user', status: 'processing' }])).toBeNull()
+    expect(findActiveStreamingReplyId([{ role: 'assistant', status: 'processing' }])).toBeNull()
+    expect(findActiveStreamingReplyId([{ id: '', role: 'assistant', status: 'processing' }])).toBeNull()
+    expect(findActiveStreamingReplyId(null)).toBeNull()
+    expect(findActiveStreamingReplyId([])).toBeNull()
   })
 })
 

@@ -14,6 +14,8 @@ import remarkGfm from 'remark-gfm'
 import remarkAlert from 'remark-github-blockquote-alert'
 import type { Pluggable } from 'unified'
 
+import { useHeightMotionAvailable, useStreamingHeightFollow } from '../Messages/measuredHeightMotion'
+import { useOptionalRouteViewportCommands } from '../Messages/routeViewportContext'
 import { containsMath } from './containsMath'
 import { loadMathRuntime, type MathRuntime } from './mathLoader'
 import { createCachedRehypeKatex, createMathRenderCache, type MathRenderCache } from './mathRenderCache'
@@ -47,6 +49,12 @@ interface Props {
   block: MainTextMessageBlock | TranslationMessageBlock | ThinkingMessageBlock
   // 可选的后处理函数，用于在流式渲染过程中处理文本（如引用标签转换）
   postProcess?: (text: string) => string
+  /**
+   * False when an ancestor already owns the height of this renderer's frame
+   * (the expanded thinking fold). There is never a second height animation
+   * inside the same expanding surface.
+   */
+  heightFollow?: boolean
 }
 
 /**
@@ -63,10 +71,11 @@ interface MarkdownBodyProps {
   parsedContent: string
   revealEpoch: number
   t: (key: string) => string
+  heightFollow: boolean
 }
 
 const MarkdownBody: FC<MarkdownBodyProps> = memo(
-  ({ blockId, isPausedEmpty, isStreaming, parsedContent, revealEpoch, t }: MarkdownBodyProps) => {
+  ({ blockId, isPausedEmpty, isStreaming, parsedContent, revealEpoch, t, heightFollow }: MarkdownBodyProps) => {
     const messageContent = useMemo(() => {
       if (isPausedEmpty) {
         return t('message.chat.completion.paused')
@@ -186,6 +195,28 @@ const MarkdownBody: FC<MarkdownBodyProps> = memo(
       resetKey: `${blockId}:${revealEpoch}`
     })
 
+    // One height owner per streamed block: the frame wraps `.markdown`, while
+    // the inner node is measured at its natural height. Reveal keeps changing
+    // text imperatively; a RO on the inner node drives a brisk, live-retargeted
+    // height follow and settles the existing keeper on every write. No text,
+    // cadence, scroll writer or React state is touched by the motion.
+    const heightFrameRef = useRef<HTMLDivElement | null>(null)
+    const markdownContentRef = useRef<HTMLDivElement | null>(null)
+    const viewportCommands = useOptionalRouteViewportCommands()
+    const heightMotionAvailable = useHeightMotionAvailable()
+    useStreamingHeightFollow({
+      active: isStreaming,
+      resetKey: `${blockId}:${revealEpoch}`,
+      frameRef: heightFrameRef,
+      contentRef: markdownContentRef,
+      onSettledLayout: () => {
+        try {
+          viewportCommands?.settleLayout?.('markdown-stream')
+        } catch {}
+      },
+      enabled: heightMotionAvailable && heightFollow
+    })
+
     const urlTransform = useCallback((value: string) => {
       if (value.startsWith('data:image/png') || value.startsWith('data:image/jpeg')) return value
       return defaultUrlTransform(value)
@@ -201,22 +232,24 @@ const MarkdownBody: FC<MarkdownBodyProps> = memo(
     )
 
     return (
-      <div className="markdown">
-        <ReactMarkdown
-          rehypePlugins={rehypePlugins}
-          remarkPlugins={remarkPlugins}
-          components={components}
-          disallowedElements={DISALLOWED_ELEMENTS}
-          urlTransform={urlTransform}
-          remarkRehypeOptions={remarkRehypeOptions}>
-          {messageContent}
-        </ReactMarkdown>
+      <div ref={heightFrameRef} data-height-motion-frame="stream">
+        <div ref={markdownContentRef} className="markdown">
+          <ReactMarkdown
+            rehypePlugins={rehypePlugins}
+            remarkPlugins={remarkPlugins}
+            components={components}
+            disallowedElements={DISALLOWED_ELEMENTS}
+            urlTransform={urlTransform}
+            remarkRehypeOptions={remarkRehypeOptions}>
+            {messageContent}
+          </ReactMarkdown>
+        </div>
       </div>
     )
   }
 )
 
-const Markdown: FC<Props> = ({ block, postProcess }) => {
+const Markdown: FC<Props> = ({ block, postProcess, heightFollow = true }) => {
   const { t } = useTranslation()
   // LOCK-106: Markdown math rendering is fixed to KaTeX with single-dollar
   // syntax enabled. The math engine settings are removed.
@@ -371,6 +404,7 @@ const Markdown: FC<Props> = ({ block, postProcess }) => {
       parsedContent={parsedContent}
       revealEpoch={revealEpoch}
       t={t}
+      heightFollow={heightFollow}
     />
   )
 }

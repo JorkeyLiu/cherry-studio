@@ -65,6 +65,7 @@ import {
   type RouteViewportSnapshot,
   type RouteVisualAnchor
 } from './routeViewportController'
+import { planStreamingAutoStop } from './streamingAutoStop'
 export type ViewportPhaseAttr = 'idle' | 'positioning' | 'revealed'
 
 export type SnapshotCapturer = () => MeasuredRouteViewportSnapshot | null
@@ -780,6 +781,26 @@ export interface StableVisualAnchorMaintainer {
    * leaves the keeper with its own observation.
    */
   publishAnchorSample: (sample: ViewportAnchorSample | null) => void
+  /**
+   * Arm a response-scoped bypass of streaming auto-stop (explicit
+   * back-to-bottom or a deliberate physical-bottom user scroll). Keyed by
+   * assistant message id, so a different/new response is re-armed without a
+   * persisted flag. Component-scoped ref only: no controller mode, no epoch,
+   * no snapshot, no scroll write here.
+   */
+  bypassAutoStop: (messageId: string | null) => void
+  /** Clear the bypass on a new send so the next response follows normally. */
+  clearAutoStopBypass: () => void
+}
+
+/**
+ * Event-time source for the active streaming assistant row on the displayed
+ * route. Supplied by the message list (which reads its live projection and
+ * block statuses without a per-token store subscription); absent on standalone
+ * surfaces, where auto-stop is simply inert.
+ */
+export interface StreamingAutoStopSource {
+  getActiveReplyId: () => string | null
 }
 
 /**
@@ -2083,7 +2104,10 @@ const recordCompensationWrite = (
   }
 }
 
-export function useStableVisualAnchor(containerRef: React.RefObject<HTMLElement | null>): StableVisualAnchorMaintainer {
+export function useStableVisualAnchor(
+  containerRef: React.RefObject<HTMLElement | null>,
+  autoStopSourceRef?: React.RefObject<StreamingAutoStopSource | null>
+): StableVisualAnchorMaintainer {
   const viewport = useOptionalRouteViewport()
   // Layout-space hold baseline for the live anchor row (route + anchor identity
   // provenance). The keeper's OWN observation is always a true pair (offset +
@@ -2111,6 +2135,12 @@ export function useStableVisualAnchor(containerRef: React.RefObject<HTMLElement 
   // lands while an input gesture is still live without ever pulling the
   // viewport back to a position the user scrolled away from.
   const bottomPinRef = useRef<{ routeKey: string; scrollTop: number } | null>(null)
+  // Streaming auto-stop: response-scoped bypass plus the event-time candidate
+  // source. Both are component-scoped refs read at hold time — no React state,
+  // no per-token subscription, no second scroll writer or clock.
+  const autoStopBypassRef = useRef<string | null>(null)
+  const autoStopSourceRefInternal = useRef(autoStopSourceRef)
+  autoStopSourceRefInternal.current = autoStopSourceRef
   const viewportRef = useRef(viewport)
   viewportRef.current = viewport
   const holdRef = useRef<(reason: string, op?: LayoutOperationRef | null) => void>(() => {})
@@ -3262,6 +3292,49 @@ export function useStableVisualAnchor(containerRef: React.RefObject<HTMLElement 
         } catch {
           return
         }
+        // Automatic stop of bottom follow at the start of the current
+        // assistant response (bounded viewport policy). Runs in the SAME sole
+        // keeper writer, BEFORE either bottom write below: once following this
+        // frame's growth would push the response row start above the usable
+        // viewport top, clamp at the row start and hand the viewport to the
+        // controller's anchored reading state. STOP only — passive growth
+        // afterwards runs the anchored branch and never resumes bottom.
+        // Manual input always outranks: a live gesture or shared interaction
+        // intent vetoes the automatic transition entirely. No new rAF, no
+        // observer, no store subscription, no synthetic user intent.
+        const autoStopSourceValue = autoStopSourceRefInternal.current?.current
+        if (
+          autoStopSourceValue &&
+          !vp.controller.hasActiveUserInteraction() &&
+          !vp.controller.activeInteractionIntent
+        ) {
+          try {
+            const replyId = autoStopSourceValue.getActiveReplyId()
+            if (typeof replyId === 'string' && replyId.length > 0 && autoStopBypassRef.current !== replyId) {
+              const row = resolveRow({ kind: 'message', messageId: replyId, offset: 0 })
+              if (row && !isKeeperAnchorRowHidden(row, container)) {
+                const decision = planStreamingAutoStop({
+                  bottomTarget,
+                  scrollTop: metrics.scrollTop,
+                  rowViewportTop: row.getBoundingClientRect().top - container.getBoundingClientRect().top
+                })
+                if (decision?.stop) {
+                  const adopted = vp.controller.adoptAutomaticReadingAnchor(displayed, replyId, { offset: 0 })
+                  if (adopted.taken) {
+                    try {
+                      container.scrollTop = decision.clampedScrollTop
+                      recordCompensationWrite(vp.controller, container, activeOp)
+                      bottomPinRef.current = { routeKey: bottomRouteKey, scrollTop: container.scrollTop }
+                    } catch {}
+                    return
+                  }
+                }
+              }
+            }
+          } catch {
+            // fail-closed: ordinary bottom hold resumes on measurement errors
+          }
+        }
         if (atBottomNow) {
           const prevPinnedBottom = bottomPinRef.current
           bottomPinRef.current = { routeKey: bottomRouteKey, scrollTop: metrics.scrollTop }
@@ -3551,9 +3624,15 @@ export function useStableVisualAnchor(containerRef: React.RefObject<HTMLElement 
       }
     } catch {}
   }, [])
+  const bypassAutoStop = useCallback((messageId: string | null): void => {
+    if (typeof messageId === 'string' && messageId.length > 0) autoStopBypassRef.current = messageId
+  }, [])
+  const clearAutoStopBypass = useCallback((): void => {
+    autoStopBypassRef.current = null
+  }, [])
   return useMemo<StableVisualAnchorMaintainer>(
-    () => ({ requestHold, publishAnchorSample }),
-    [requestHold, publishAnchorSample]
+    () => ({ requestHold, publishAnchorSample, bypassAutoStop, clearAutoStopBypass }),
+    [requestHold, publishAnchorSample, bypassAutoStop, clearAutoStopBypass]
   )
 }
 

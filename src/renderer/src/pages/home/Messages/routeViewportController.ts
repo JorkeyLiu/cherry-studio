@@ -2104,6 +2104,76 @@ export class RouteViewportController {
     }
     return true
   }
+  /**
+   * Automatic stop of bottom follow at the start of the current assistant
+   * response (streaming auto-stop). Programmatic, NOT a user gesture: it
+   * never declares/refreshes/closes user intent, never bumps the epoch,
+   * never releases ownership, never writes a snapshot, and never resumes
+   * follow on later passive growth (the anchored keeper holds the row).
+   *
+   * Only a live bottom-follow viewport on the displayed route can stop.
+   * Fail-closed on a genuine user interaction (manual input always outranks),
+   * a shared interaction intent, ownership, dirty/unknown provenance, route
+   * mismatch, or an adoptable-phase miss. The offset is the row's distance
+   * from the usable viewport top at the clamp instant (normally 0).
+   */
+  adoptAutomaticReadingAnchor(
+    target: RouteRef,
+    messageId: string,
+    opts?: { offset?: number; expectedEpoch?: number }
+  ):
+    | { taken: true; routeKey: string; epoch: number }
+    | {
+        taken: false
+        reason:
+          | 'invalid-message'
+          | 'stale-epoch'
+          | 'user-interaction-active'
+          | 'interaction-intent-active'
+          | 'owned-active'
+          | 'unknown-rendered'
+          | 'not-owned-dirty'
+          | 'route-mismatch'
+          | 'phase-not-adoptable'
+          | 'not-bottom-follow'
+        epoch: number
+      } {
+    if (typeof messageId !== 'string' || messageId.length === 0) {
+      return { taken: false, reason: 'invalid-message', epoch: this.epoch }
+    }
+    if (typeof opts?.expectedEpoch === 'number' && opts.expectedEpoch !== this.epoch) {
+      return { taken: false, reason: 'stale-epoch', epoch: this.epoch }
+    }
+    if (this.hasActiveUserInteraction()) {
+      return { taken: false, reason: 'user-interaction-active', epoch: this.epoch }
+    }
+    if (this.interactionIntent) {
+      return { taken: false, reason: 'interaction-intent-active', epoch: this.epoch }
+    }
+    if (this.ownershipHeld) return { taken: false, reason: 'owned-active', epoch: this.epoch }
+    if (!this.rendered) return { taken: false, reason: 'unknown-rendered', epoch: this.epoch }
+    if (!this.isDomProvenanceClean) return { taken: false, reason: 'not-owned-dirty', epoch: this.epoch }
+    if (this.displayed.topicId !== target.topicId || this.displayed.route !== target.route) {
+      return { taken: false, reason: 'route-mismatch', epoch: this.epoch }
+    }
+    if (this.phase !== 'stable' && this.phase !== 'idle' && this.phase !== 'terminal') {
+      return { taken: false, reason: 'phase-not-adoptable', epoch: this.epoch }
+    }
+    // Auto-stop is a one-way transition out of bottom follow. Once anchored
+    // (or unresolved), passive growth must never re-arm or resume it.
+    if (this.viewport !== 'bottom') return { taken: false, reason: 'not-bottom-follow', epoch: this.epoch }
+    const offset = typeof opts?.offset === 'number' && Number.isFinite(opts.offset) ? opts.offset : 0
+    this.setAnchorLocked({ kind: 'message', messageId, offset }, { ...this.displayed })
+    this.viewport = 'anchored'
+    try {
+      const key = routeViewportKey(this.displayed.topicId, this.displayed.route)
+      if (this.anchor) this.anchorCache.set(key, { ...this.anchor })
+    } catch {
+      // best-effort
+    }
+    this.phase = 'stable'
+    return { taken: true, routeKey: routeViewportKey(this.displayed.topicId, this.displayed.route), epoch: this.epoch }
+  }
 
   /**
    * Explicit same-route programmatic viewport adoption (send-to-bottom).

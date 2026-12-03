@@ -230,6 +230,16 @@ async function readDistBottom(page: Page): Promise<number> {
   return distBottom(await readFlowGeometry(page))
 }
 
+/** Offset of the newest assistant row start relative to the viewport top. */
+async function readAssistantRowTopOffset(page: Page): Promise<number | null> {
+  return page.evaluate(() => {
+    const container = document.querySelector('#messages') as HTMLElement | null
+    const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
+    if (!container || !row) return null
+    return row.getBoundingClientRect().top - container.getBoundingClientRect().top
+  })
+}
+
 /** Crossing-first visible anchor + container-relative offset (repo convention).
  * Deduplicates by message id to the real content box (the element carrying
  * BOTH `id="message-<id>"` and `data-message-id`), mirroring the production
@@ -440,6 +450,38 @@ async function findVisibleUserCopyPoint(page: Page): Promise<{ x: number; y: num
   })
 }
 
+/**
+ * Re-acquire and hit-verify a visible user copy button, then press it in the
+ * same breath. The button can scroll away during probe/evaluate round-trips
+ * on a live bottom-follow; hovering and re-acquiring never press, so the
+ * FIRST-press guard stays intact. Mirrors pressVerifiedReadingPoint.
+ */
+async function pressVerifiedUserCopy(page: Page, attempts = 8): Promise<{ x: number; y: number }> {
+  let last: { x: number; y: number } | null = null
+  for (let i = 0; i < attempts; i++) {
+    const pt = await findVisibleUserCopyPoint(page)
+    if (!pt) {
+      await page.waitForTimeout(30)
+      continue
+    }
+    last = pt
+    await page.mouse.move(pt.x, pt.y)
+    const fresh = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y) as HTMLElement | null
+      return !!hit && typeof hit.closest === 'function' && !!hit.closest('[data-testid="msg-copy-btn"]')
+    }, pt)
+    if (!fresh) {
+      await page.waitForTimeout(30)
+      continue
+    }
+    // Geometry verified fresh — press immediately with no further evaluate gap.
+    await page.mouse.down()
+    await page.mouse.up()
+    return pt
+  }
+  throw new Error(`[E2E] no verified user copy button after ${attempts} attempts (last=${JSON.stringify(last)})`)
+}
+
 /** Hover the newest user row so its menubar copy button reveals (no scroll). */
 async function hoverNewestUserRow(page: Page): Promise<void> {
   const point = await page.evaluate(() => {
@@ -588,6 +630,40 @@ async function activateTopic(page: Page, topicId: string): Promise<void> {
       (window as any).store.getState().messages?.currentTopicId === tid,
     topicId,
     { timeout: 30000 }
+  )
+}
+
+/**
+ * Genuine bottom-follow baseline for the pause / wheel / zoom legs.
+ *
+ * VIEWPORT-17 auto-stops bottom follow once the current assistant row start
+ * reaches the usable viewport top, leaving the rest of the answer unread below
+ * the fold. These tests verify the pause/resume MECHANISM (not auto-stop), so
+ * they need a real active-bottom-follow start. The auto-stop latch is observed
+ * first, then the production back-to-bottom button is clicked — an explicit
+ * user resumption that arms the response-scoped bypass so continued growth
+ * follows the physical bottom. No DOM scroll write, controller call, or
+ * synthetic gesture; every later pause/hold assertion stays intact.
+ */
+async function resumeBottomFollowAfterAutoStop(page: Page): Promise<void> {
+  await page.waitForFunction(
+    (min: number) => {
+      const el = document.getElementById('messages') as HTMLElement | null
+      return !!el && el.scrollHeight - el.clientHeight - el.scrollTop > min
+    },
+    PAUSED_MIN,
+    { timeout: 45000 }
+  )
+  const bottomBtn = page.getByTestId('conversation-back-to-bottom')
+  await expect(bottomBtn, 'back-to-bottom available after auto-stop latch').toBeVisible({ timeout: 15000 })
+  await bottomBtn.click()
+  await page.waitForFunction(
+    (tol: number) => {
+      const el = document.getElementById('messages') as HTMLElement | null
+      return !!el && el.scrollHeight - el.clientHeight - el.scrollTop <= tol
+    },
+    BOTTOM_TOL,
+    { timeout: 15000 }
   )
 }
 
@@ -793,16 +869,18 @@ test.describe('Streaming click-to-pause follow', () => {
     const productReq: unknown = findProductRequest()
     expect(productReq).not.toBeNull()
 
-    // Deterministic bottom-follow baseline: scrollable and pinned to bottom.
-    await page.waitForFunction(
-      (tol: number) => {
+    // Genuine bottom-follow baseline for the follow-preservation checks.
+    // Auto-stop latches at the assistant row start; an explicit back-to-bottom
+    // click re-enters active bottom follow (response-scoped bypass) so the
+    // right-click / other-route checks can still observe "did not pause".
+    await resumeBottomFollowAfterAutoStop(page)
+    expect(
+      await page.evaluate(() => {
         const el = document.getElementById('messages') as HTMLElement | null
-        if (!el) return false
-        return el.scrollHeight - el.clientHeight > 500 && el.scrollHeight - el.clientHeight - el.scrollTop <= tol
-      },
-      BOTTOM_TOL,
-      { timeout: 30000 }
-    )
+        return el ? el.scrollHeight - el.clientHeight : 0
+      }),
+      'stream A has a scrollable follow baseline'
+    ).toBeGreaterThan(500)
 
     // ── Right-click never pauses: still following after further growth. ──
     const rightPoint = await findReadingPoint(page)
@@ -864,15 +942,7 @@ test.describe('Streaming click-to-pause follow', () => {
     // control pass and the resumed-growth hold all fit inside one turn.
     await uiSendMessage(page, `second slow stream ${EXTENDED_SLOW_STREAM_MARKER}`)
     const blockB = await waitForStreamingContent(page, 2000)
-    await page.waitForFunction(
-      (tol: number) => {
-        const el = document.getElementById('messages') as HTMLElement | null
-        if (!el) return false
-        return el.scrollHeight - el.clientHeight > 500 && el.scrollHeight - el.clientHeight - el.scrollTop <= tol
-      },
-      BOTTOM_TOL,
-      { timeout: 30000 }
-    )
+    await resumeBottomFollowAfterAutoStop(page)
 
     // ── Primary press pauses: viewport/text unmoved at once, growth never pulls to bottom. ──
     // Atomic event-time probe (strictly observational): a native pointerdown
@@ -1491,7 +1561,6 @@ test.describe('Streaming click-to-pause follow', () => {
       `stream still small (<${EARLY_MAX}) at the control press — else the early window was missed, fail loudly`
     ).toBeLessThan(EARLY_MAX)
     const pressBlock = blockC as string
-    const pressPoint = controlPoint as { x: number; y: number }
 
     // Native button-target probe (observational only): resolves the ACTUAL
     // hit button at event time via the event target + elementFromPoint.
@@ -1552,11 +1621,11 @@ test.describe('Streaming click-to-pause follow', () => {
     const preAnchor = await readAnchor(page)
     expect(preAnchor, 'anchor must resolve before the control press').not.toBeNull()
 
-    // Real primary press on the control: ordinary mouse move + down/up with
-    // no gap (no modifiers, no preventDefault, no auto-scroll, no DOM scroll).
-    await page.mouse.move(pressPoint.x, pressPoint.y)
-    await page.mouse.down()
-    await page.mouse.up()
+    // Real primary press on the control: re-acquire + hit-verify a visible
+    // copy button immediately before pressing, because the button can scroll
+    // away during the probe/evaluate round-trips on a live stream. Hovering
+    // and re-acquiring never press, so the FIRST-press guard stays intact.
+    await pressVerifiedUserCopy(page)
     const probe = await page.evaluate(() => {
       const w = window as any
       const log = w.__ctrlFirstProbe
@@ -1648,7 +1717,10 @@ test.describe('Streaming click-to-pause follow', () => {
     const needle = `wheel resume slow stream ${EXTENDED_SLOW_STREAM_MARKER}`
     await uiSendMessage(page, needle)
     const blockW = await waitForStreamingContent(page, 2000)
-    expect(await readDistBottom(page), 'wheel leg starts following at the bottom').toBeLessThanOrEqual(BOTTOM_TOL)
+    // Auto-stop latches before this 2000-char checkpoint; an explicit
+    // back-to-bottom click establishes the active-follow baseline that the
+    // wheel-resume leg needs (still a real user gesture, no DOM writes).
+    await resumeBottomFollowAfterAutoStop(page)
 
     const wheelCenter = await page.evaluate(() => {
       const el = document.getElementById('messages') as HTMLElement | null
@@ -1791,16 +1863,9 @@ test.describe('Streaming click-to-pause follow', () => {
       await uiSendMessage(page, `zoom slow stream ${EXTENDED_SLOW_STREAM_MARKER}`)
       const topicZoom = await currentTopicId(page)
       const blockZoom = await waitForStreamingContent(page, 1500)
-      // Deterministic bottom-follow baseline before the zoom change.
-      await page.waitForFunction(
-        (tol: number) => {
-          const el = document.getElementById('messages') as HTMLElement | null
-          if (!el) return false
-          return el.scrollHeight - el.clientHeight > 500 && el.scrollHeight - el.clientHeight - el.scrollTop <= tol
-        },
-        BOTTOM_TOL,
-        { timeout: 30000 }
-      )
+      // Genuine bottom-follow baseline before the zoom change: auto-stop has
+      // latched, so an explicit back-to-bottom click re-enters active follow.
+      await resumeBottomFollowAfterAutoStop(page)
       // Change effective zoom AFTER app ready so the EXISTING keeper RO +
       // layout path updates the CSS geometry units with no new render state,
       // no new listeners, no persisted settings.
@@ -1988,5 +2053,100 @@ test.describe('Streaming click-to-pause follow', () => {
         }, initial)
       } catch {}
     }
+  })
+  test('auto-stops at the assistant row start, stays anchored, resumes only by explicit bottom and re-arms next response', async ({
+    mainWindow
+  }) => {
+    test.setTimeout(240000)
+    const page = mainWindow
+    clearRequestLog()
+
+    await uiSendMessage(page, `auto-stop boundary ${EXTENDED_SLOW_STREAM_MARKER}`)
+    const block = await waitForStreamingContent(page, 2000)
+    expect(findProductRequest()).not.toBeNull()
+
+    // No unbounded bottom-follow baseline here: this leg asserts the cap
+    // itself. VIEWPORT-17 latches at the assistant row start within the first
+    // streaming checkpoint, so the observable contract is the clamp below,
+    // not a full-follow state that no longer exists for a long reply.
+
+    // Automatic stop: continued growth pins the assistant row start at the
+    // usable viewport top and leaves the new content below the fold.
+    await page.waitForFunction(
+      ({ tol, away }) => {
+        const el = document.getElementById('messages') as HTMLElement | null
+        const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
+        if (!el || !row) return false
+        const offset = row.getBoundingClientRect().top - el.getBoundingClientRect().top
+        return Math.abs(offset) <= tol && el.scrollHeight - el.clientHeight - el.scrollTop > away
+      },
+      { tol: ANCHOR_TOL, away: 200 },
+      { timeout: 90000 }
+    )
+    const offsetAtStop = await readAssistantRowTopOffset(page)
+    expect(offsetAtStop, 'assistant row must be measurable at auto-stop').not.toBeNull()
+    const distAtStop = await readDistBottom(page)
+    expect(distAtStop, 'new content must remain below the fold after auto-stop').toBeGreaterThan(200)
+
+    // Passive growth never auto-resumes: the row stays at the top and the
+    // unread distance only grows while generation continues.
+    const lenBeforeHold = (await streamBlockState(page, block))?.length ?? 0
+    await waitForBlockGrowth(page, block, lenBeforeHold + 400)
+    expect(Math.abs((await readAssistantRowTopOffset(page)) ?? 999), 'anchored row must not drift').toBeLessThanOrEqual(
+      ANCHOR_TOL
+    )
+    expect(await readDistBottom(page), 'passive growth must not resume follow').toBeGreaterThan(distAtStop)
+
+    // Explicit back-to-bottom bypasses the cap for THIS response: follow is
+    // restored and further growth of the same stream stays at the bottom.
+    const bottomBtn = page.getByTestId('conversation-back-to-bottom')
+    await expect(bottomBtn, 'back-to-bottom must be available while reading away').toBeVisible({ timeout: 15000 })
+    await bottomBtn.click()
+    await page.waitForFunction(
+      (tol: number) => {
+        const el = document.getElementById('messages') as HTMLElement | null
+        return !!el && el.scrollHeight - el.clientHeight - el.scrollTop <= tol
+      },
+      BOTTOM_TOL,
+      { timeout: 15000 }
+    )
+    const lenAfterResume = (await streamBlockState(page, block))?.length ?? 0
+    await waitForBlockGrowth(page, block, lenAfterResume + 300)
+    expect(await readDistBottom(page), 'explicit resume must bypass the cap for this response').toBeLessThanOrEqual(
+      BOTTOM_TOL
+    )
+
+    // Next response re-arms: its early growth follows normally again.
+    await page.waitForFunction(
+      () => {
+        const s = (window as any).store?.getState()
+        return Object.values(s?.messageBlocks?.entities ?? {}).some(
+          (b: any) => b?.type === 'main_text' && b?.status === 'success' && String(b?.content ?? '').length > 1000
+        )
+      },
+      undefined,
+      { timeout: 90000 }
+    )
+    await uiSendMessage(page, `second auto-stop response ${EXTENDED_SLOW_STREAM_MARKER}`)
+    await waitForStreamingContent(page, 2000)
+    // Re-arm means the new response stops on its OWN: the send clears the
+    // prior response's explicit-resume bypass, so without any new
+    // back-to-bottom click this reply clamps at its row start again while the
+    // rest streams below the fold.
+    await page.waitForFunction(
+      ({ tol, away }: { tol: number; away: number }) => {
+        const el = document.getElementById('messages') as HTMLElement | null
+        const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
+        if (!el || !row) return false
+        const offset = row.getBoundingClientRect().top - el.getBoundingClientRect().top
+        return Math.abs(offset) <= tol && el.scrollHeight - el.clientHeight - el.scrollTop > away
+      },
+      { tol: ANCHOR_TOL, away: 200 },
+      { timeout: 90000 }
+    )
+    expect(
+      await readDistBottom(page),
+      'new response re-arms auto-stop (clamps without a new explicit resume)'
+    ).toBeGreaterThan(200)
   })
 })

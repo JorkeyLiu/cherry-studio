@@ -59,6 +59,7 @@ export const shouldPauseStreamingOnPrimaryMouseDown = (event: PointerDownLike | 
   isPrimaryMousePointerDown(event)
 
 export interface StreamingPauseMessageLike {
+  id?: unknown
   role?: unknown
   status?: unknown
   blocks?: unknown
@@ -67,6 +68,40 @@ export interface StreamingPauseMessageLike {
 /** Active assistant-level reply statuses (messages carry no streaming enum). */
 export const isActiveAssistantReplyStatus = (status: unknown): boolean =>
   status === 'pending' || status === 'processing' || status === 'searching'
+
+/**
+ * Last active assistant in a caller-scoped displayed message list: the newest
+ * reply wins when more than one still carries an active status. Shared by the
+ * pause predicate and the streaming auto-stop candidate source so both name
+ * the SAME response. Non-assistant messages never qualify, so generation on
+ * another route/topic is never observable here.
+ */
+const findActiveStreamingReplyMessage = (
+  displayMessages: ReadonlyArray<StreamingPauseMessageLike> | null | undefined,
+  getBlockStatus?: (blockId: string) => unknown
+): StreamingPauseMessageLike | null => {
+  if (!Array.isArray(displayMessages)) return null
+  for (let i = displayMessages.length - 1; i >= 0; i -= 1) {
+    const message = displayMessages[i]
+    if (!message || typeof message !== 'object') continue
+    if (message.role !== 'assistant') continue
+    if (isActiveAssistantReplyStatus(message.status)) return message
+    const blocks = message.blocks
+    if (Array.isArray(blocks) && typeof getBlockStatus === 'function') {
+      for (const blockId of blocks) {
+        if (typeof blockId !== 'string' || blockId.length === 0) continue
+        let blockStatus: unknown
+        try {
+          blockStatus = getBlockStatus(blockId)
+        } catch {
+          continue
+        }
+        if (blockStatus === 'streaming') return message
+      }
+    }
+  }
+  return null
+}
 
 /**
  * True when the given (caller-scoped, displayed-route) message list contains
@@ -78,25 +113,19 @@ export const isActiveAssistantReplyStatus = (status: unknown): boolean =>
 export const hasActiveStreamingReply = (
   displayMessages: ReadonlyArray<StreamingPauseMessageLike> | null | undefined,
   getBlockStatus?: (blockId: string) => unknown
-): boolean => {
-  if (!Array.isArray(displayMessages)) return false
-  for (const message of displayMessages) {
-    if (!message || typeof message !== 'object') continue
-    if ((message as StreamingPauseMessageLike).role !== 'assistant') continue
-    if (isActiveAssistantReplyStatus((message as StreamingPauseMessageLike).status)) return true
-    const blocks = (message as StreamingPauseMessageLike).blocks
-    if (Array.isArray(blocks) && typeof getBlockStatus === 'function') {
-      for (const blockId of blocks) {
-        if (typeof blockId !== 'string' || blockId.length === 0) continue
-        let blockStatus: unknown
-        try {
-          blockStatus = getBlockStatus(blockId)
-        } catch {
-          continue
-        }
-        if (blockStatus === 'streaming') return true
-      }
-    }
-  }
-  return false
+): boolean => findActiveStreamingReplyMessage(displayMessages, getBlockStatus) !== null
+
+/**
+ * Id of the last active assistant reply on the displayed route, or null when
+ * there is no measurable candidate (including ids that are not non-empty
+ * strings). No DOM reads, no store subscription, no scroll writes: the caller
+ * binds the displayed list and the block-status lookup at event time.
+ */
+export const findActiveStreamingReplyId = (
+  displayMessages: ReadonlyArray<StreamingPauseMessageLike> | null | undefined,
+  getBlockStatus?: (blockId: string) => unknown
+): string | null => {
+  const message = findActiveStreamingReplyMessage(displayMessages, getBlockStatus)
+  const id = message?.id
+  return typeof id === 'string' && id.length > 0 ? id : null
 }

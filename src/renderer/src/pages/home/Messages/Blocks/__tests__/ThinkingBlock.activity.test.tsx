@@ -10,6 +10,7 @@ vi.mock('@renderer/hooks/useSettings', () => ({
   useSettings: () => ({ fontSize: 14, thoughtAutoCollapse: false })
 }))
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: vi.fn() },
   useTranslation: () => ({
     t: (k: string, p?: any) => {
       if (k === 'chat.thinking') return `Thinking... ${p?.seconds}s`
