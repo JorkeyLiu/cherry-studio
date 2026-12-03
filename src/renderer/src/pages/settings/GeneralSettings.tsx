@@ -31,6 +31,7 @@ import { useTranslation } from 'react-i18next'
 import { useSelector } from 'react-redux'
 
 import { SettingContainer, SettingDivider, SettingGroup, SettingRow, SettingRowTitle, SettingTitle } from '.'
+import DisplaySettingsGroup from './DisplaySettingsGroup'
 
 type SpellCheckOption = { readonly value: string; readonly label: string; readonly flag: string }
 
@@ -295,6 +296,7 @@ const GeneralSettings: FC = () => {
           <Switch checked={disableHardwareAcceleration} onChange={handleHardwareAccelerationChange} />
         </SettingRow>
       </SettingGroup>
+      <DisplaySettingsGroup />
       <SettingGroup theme={theme}>
         <SettingTitle>{t('settings.notification.title')}</SettingTitle>
         <SettingDivider />

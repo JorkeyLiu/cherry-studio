@@ -1,6 +1,6 @@
 import Scrollbar from '@renderer/components/Scrollbar'
 import { Divider as AntDivider } from 'antd'
-import { Cloud, Command, HardDrive, Info, MonitorCog, Package, Server, Settings2 } from 'lucide-react'
+import { Cloud, Command, HardDrive, Info, Package, Server, Settings2 } from 'lucide-react'
 import type { FC } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, Route, Routes, useLocation } from 'react-router-dom'
@@ -8,7 +8,6 @@ import styled from 'styled-components'
 
 import AboutSettings from './AboutSettings'
 import DataSettings from './DataSettings/DataSettings'
-import DisplaySettings from './DisplaySettings/DisplaySettings'
 import GeneralSettings from './GeneralSettings'
 import ModelSettings from './ModelSettings/ModelSettings'
 import { ProviderList } from './ProviderSettings'
@@ -49,12 +48,6 @@ const SettingsPage: FC = () => {
               {t('settings.general.label')}
             </MenuItem>
           </MenuItemLink>
-          <MenuItemLink to="/settings/display">
-            <MenuItem className={isRoute('/settings/display')}>
-              <MonitorCog size={16} />
-              {t('settings.display.title')}
-            </MenuItem>
-          </MenuItemLink>
           <MenuItemLink to="/settings/data">
             <MenuItem className={isRoute('/settings/data')}>
               <HardDrive size={16} />
@@ -88,7 +81,6 @@ const SettingsPage: FC = () => {
             <Route path="model" element={<ModelSettings />} />
             <Route path="api-server" element={<ApiServerSettings />} />
             <Route path="general/*" element={<GeneralSettings />} />
-            <Route path="display" element={<DisplaySettings />} />
             <Route path="shortcut" element={<ShortcutSettings />} />
             <Route path="data" element={<DataSettings />} />
             <Route path="about" element={<AboutSettings />} />

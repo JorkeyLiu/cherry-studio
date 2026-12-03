@@ -11,7 +11,6 @@ export class SettingsPage extends BasePage {
   readonly providerMenuItem: Locator
   readonly modelMenuItem: Locator
   readonly generalMenuItem: Locator
-  readonly displayMenuItem: Locator
   readonly dataMenuItem: Locator
   readonly aboutMenuItem: Locator
 
@@ -21,7 +20,6 @@ export class SettingsPage extends BasePage {
     this.providerMenuItem = page.locator('a[href*="/settings/provider"]')
     this.modelMenuItem = page.locator('a[href*="/settings/model"]')
     this.generalMenuItem = page.locator('a[href*="/settings/general"]')
-    this.displayMenuItem = page.locator('a[href*="/settings/display"]')
     this.dataMenuItem = page.locator('a[href*="/settings/data"]')
     this.aboutMenuItem = page.locator('a[href*="/settings/about"]')
   }
@@ -75,18 +73,6 @@ export class SettingsPage extends BasePage {
       await this.navigateTo('/settings/general')
     }
     await this.page.waitForURL('**/#/settings/general**', { timeout: 10000 }).catch(() => {})
-  }
-
-  /**
-   * Navigate to Display settings.
-   */
-  async goToDisplay(): Promise<void> {
-    try {
-      await this.displayMenuItem.click({ timeout: 5000 })
-    } catch {
-      await this.navigateTo('/settings/display')
-    }
-    await this.page.waitForURL('**/#/settings/display**', { timeout: 10000 }).catch(() => {})
   }
 
   /**
