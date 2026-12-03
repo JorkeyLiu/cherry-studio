@@ -196,7 +196,7 @@ export const ZOOM_SHORTCUTS = [
 export const KB = 1024
 export const MB = 1024 * KB
 export const GB = 1024 * MB
-export const defaultLanguage = 'en-US'
+export { DEFAULT_LANGUAGE as defaultLanguage } from './languages'
 
 // The retired production feed URL was removed with the upstream platform. The
 // updater is disabled (identity gate) and no independent release endpoint is

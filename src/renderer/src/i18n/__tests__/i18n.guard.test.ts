@@ -39,7 +39,7 @@ describe('i18n guard - incomplete i18next mock regression', () => {
   it('changeLanguage preserves current state and avoids invoking undefined', async () => {
     const mod = await import('../index')
     const beforeLang = mod.default.language
-    const result = await mod.default.changeLanguage('de-DE')
+    const result = await mod.default.changeLanguage('zh-TW')
     expect(result).toBeDefined()
     // preserve state — language not mutated when original is absent
     expect(mod.default.language).toBe(beforeLang)

@@ -28,16 +28,7 @@ vi.mock('@logger', () => ({
 const mockTranslationData: Record<string, Record<string, unknown>> = {
   'en-US': { testKey: 'en-Value', 'chat.default.name': 'Default Assistant' },
   'zh-CN': { testKey: 'zh-Value', 'chat.default.name': '默认助手' },
-  'de-DE': { testKey: 'de-Value' },
-  'ja-JP': { testKey: 'ja-Value' },
-  'fr-FR': { testKey: 'fr-Value' },
-  'ru-RU': { testKey: 'ru-Value' },
-  'es-ES': { testKey: 'es-Value' },
-  'pt-PT': { testKey: 'pt-Value' },
-  'ro-RO': { testKey: 'ro-Value' },
-  'vi-VN': { testKey: 'vi-Value' },
-  'el-GR': { testKey: 'el-Value' },
-  'zh-TW': { testKey: 'zh-TW-Value' }
+  'zh-TW': { testKey: 'zhTW-Value' }
 }
 
 type Deferred = { promise: Promise<any>; resolve: (v: any) => void; reject: (e: any) => void }
@@ -58,7 +49,7 @@ function createTranslationDeferred(lang: string) {
   return { promise, resolve: (data?: any) => resolve(data ?? mockTranslationData[lang] ?? { testKey: lang }), reject }
 }
 
-function createDayjsDeferred(_lang: string) {
+function createDayjsDeferred() {
   let resolve!: (v: any) => void
   let reject!: (e: any) => void
   const promise = new Promise<any>((res, rej) => {
@@ -162,53 +153,53 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
     // baseline en-US already loaded
     expect(i18n.language).toBe('en-US')
     expect(i18n.t('testKey')).toBe('en-Value')
-    const dDe = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', dDe)
-    const dDayjsDe = createDayjsDeferred('de-DE')
-    dayjsDeferredMap.set('de-DE', dDayjsDe)
-    const promise = i18n.changeLanguage('de-DE')
+    const dDe = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dDe)
+    const dDayjsDe = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', dDayjsDe)
+    const promise = i18n.changeLanguage('zh-TW')
     // while pending, language should still be en-US and translation still en
     expect(i18n.language).toBe('en-US')
     expect(i18n.t('testKey')).toBe('en-Value')
     expect(dayjs.locale()).toBe('en')
     await act(async () => {
-      dDe.resolve(mockTranslationData['de-DE'])
+      dDe.resolve(mockTranslationData['zh-TW'])
       await dDe.promise
       dDayjsDe.resolve()
       await dDayjsDe.promise
       await promise
     })
-    await waitFor(() => expect(i18n.language).toBe('de-DE'))
-    expect(i18n.t('testKey')).toBe('de-Value')
-    expect(dayjs.locale()).toBe('de')
+    await waitFor(() => expect(i18n.language).toBe('zh-TW'))
+    expect(i18n.t('testKey')).toBe('zhTW-Value')
+    expect(dayjs.locale()).toBe('zh-tw')
   })
 
   it('stale prior request must not overwrite newer language (race safety)', async () => {
-    const dSlow = createTranslationDeferred('ja-JP')
-    translationDeferredMap.set('ja-JP', dSlow)
-    const dSlowDayjs = createDayjsDeferred('ja-JP')
-    dayjsDeferredMap.set('ja-JP', dSlowDayjs)
-    const dFast = createTranslationDeferred('fr-FR')
-    translationDeferredMap.set('fr-FR', dFast)
-    const dFastDayjs = createDayjsDeferred('fr-FR')
-    dayjsDeferredMap.set('fr-FR', dFastDayjs)
+    const dSlow = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dSlow)
+    const dSlowDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-CN', dSlowDayjs)
+    const dFast = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dFast)
+    const dFastDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', dFastDayjs)
 
-    const pSlow = i18n.changeLanguage('ja-JP')
-    const pFast = i18n.changeLanguage('fr-FR')
+    const pSlow = i18n.changeLanguage('zh-CN')
+    const pFast = i18n.changeLanguage('zh-TW')
 
     await act(async () => {
-      dFast.resolve(mockTranslationData['fr-FR'])
+      dFast.resolve(mockTranslationData['zh-TW'])
       await dFast.promise
       dFastDayjs.resolve()
       await dFastDayjs.promise
       await pFast
     })
-    await waitFor(() => expect(i18n.language).toBe('fr-FR'))
-    expect(i18n.t('testKey')).toBe('fr-Value')
-    expect(dayjs.locale()).toBe('fr')
+    await waitFor(() => expect(i18n.language).toBe('zh-TW'))
+    expect(i18n.t('testKey')).toBe('zhTW-Value')
+    expect(dayjs.locale()).toBe('zh-tw')
 
     await act(async () => {
-      dSlow.resolve(mockTranslationData['ja-JP'])
+      dSlow.resolve(mockTranslationData['zh-CN'])
       await dSlow.promise
       dSlowDayjs.resolve()
       await dSlowDayjs.promise
@@ -218,20 +209,20 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
       await new Promise((r) => setTimeout(r, 10))
     })
     // stale slow should not overwrite fast
-    expect(i18n.language).toBe('fr-FR')
-    expect(i18n.t('testKey')).toBe('fr-Value')
-    expect(dayjs.locale()).toBe('fr')
+    expect(i18n.language).toBe('zh-TW')
+    expect(i18n.t('testKey')).toBe('zhTW-Value')
+    expect(dayjs.locale()).toBe('zh-tw')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
   it('on load failure keeps prior locale, logs via loggerService, remains usable', async () => {
     expect(i18n.language).toBe('en-US')
-    const dFail = createTranslationDeferred('pt-PT')
-    translationDeferredMap.set('pt-PT', dFail)
-    const failDayjs = createDayjsDeferred('pt-PT')
-    dayjsDeferredMap.set('pt-PT', failDayjs)
+    const dFail = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dFail)
+    const failDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', failDayjs)
 
-    const promise = i18n.changeLanguage('pt-PT')
+    const promise = i18n.changeLanguage('zh-TW')
     // still en before failure
     expect(i18n.language).toBe('en-US')
     await act(async () => {
@@ -249,32 +240,32 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
     expect(dayjs.locale()).toBe('en')
     expect(mockLoggerError).toHaveBeenCalledTimes(1)
     expect(mockLoggerError.mock.calls[0][0]).toMatch(/Failed to load i18n translation/)
-    expect(translationCache.has('pt-PT' as any)).toBe(false)
+    expect(translationCache.has('zh-TW' as any)).toBe(false)
     render(<I18nConsumer />)
     expect(screen.getByTestId('t-output')).toBeInTheDocument()
   })
 
   it('stale rejection after newer success is suppressed (no log)', async () => {
-    const dSlow = createTranslationDeferred('ja-JP')
-    translationDeferredMap.set('ja-JP', dSlow)
-    const dSlowDayjs = createDayjsDeferred('ja-JP')
-    dayjsDeferredMap.set('ja-JP', dSlowDayjs)
-    const dFast = createTranslationDeferred('fr-FR')
-    translationDeferredMap.set('fr-FR', dFast)
-    const dFastDayjs = createDayjsDeferred('fr-FR')
-    dayjsDeferredMap.set('fr-FR', dFastDayjs)
+    const dSlow = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dSlow)
+    const dSlowDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-CN', dSlowDayjs)
+    const dFast = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dFast)
+    const dFastDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', dFastDayjs)
 
-    const pSlow = i18n.changeLanguage('ja-JP')
-    const pFast = i18n.changeLanguage('fr-FR')
+    const pSlow = i18n.changeLanguage('zh-CN')
+    const pFast = i18n.changeLanguage('zh-TW')
 
     await act(async () => {
-      dFast.resolve(mockTranslationData['fr-FR'])
+      dFast.resolve(mockTranslationData['zh-TW'])
       await dFast.promise
       dFastDayjs.resolve()
       await dFastDayjs.promise
       await pFast
     })
-    await waitFor(() => expect(i18n.language).toBe('fr-FR'))
+    await waitFor(() => expect(i18n.language).toBe('zh-TW'))
     mockLoggerError.mockClear()
     await act(async () => {
       dSlow.reject(new Error('slow fail after fast success'))
@@ -288,7 +279,7 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
       } catch {}
       await new Promise((r) => setTimeout(r, 10))
     })
-    expect(i18n.language).toBe('fr-FR')
+    expect(i18n.language).toBe('zh-TW')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
@@ -311,23 +302,23 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
   })
 
   it('uses cache synchronously to avoid flash when already cached', async () => {
-    // pre-cache de-DE
-    translationCache.set('de-DE' as any, mockTranslationData['de-DE'])
-    i18n.addResourceBundle('de-DE', 'translation', mockTranslationData['de-DE'], true, true)
-    dayjsLocaleCache.add('de-DE' as any)
-    await i18n.changeLanguage('de-DE')
-    expect(i18n.language).toBe('de-DE')
+    // pre-cache zh-TW
+    translationCache.set('zh-TW' as any, mockTranslationData['zh-TW'])
+    i18n.addResourceBundle('zh-TW', 'translation', mockTranslationData['zh-TW'], true, true)
+    dayjsLocaleCache.add('zh-TW' as any)
+    await i18n.changeLanguage('zh-TW')
+    expect(i18n.language).toBe('zh-TW')
     // now switch to cached language - should be synchronous (no pending)
     const before = i18n.language
-    await i18n.changeLanguage('de-DE')
+    await i18n.changeLanguage('zh-TW')
     expect(i18n.language).toBe(before)
   })
 
   it('does not call console.error on failure (uses loggerService)', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const dFail = createTranslationDeferred('el-GR')
-    translationDeferredMap.set('el-GR', dFail)
-    const p = i18n.changeLanguage('el-GR')
+    const dFail = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dFail)
+    const p = i18n.changeLanguage('zh-CN')
     await act(async () => {
       dFail.reject(new Error('chunk 404'))
       try {
@@ -343,14 +334,14 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
 
   it('dayjs locale preserves previous until new resolves (no blank)', async () => {
     expect(dayjs.locale()).toBe('en')
-    const dDayjs = createDayjsDeferred('de-DE')
-    dayjsDeferredMap.set('de-DE', dDayjs)
-    const dTrans = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', dTrans)
-    const p = i18n.changeLanguage('de-DE')
+    const dDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', dDayjs)
+    const dTrans = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dTrans)
+    const p = i18n.changeLanguage('zh-TW')
     expect(dayjs.locale()).toBe('en')
     await act(async () => {
-      dTrans.resolve(mockTranslationData['de-DE'])
+      dTrans.resolve(mockTranslationData['zh-TW'])
       await dTrans.promise
       // dayjs still en until its deferred resolves
       expect(dayjs.locale()).toBe('en')
@@ -358,22 +349,22 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
       await dDayjs.promise
       await p
     })
-    await waitFor(() => expect(dayjs.locale()).toBe('de'))
+    await waitFor(() => expect(dayjs.locale()).toBe('zh-tw'))
   })
 
   it('unmount invalidates pending translation resolve (no state update, no log)', async () => {
-    const d = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', d)
-    const dDayjs = createDayjsDeferred('de-DE')
-    dayjsDeferredMap.set('de-DE', dDayjs)
+    const d = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', d)
+    const dDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', dDayjs)
     // simulate component mount that triggers language change then unmount before resolve
     // we use bump to invalidate
-    const p = i18n.changeLanguage('de-DE')
+    const p = i18n.changeLanguage('zh-TW')
     // bump requestId to simulate unmount / newer request that invalidates
     const { __i18nTestUtils } = await import('../index')
     __i18nTestUtils.bumpTranslationRequestId()
     await act(async () => {
-      d.resolve(mockTranslationData['de-DE'])
+      d.resolve(mockTranslationData['zh-TW'])
       await d.promise
       dDayjs.resolve()
       await dDayjs.promise
@@ -382,17 +373,17 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
       } catch {}
       await new Promise((r) => setTimeout(r, 10))
     })
-    // should remain en-US, not de-DE, and no error log
+    // should remain en-US, not zh-TW, and no error log
     expect(i18n.language).toBe('en-US')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
   it('unmount invalidates pending dayjs rejection (no log)', async () => {
     const { setDayjsLocale, __i18nTestUtils } = await import('../index')
-    const d = createDayjsDeferred('ja-JP')
-    dayjsDeferredMap.set('ja-JP', d)
+    const d = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-CN', d)
     // trigger setDayjsLocale which uses dayjsRequestId
-    setDayjsLocale('ja-JP')
+    setDayjsLocale('zh-CN')
     __i18nTestUtils.bumpDayjsRequestId()
     await act(async () => {
       d.reject(new Error('fail after unmount'))
@@ -403,7 +394,7 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
     })
     expect(dayjs.locale()).toBe('en')
     expect(mockLoggerError).not.toHaveBeenCalled()
-    expect(dayjsLocaleCache.has('ja-JP' as any)).toBe(false)
+    expect(dayjsLocaleCache.has('zh-CN' as any)).toBe(false)
   })
 
   it('translation success + Day.js failure leaves both at previous successful locale and logs Day.js failure (atomic)', async () => {
@@ -412,19 +403,19 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
     const { __i18nTestUtils } = await import('../index')
     expect(__i18nTestUtils.lastSuccessfulTranslationLanguage).toBe('en-US')
     // set lastSuccessfulDayjs to en-US via baseline change
-    // de-DE translation will succeed, Day.js loader will reject
-    const dTrans = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', dTrans)
-    const dDayjs = createDayjsDeferred('de-DE')
-    dayjsDeferredMap.set('de-DE', dDayjs)
+    // zh-TW translation will succeed, Day.js loader will reject
+    const dTrans = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dTrans)
+    const dDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', dDayjs)
 
-    const promise = i18n.changeLanguage('de-DE')
+    const promise = i18n.changeLanguage('zh-TW')
     // while pending, both remain at previous
     expect(i18n.language).toBe('en-US')
     expect(dayjs.locale()).toBe('en')
 
     await act(async () => {
-      dTrans.resolve(mockTranslationData['de-DE'])
+      dTrans.resolve(mockTranslationData['zh-TW'])
       await dTrans.promise
       dDayjs.reject(new Error('dayjs chunk failed'))
       try {
@@ -442,48 +433,48 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
     expect(mockLoggerError.mock.calls[0][0]).toMatch(/Failed to load Day\.js locale/)
     expect(mockLoggerError.mock.calls[0][1]).toBeInstanceOf(Error)
     // translation bundle must not be activated even though loadTranslation cached data
-    expect(i18n.hasResourceBundle('de-DE', 'translation')).toBe(false)
+    expect(i18n.hasResourceBundle('zh-TW', 'translation')).toBe(false)
     expect(__i18nTestUtils.lastSuccessfulTranslationLanguage).toBe('en-US')
     expect(__i18nTestUtils.lastSuccessfulDayjsLanguage).toBe('en-US')
-    expect(dayjsLocaleCache.has('de-DE' as any)).toBe(false)
+    expect(dayjsLocaleCache.has('zh-TW' as any)).toBe(false)
 
     // Recovery: subsequent successful switch must still work
     mockLoggerError.mockClear()
-    const dTrans2 = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', dTrans2)
-    const dDayjs2 = createDayjsDeferred('de-DE')
-    dayjsDeferredMap.set('de-DE', dDayjs2)
-    const p2 = i18n.changeLanguage('de-DE')
+    const dTrans2 = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dTrans2)
+    const dDayjs2 = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', dDayjs2)
+    const p2 = i18n.changeLanguage('zh-TW')
     await act(async () => {
-      dTrans2.resolve(mockTranslationData['de-DE'])
+      dTrans2.resolve(mockTranslationData['zh-TW'])
       await dTrans2.promise
       dDayjs2.resolve()
       await dDayjs2.promise
       await p2
     })
-    await waitFor(() => expect(i18n.language).toBe('de-DE'))
-    expect(i18n.t('testKey')).toBe('de-Value')
-    expect(dayjs.locale()).toBe('de')
+    await waitFor(() => expect(i18n.language).toBe('zh-TW'))
+    expect(i18n.t('testKey')).toBe('zhTW-Value')
+    expect(dayjs.locale()).toBe('zh-tw')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
   it('Day.js loader failure for cached translation still preserves previous Day.js locale', async () => {
-    // Pre-cache translation for fr-FR but not Day.js
-    translationCache.set('fr-FR' as any, mockTranslationData['fr-FR'])
-    i18n.addResourceBundle('fr-FR', 'translation', mockTranslationData['fr-FR'], true, true)
-    // Ensure fr-FR Day.js not cached
-    dayjsLocaleCache.delete('fr-FR' as any)
+    // Pre-cache translation for zh-TW but not Day.js
+    translationCache.set('zh-TW' as any, mockTranslationData['zh-TW'])
+    i18n.addResourceBundle('zh-TW', 'translation', mockTranslationData['zh-TW'], true, true)
+    // Ensure zh-TW Day.js not cached
+    dayjsLocaleCache.delete('zh-TW' as any)
     // But we remove bundle to force load path through cache? Actually loadTranslation will return cached immediately
     // To force Day.js failure path, we need to delete cache and use deferred
-    translationCache.delete('fr-FR' as any)
-    i18n.removeResourceBundle('fr-FR', 'translation')
-    const dTrans = createTranslationDeferred('fr-FR')
-    translationDeferredMap.set('fr-FR', dTrans)
-    const dDayjs = createDayjsDeferred('fr-FR')
-    dayjsDeferredMap.set('fr-FR', dDayjs)
-    const p = i18n.changeLanguage('fr-FR')
+    translationCache.delete('zh-TW' as any)
+    i18n.removeResourceBundle('zh-TW', 'translation')
+    const dTrans = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dTrans)
+    const dDayjs = createDayjsDeferred()
+    dayjsDeferredMap.set('zh-TW', dDayjs)
+    const p = i18n.changeLanguage('zh-TW')
     await act(async () => {
-      dTrans.resolve(mockTranslationData['fr-FR'])
+      dTrans.resolve(mockTranslationData['zh-TW'])
       await dTrans.promise
       dDayjs.reject(new Error('dayjs fr failed'))
       try {
@@ -497,7 +488,7 @@ describe('i18n - S7.4 on-demand translation and Day.js locale', () => {
     expect(mockLoggerError).toHaveBeenCalledWith(
       expect.stringMatching(/Failed to load Day\.js locale/),
       expect.any(Error),
-      expect.objectContaining({ language: 'fr-FR' })
+      expect.objectContaining({ language: 'zh-TW' })
     )
   })
 })

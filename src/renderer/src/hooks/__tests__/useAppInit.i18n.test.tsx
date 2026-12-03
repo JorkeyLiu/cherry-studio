@@ -41,7 +41,7 @@ describe('useAppInit i18n integration — coordinated Day.js ownership (S7.4)', 
   it('coordinated path is sole owner: simulated useAppInit language switch via i18n.changeLanguage keeps Day.js atomic (no independent ahead activation)', async () => {
     const mockTranslationData: Record<string, Record<string, unknown>> = {
       'en-US': { testKey: 'en-Value' },
-      'de-DE': { testKey: 'de-Value' }
+      'zh-CN': { testKey: 'zh-Value' }
     }
 
     const translationDeferredMap = new Map<
@@ -107,20 +107,20 @@ describe('useAppInit i18n integration — coordinated Day.js ownership (S7.4)', 
     dayjs.locale('en')
 
     // Simulate useAppInit effect: void i18n.changeLanguage(currentLanguage) only
-    const dTrans = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', dTrans)
+    const dTrans = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dTrans)
     const dDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('de-DE', dDayjs)
+    dayjsDeferredMap.set('zh-CN', dDayjs)
 
     const dayjsSpy = vi.spyOn(dayjs as any, 'locale')
-    const promise = i18n.changeLanguage('de-DE')
+    const promise = i18n.changeLanguage('zh-CN')
 
     // While pending, Day.js must not have been switched ahead (no independent call)
     expect(dayjs.locale()).toBe('en')
-    expect(dayjsSpy).not.toHaveBeenCalledWith('de')
+    expect(dayjsSpy).not.toHaveBeenCalledWith('zh-cn')
 
     await act(async () => {
-      dTrans.resolve(mockTranslationData['de-DE'])
+      dTrans.resolve(mockTranslationData['zh-CN'])
       await dTrans.promise
       dDayjs.resolve()
       await dDayjs.promise
@@ -128,9 +128,9 @@ describe('useAppInit i18n integration — coordinated Day.js ownership (S7.4)', 
       await new Promise((r) => setTimeout(r, 10))
     })
 
-    expect(i18n.language).toBe('de-DE')
-    expect(dayjs.locale()).toBe('de')
-    expect(dayjsSpy).toHaveBeenCalledWith('de')
+    expect(i18n.language).toBe('zh-CN')
+    expect(dayjs.locale()).toBe('zh-cn')
+    expect(dayjsSpy).toHaveBeenCalledWith('zh-cn')
 
     dayjsSpy.mockRestore()
     for (const lang of Object.keys(originalTranslationLoaders)) {
@@ -148,7 +148,7 @@ describe('useAppInit i18n integration — coordinated Day.js ownership (S7.4)', 
   it('simulated useAppInit path retains previous when Day.js fails (atomic)', async () => {
     const mockTranslationData: Record<string, Record<string, unknown>> = {
       'en-US': { testKey: 'en-Value' },
-      'ja-JP': { testKey: 'ja-Value' }
+      'zh-CN': { testKey: 'zh-Value' }
     }
 
     const translationDeferredMap = new Map<
@@ -213,15 +213,15 @@ describe('useAppInit i18n integration — coordinated Day.js ownership (S7.4)', 
     await i18n.changeLanguage('en-US')
     dayjs.locale('en')
 
-    const dTrans = createTranslationDeferred('ja-JP')
-    translationDeferredMap.set('ja-JP', dTrans)
+    const dTrans = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dTrans)
     const dDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('ja-JP', dDayjs)
+    dayjsDeferredMap.set('zh-CN', dDayjs)
 
-    const promise = i18n.changeLanguage('ja-JP')
+    const promise = i18n.changeLanguage('zh-CN')
 
     await act(async () => {
-      dTrans.resolve(mockTranslationData['ja-JP'])
+      dTrans.resolve(mockTranslationData['zh-CN'])
       await dTrans.promise
       dDayjs.reject(new Error('dayjs fail via useAppInit'))
       try {
@@ -236,7 +236,7 @@ describe('useAppInit i18n integration — coordinated Day.js ownership (S7.4)', 
     expect(mockLoggerError).toHaveBeenCalledWith(
       expect.stringMatching(/Failed to load Day\.js locale/),
       expect.any(Error),
-      expect.objectContaining({ language: 'ja-JP' })
+      expect.objectContaining({ language: 'zh-CN' })
     )
 
     for (const lang of Object.keys(originalTranslationLoaders)) {

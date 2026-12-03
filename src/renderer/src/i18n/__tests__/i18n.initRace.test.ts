@@ -23,10 +23,8 @@ vi.mock('@logger', () => ({
 describe('i18n initial race fix — configured locale deterministically wins (S7.4 final audit)', () => {
   const mockTranslationData: Record<string, Record<string, unknown>> = {
     'en-US': { testKey: 'en-Value' },
-    'de-DE': { testKey: 'de-Value' },
     'zh-CN': { testKey: 'zh-Value' },
-    'fr-FR': { testKey: 'fr-Value' },
-    'ja-JP': { testKey: 'ja-Value' }
+    'zh-TW': { testKey: 'zhTW-Value' }
   }
 
   type Deferred<T = any> = { promise: Promise<T>; resolve: (v?: any) => void; reject: (e: any) => void }
@@ -111,24 +109,24 @@ describe('i18n initial race fix — configured locale deterministically wins (S7
     })
     expect((i18n as any).isInitialized).toBe(true)
 
-    localStorage.setItem('language', 'de-DE')
-    expect(getLanguage()).toBe('de-DE')
+    localStorage.setItem('language', 'zh-CN')
+    expect(getLanguage()).toBe('zh-CN')
 
-    const dTrans = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', dTrans)
+    const dTrans = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dTrans)
     const dDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('de-DE', dDayjs)
+    dayjsDeferredMap.set('zh-CN', dDayjs)
 
     const p = (i18n as any).changeLanguage(getLanguage())
 
-    // While pending, fallback remains effective; not blank, not pre-activated to de-DE synchronously
+    // While pending, fallback remains effective; not blank, not pre-activated to zh-CN synchronously
     expect(i18n.language).toBe('en-US')
     expect(i18n.t('testKey')).toBe('en-Value')
     expect(dayjs.locale()).toBe('en')
     expect((i18n as any).isInitialized).toBe(true)
 
     await act(async () => {
-      dTrans.resolve(mockTranslationData['de-DE'])
+      dTrans.resolve(mockTranslationData['zh-CN'])
       await dTrans.promise
       dDayjs.resolve()
       await dDayjs.promise
@@ -136,9 +134,9 @@ describe('i18n initial race fix — configured locale deterministically wins (S7
     })
 
     expect((i18n as any).isInitialized).toBe(true)
-    expect(i18n.language).toBe('de-DE')
-    expect(i18n.t('testKey')).toBe('de-Value')
-    expect(dayjs.locale()).toBe('de')
+    expect(i18n.language).toBe('zh-CN')
+    expect(i18n.t('testKey')).toBe('zh-Value')
+    expect(dayjs.locale()).toBe('zh-cn')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
@@ -147,11 +145,11 @@ describe('i18n initial race fix — configured locale deterministically wins (S7
       await new Promise((r) => setTimeout(r, 0))
     })
     expect((i18n as any).isInitialized).toBe(true)
-    localStorage.setItem('language', 'zh-CN')
-    const dFail = createTranslationDeferred('zh-CN')
-    translationDeferredMap.set('zh-CN', dFail)
+    localStorage.setItem('language', 'zh-TW')
+    const dFail = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dFail)
     const dDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('zh-CN', dDayjs)
+    dayjsDeferredMap.set('zh-TW', dDayjs)
 
     const p = (i18n as any).changeLanguage(getLanguage())
 
@@ -176,14 +174,14 @@ describe('i18n initial race fix — configured locale deterministically wins (S7
     expect(mockLoggerError).toHaveBeenCalledWith(
       expect.stringMatching(/Failed to load i18n translation/),
       expect.any(Error),
-      expect.objectContaining({ language: 'zh-CN' })
+      expect.objectContaining({ language: 'zh-TW' })
     )
-    expect(translationCache.has('zh-CN' as any)).toBe(false)
+    expect(translationCache.has('zh-TW' as any)).toBe(false)
   })
 
   it('implicit fallback request does not supersede configured when fallback resolves last', async () => {
-    // Simulate old bug: internal fallback en-US setTimeout would fire after configured de-DE started,
-    // making de-DE stale (requestId 1) and en-US current (2). Fix must ensure configured wins irrespective.
+    // Simulate old bug: internal fallback en-US setTimeout would fire after configured zh-CN started,
+    // making zh-CN stale (requestId 1) and en-US current (2). Fix must ensure configured wins irrespective.
     // We simulate by starting fallback first then configured second, but resolving fallback last — configured must still win.
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0))
@@ -194,21 +192,21 @@ describe('i18n initial race fix — configured locale deterministically wins (S7
     // clear cache for en-US to force deferred
     translationCache.delete('en-US' as any)
     if (i18n.hasResourceBundle('en-US', 'translation')) i18n.removeResourceBundle('en-US', 'translation')
-    translationCache.delete('fr-FR' as any)
-    if (i18n.hasResourceBundle('fr-FR', 'translation')) i18n.removeResourceBundle('fr-FR', 'translation')
+    translationCache.delete('zh-TW' as any)
+    if (i18n.hasResourceBundle('zh-TW', 'translation')) i18n.removeResourceBundle('zh-TW', 'translation')
 
     translationDeferredMap.set('en-US', dFallbackTrans)
     const dFallbackDayjs = createDayjsDeferred()
     dayjsDeferredMap.set('en-US', dFallbackDayjs)
 
-    const dConfiguredTrans = createTranslationDeferred('fr-FR')
-    translationDeferredMap.set('fr-FR', dConfiguredTrans)
+    const dConfiguredTrans = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dConfiguredTrans)
     const dConfiguredDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('fr-FR', dConfiguredDayjs)
+    dayjsDeferredMap.set('zh-TW', dConfiguredDayjs)
 
-    // Fallback en-US started as if internal init fallback, then configured fr-FR (as coordinated initial)
+    // Fallback en-US started as if internal init fallback, then configured zh-TW (as coordinated initial)
     const pFallback = (i18n as any).changeLanguage('en-US')
-    const pConfigured = (i18n as any).changeLanguage('fr-FR')
+    const pConfigured = (i18n as any).changeLanguage('zh-TW')
 
     // While both pending, still previous (en-US fallback was previous successful? But we cleared, so remains en-US from beforeEach's last successful? Let's reset to en-US baseline first)
     // Our beforeEach left language en-US with bundle; after clearing, language still en-US but bundle removed - pending retains en-US
@@ -216,16 +214,16 @@ describe('i18n initial race fix — configured locale deterministically wins (S7
 
     // Resolve configured first, fallback last
     await act(async () => {
-      dConfiguredTrans.resolve(mockTranslationData['fr-FR'])
+      dConfiguredTrans.resolve(mockTranslationData['zh-TW'])
       await dConfiguredTrans.promise
       dConfiguredDayjs.resolve()
       await dConfiguredDayjs.promise
       await pConfigured
     })
 
-    expect(i18n.language).toBe('fr-FR')
-    expect(i18n.t('testKey')).toBe('fr-Value')
-    expect(dayjs.locale()).toBe('fr')
+    expect(i18n.language).toBe('zh-TW')
+    expect(i18n.t('testKey')).toBe('zhTW-Value')
+    expect(dayjs.locale()).toBe('zh-tw')
     expect((i18n as any).isInitialized).toBe(true)
 
     await act(async () => {
@@ -238,9 +236,9 @@ describe('i18n initial race fix — configured locale deterministically wins (S7
     })
 
     // Fallback must not overwrite configured even though it resolved last (stale suppression + callback completion)
-    expect(i18n.language).toBe('fr-FR')
-    expect(i18n.t('testKey')).toBe('fr-Value')
-    expect(dayjs.locale()).toBe('fr')
+    expect(i18n.language).toBe('zh-TW')
+    expect(i18n.t('testKey')).toBe('zhTW-Value')
+    expect(dayjs.locale()).toBe('zh-tw')
     expect((i18n as any).isInitialized).toBe(true)
     expect(mockLoggerError).not.toHaveBeenCalled()
   })

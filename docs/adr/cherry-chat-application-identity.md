@@ -165,7 +165,7 @@
 ### 8.4 运行时与界面
 
 - App_Info 契约扩展：`buildId`、`buildVersion`（同时补齐既有 `notesPath` 遗漏字段）；`app.getVersion()` 保持产品版本。
-- About 设置页（`AboutSettings.tsx`）在版本徽标旁显示 Build ID 与构建版本，标签走 i18n（`settings.about.build_id` / `settings.about.build_version`，en/zh-CN/zh-TW 及 translate 占位）。
+- About 设置页（`AboutSettings.tsx`）在版本徽标旁显示 Build ID 与构建版本，标签走 i18n（`settings.about.build_id` / `settings.about.build_version`，en/zh-CN/zh-TW）。
 - 反馈邮件正文（mailto）附带 Build ID，便于诊断。
 
 ### 8.5 测试覆盖

@@ -15,14 +15,13 @@
  * --------------------------------------------------------------------------
  */
 import type { UpgradeChannel } from '@shared/config/constant'
-import { defaultLanguage, ZOOM_SHORTCUTS } from '@shared/config/constant'
+import { ZOOM_SHORTCUTS } from '@shared/config/constant'
+import { normalizeLanguage } from '@shared/config/languages'
 import type { LanguageVarious, Shortcut } from '@types'
 import { ThemeMode } from '@types'
 import { app } from 'electron'
 import Store from 'electron-store'
 import { v7 as uuid } from 'uuid'
-
-import { locales } from '../utils/locales'
 
 export enum ConfigKeys {
   Language = 'language',
@@ -54,12 +53,12 @@ export class ConfigManager {
   }
 
   getLanguage(): LanguageVarious {
-    const locale = Object.keys(locales).includes(app.getLocale()) ? app.getLocale() : defaultLanguage
-    return this.get(ConfigKeys.Language, locale) as LanguageVarious
+    const stored = this.get(ConfigKeys.Language, app.getLocale())
+    return normalizeLanguage(typeof stored === 'string' ? stored : undefined)
   }
 
   setLanguage(lang: LanguageVarious) {
-    this.setAndNotify(ConfigKeys.Language, lang)
+    this.setAndNotify(ConfigKeys.Language, normalizeLanguage(lang))
   }
 
   getTheme(): ThemeMode {

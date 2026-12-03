@@ -8,16 +8,7 @@ const { mockLanguageState, mockLoggerError, mockLoggerWarn, localeMocks, deferre
   const localeMocks: Record<string, any> = {
     'zh-CN': { locale: 'zh-cn', mock: 'zhCN' },
     'zh-TW': { locale: 'zh-tw', mock: 'zhTW' },
-    'en-US': { locale: 'en', mock: 'enUS' },
-    'de-DE': { locale: 'de', mock: 'deDE' },
-    'ru-RU': { locale: 'ru', mock: 'ruRU' },
-    'ja-JP': { locale: 'ja', mock: 'jaJP' },
-    'el-GR': { locale: 'el', mock: 'elGR' },
-    'es-ES': { locale: 'es', mock: 'esES' },
-    'fr-FR': { locale: 'fr', mock: 'frFR' },
-    'pt-PT': { locale: 'pt', mock: 'ptPT' },
-    'ro-RO': { locale: 'ro', mock: 'roRO' },
-    'vi-VN': { locale: 'vi', mock: 'viVN' }
+    'en-US': { locale: 'en', mock: 'enUS' }
   }
   type Deferred = { promise: Promise<any>; resolve: (v: any) => void; reject: (e: any) => void }
   const deferredMap = new Map<string, Deferred>()
@@ -161,9 +152,9 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
       await d1.promise
     })
     await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('en'))
-    const d2 = createDeferred('de-DE')
-    deferredMap.set('de-DE', d2)
-    mockLanguageState.language = 'de-DE'
+    const d2 = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', d2)
+    mockLanguageState.language = 'zh-TW'
     rerender(
       <AntdProvider>
         <div data-testid="child">x</div>
@@ -175,44 +166,44 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     })
     expect(screen.getByTestId('child')).toBeInTheDocument()
     await act(async () => {
-      d2.resolve(localeMocks['de-DE'])
+      d2.resolve(localeMocks['zh-TW'])
       await d2.promise
     })
-    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('de'))
+    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-tw'))
     expect(screen.getByTestId('child')).toBeInTheDocument()
   })
 
   it('stale prior request must not overwrite newer language (race safety)', async () => {
-    const dSlow = createDeferred('ja-JP')
-    deferredMap.set('ja-JP', dSlow)
-    const dFast = createDeferred('fr-FR')
-    deferredMap.set('fr-FR', dFast)
+    const dSlow = createDeferred('zh-CN')
+    deferredMap.set('zh-CN', dSlow)
+    const dFast = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', dFast)
 
-    mockLanguageState.language = 'ja-JP'
+    mockLanguageState.language = 'zh-CN'
     const { rerender } = render(
       <AntdProvider>
         <div data-testid="child">x</div>
       </AntdProvider>
     )
-    mockLanguageState.language = 'fr-FR'
+    mockLanguageState.language = 'zh-TW'
     rerender(
       <AntdProvider>
         <div data-testid="child">x</div>
       </AntdProvider>
     )
     await act(async () => {
-      dFast.resolve(localeMocks['fr-FR'])
+      dFast.resolve(localeMocks['zh-TW'])
       await dFast.promise
     })
-    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('fr'))
+    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-tw'))
     await act(async () => {
-      dSlow.resolve(localeMocks['ja-JP'])
+      dSlow.resolve(localeMocks['zh-CN'])
       await dSlow.promise
     })
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10))
     })
-    expect(captured[captured.length - 1].locale?.locale).toBe('fr')
+    expect(captured[captured.length - 1].locale?.locale).toBe('zh-tw')
   })
 
   it('on load failure keeps prior locale, logs via loggerService, and remains usable', async () => {
@@ -228,9 +219,9 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
       await d1.promise
     })
     await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('en'))
-    const dFail = createDeferred('pt-PT')
-    deferredMap.set('pt-PT', dFail)
-    mockLanguageState.language = 'pt-PT'
+    const dFail = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', dFail)
+    mockLanguageState.language = 'zh-TW'
     rerender(
       <AntdProvider>
         <div data-testid="child">usable</div>
@@ -250,7 +241,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     expect(screen.getByTestId('child')).toBeInTheDocument()
     expect(mockLoggerError).toHaveBeenCalledTimes(1)
     expect(mockLoggerError.mock.calls[0][0]).toMatch(/Failed to load Antd locale/)
-    expect(antdLocaleCache.has('pt-PT' as any)).toBe(false)
+    expect(antdLocaleCache.has('zh-TW' as any)).toBe(false)
   })
 
   it('allows retry after failure via language change', async () => {
@@ -267,9 +258,9 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     })
     await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('en'))
 
-    const dFail = createDeferred('ro-RO')
-    deferredMap.set('ro-RO', dFail)
-    mockLanguageState.language = 'ro-RO'
+    const dFail = createDeferred('zh-CN')
+    deferredMap.set('zh-CN', dFail)
+    mockLanguageState.language = 'zh-CN'
     rerender(
       <AntdProvider>
         <div data-testid="child">x</div>
@@ -286,9 +277,9 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     })
     expect(mockLoggerError).toHaveBeenCalled()
     mockLoggerError.mockClear()
-    deferredMap.delete('ro-RO')
-    const dSuccess = createDeferred('ro-RO')
-    deferredMap.set('ro-RO', dSuccess)
+    deferredMap.delete('zh-CN')
+    const dSuccess = createDeferred('zh-CN')
+    deferredMap.set('zh-CN', dSuccess)
     mockLanguageState.language = 'en-US'
     rerender(
       <AntdProvider>
@@ -296,53 +287,53 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
       </AntdProvider>
     )
     await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('en'))
-    mockLanguageState.language = 'ro-RO'
+    mockLanguageState.language = 'zh-CN'
     rerender(
       <AntdProvider>
         <div data-testid="child">x</div>
       </AntdProvider>
     )
     await act(async () => {
-      dSuccess.resolve(localeMocks['ro-RO'])
+      dSuccess.resolve(localeMocks['zh-CN'])
       await dSuccess.promise
     })
-    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('ro'))
+    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-cn'))
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
-  it('fallback for unknown language maps to zh-CN', async () => {
-    const d = createDeferred('zh-CN')
-    deferredMap.set('zh-CN', d)
+  it('fallback for unknown language maps to en-US', async () => {
+    const d = createDeferred('en-US')
+    deferredMap.set('en-US', d)
     mockLanguageState.language = 'unknown-lang' as any
-    expect(normalizeAntdLanguage('unknown-lang')).toBe('zh-CN')
+    expect(normalizeAntdLanguage('unknown-lang')).toBe('en-US')
     render(
       <AntdProvider>
         <div data-testid="child">x</div>
       </AntdProvider>
     )
     await act(async () => {
-      d.resolve(localeMocks['zh-CN'])
+      d.resolve(localeMocks['en-US'])
       await d.promise
     })
-    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-cn'))
+    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('en'))
   })
 
   it('uses cache synchronously to avoid flash when locale already cached', async () => {
-    antdLocaleCache.set('vi-VN' as any, localeMocks['vi-VN'])
-    mockLanguageState.language = 'vi-VN'
+    antdLocaleCache.set('zh-TW' as any, localeMocks['zh-TW'])
+    mockLanguageState.language = 'zh-TW'
     render(
       <AntdProvider>
         <div data-testid="child">x</div>
       </AntdProvider>
     )
-    expect(captured[0].locale?.locale).toBe('vi')
+    expect(captured[0].locale?.locale).toBe('zh-tw')
     expect(screen.getByTestId('child')).toBeInTheDocument()
   })
 
   it('preserves theme ConfigProvider behavior while locale loads', async () => {
-    const d = createDeferred('es-ES')
-    deferredMap.set('es-ES', d)
-    mockLanguageState.language = 'es-ES'
+    const d = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', d)
+    mockLanguageState.language = 'zh-TW'
     render(
       <AntdProvider>
         <div data-testid="child">theme</div>
@@ -350,18 +341,18 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     )
     expect(screen.getByTestId('config-provider')).toBeInTheDocument()
     await act(async () => {
-      d.resolve(localeMocks['es-ES'])
+      d.resolve(localeMocks['zh-TW'])
       await d.promise
     })
-    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('es'))
+    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-tw'))
     expect(screen.getByTestId('child')).toBeInTheDocument()
   })
 
   it('does not call console.error on failure (uses loggerService)', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const dFail = createDeferred('el-GR')
-    deferredMap.set('el-GR', dFail)
-    mockLanguageState.language = 'el-GR'
+    const dFail = createDeferred('zh-CN')
+    deferredMap.set('zh-CN', dFail)
+    mockLanguageState.language = 'zh-CN'
     render(
       <AntdProvider>
         <div>child</div>
@@ -381,7 +372,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     consoleSpy.mockRestore()
   })
 
-  it('all 12 languages have distinct mocked locales reachable', async () => {
+  it('all 3 supported languages have distinct mocked locales reachable', async () => {
     for (const lang of Object.keys(localeMocks)) {
       expect(localeMocks[lang]).toBeDefined()
     }
@@ -389,13 +380,13 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
 
   // --- Audit blocker repairs: inherited-name fallback, cache-hit invalidation, stale suppression, unmount ---
 
-  it('inherited prototype name falls back to zh-CN via provider (own-key safe)', async () => {
-    const d = createDeferred('zh-CN')
-    deferredMap.set('zh-CN', d)
+  it('inherited prototype name falls back to en-US via provider (own-key safe)', async () => {
+    const d = createDeferred('en-US')
+    deferredMap.set('en-US', d)
     mockLanguageState.language = 'toString' as any
-    expect(normalizeAntdLanguage('toString' as any)).toBe('zh-CN')
-    expect(normalizeAntdLanguage('__proto__' as any)).toBe('zh-CN')
-    expect(normalizeAntdLanguage('constructor' as any)).toBe('zh-CN')
+    expect(normalizeAntdLanguage('toString' as any)).toBe('en-US')
+    expect(normalizeAntdLanguage('__proto__' as any)).toBe('en-US')
+    expect(normalizeAntdLanguage('constructor' as any)).toBe('en-US')
     render(
       <AntdProvider>
         <div data-testid="child">inherited</div>
@@ -403,13 +394,13 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     )
     expect(captured[0].locale).toBeUndefined()
     await act(async () => {
-      d.resolve(localeMocks['zh-CN'])
+      d.resolve(localeMocks['en-US'])
       await d.promise
     })
-    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-cn'))
+    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('en'))
     expect(screen.getByTestId('child')).toBeInTheDocument()
     expect(antdLocaleCache.has('toString' as any)).toBe(false)
-    expect(antdLocaleCache.get('zh-CN' as any)?.locale).toBe('zh-cn')
+    expect(antdLocaleCache.get('en-US' as any)?.locale).toBe('en')
   })
 
   it('cached-A → pending-B → cached-A leaves A effective after B resolves (stale resolve suppressed)', async () => {
@@ -423,10 +414,10 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
       </AntdProvider>
     )
     expect(captured[0].locale?.locale).toBe('zh-cn')
-    // Switch to B pending (de-DE not cached)
-    const dB = createDeferred('de-DE')
-    deferredMap.set('de-DE', dB)
-    mockLanguageState.language = 'de-DE'
+    // Switch to B pending (zh-TW not cached)
+    const dB = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', dB)
+    mockLanguageState.language = 'zh-TW'
     rerender(
       <AntdProvider>
         <div data-testid="child">race-cache-hit</div>
@@ -444,7 +435,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-cn'))
     // Now resolve stale B - must NOT overwrite A, must NOT log
     await act(async () => {
-      dB.resolve(localeMocks['de-DE'])
+      dB.resolve(localeMocks['zh-TW'])
       await dB.promise
     })
     await act(async () => {
@@ -464,9 +455,9 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
       </AntdProvider>
     )
     expect(captured[0].locale?.locale).toBe('en')
-    const dB = createDeferred('pt-PT')
-    deferredMap.set('pt-PT', dB)
-    mockLanguageState.language = 'pt-PT'
+    const dB = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', dB)
+    mockLanguageState.language = 'zh-TW'
     rerender(
       <AntdProvider>
         <div data-testid="child">rejection-cache-hit</div>
@@ -491,32 +482,32 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     })
     expect(captured[captured.length - 1].locale?.locale).toBe('en')
     expect(mockLoggerError).not.toHaveBeenCalled()
-    expect(antdLocaleCache.has('pt-PT' as any)).toBe(false)
+    expect(antdLocaleCache.has('zh-TW' as any)).toBe(false)
   })
 
   it('stale rejection after newer success is suppressed (no log, no overwrite)', async () => {
-    const dSlow = createDeferred('ja-JP')
-    deferredMap.set('ja-JP', dSlow)
-    const dFast = createDeferred('fr-FR')
-    deferredMap.set('fr-FR', dFast)
+    const dSlow = createDeferred('zh-CN')
+    deferredMap.set('zh-CN', dSlow)
+    const dFast = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', dFast)
 
-    mockLanguageState.language = 'ja-JP'
+    mockLanguageState.language = 'zh-CN'
     const { rerender } = render(
       <AntdProvider>
         <div data-testid="child">stale-reject</div>
       </AntdProvider>
     )
-    mockLanguageState.language = 'fr-FR'
+    mockLanguageState.language = 'zh-TW'
     rerender(
       <AntdProvider>
         <div data-testid="child">stale-reject</div>
       </AntdProvider>
     )
     await act(async () => {
-      dFast.resolve(localeMocks['fr-FR'])
+      dFast.resolve(localeMocks['zh-TW'])
       await dFast.promise
     })
-    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('fr'))
+    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-tw'))
     mockLoggerError.mockClear()
     await act(async () => {
       dSlow.reject(new Error('slow fail after fast success'))
@@ -527,49 +518,49 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10))
     })
-    expect(captured[captured.length - 1].locale?.locale).toBe('fr')
+    expect(captured[captured.length - 1].locale?.locale).toBe('zh-tw')
     expect(mockLoggerError).not.toHaveBeenCalled()
     expect(screen.getByTestId('child')).toBeInTheDocument()
   })
 
   it('stale resolve does not log and preserves newer locale', async () => {
-    const dSlow = createDeferred('ru-RU')
-    deferredMap.set('ru-RU', dSlow)
-    const dFast = createDeferred('es-ES')
-    deferredMap.set('es-ES', dFast)
+    const dSlow = createDeferred('zh-CN')
+    deferredMap.set('zh-CN', dSlow)
+    const dFast = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', dFast)
 
-    mockLanguageState.language = 'ru-RU'
+    mockLanguageState.language = 'zh-CN'
     const { rerender } = render(
       <AntdProvider>
         <div data-testid="child">stale-resolve-no-log</div>
       </AntdProvider>
     )
-    mockLanguageState.language = 'es-ES'
+    mockLanguageState.language = 'zh-TW'
     rerender(
       <AntdProvider>
         <div data-testid="child">stale-resolve-no-log</div>
       </AntdProvider>
     )
     await act(async () => {
-      dFast.resolve(localeMocks['es-ES'])
+      dFast.resolve(localeMocks['zh-TW'])
       await dFast.promise
     })
-    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('es'))
+    await waitFor(() => expect(captured[captured.length - 1].locale?.locale).toBe('zh-tw'))
     await act(async () => {
-      dSlow.resolve(localeMocks['ru-RU'])
+      dSlow.resolve(localeMocks['zh-CN'])
       await dSlow.promise
     })
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10))
     })
-    expect(captured[captured.length - 1].locale?.locale).toBe('es')
+    expect(captured[captured.length - 1].locale?.locale).toBe('zh-tw')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
   it('unmount invalidates pending resolve (no state update, no log)', async () => {
-    const d = createDeferred('de-DE')
-    deferredMap.set('de-DE', d)
-    mockLanguageState.language = 'de-DE'
+    const d = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', d)
+    mockLanguageState.language = 'zh-TW'
     const { unmount } = render(
       <AntdProvider>
         <div data-testid="child">unmount-resolve</div>
@@ -579,7 +570,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     const capturedLengthBefore = captured.length
     unmount()
     await act(async () => {
-      d.resolve(localeMocks['de-DE'])
+      d.resolve(localeMocks['zh-TW'])
       await d.promise
     })
     await act(async () => {
@@ -591,9 +582,9 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
   })
 
   it('unmount invalidates pending rejection (no log)', async () => {
-    const d = createDeferred('ja-JP')
-    deferredMap.set('ja-JP', d)
-    mockLanguageState.language = 'ja-JP'
+    const d = createDeferred('zh-CN')
+    deferredMap.set('zh-CN', d)
+    mockLanguageState.language = 'zh-CN'
     const { unmount } = render(
       <AntdProvider>
         <div data-testid="child">unmount-reject</div>
@@ -612,7 +603,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     })
     expect(captured.length).toBe(capturedLengthBefore)
     expect(mockLoggerError).not.toHaveBeenCalled()
-    expect(antdLocaleCache.has('ja-JP' as any)).toBe(false)
+    expect(antdLocaleCache.has('zh-CN' as any)).toBe(false)
   })
 
   it('unmount during pending after cached locale does not overwrite cached value nor log', async () => {
@@ -624,9 +615,9 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
       </AntdProvider>
     )
     expect(captured[0].locale?.locale).toBe('zh-cn')
-    const dPending = createDeferred('fr-FR')
-    deferredMap.set('fr-FR', dPending)
-    mockLanguageState.language = 'fr-FR'
+    const dPending = createDeferred('zh-TW')
+    deferredMap.set('zh-TW', dPending)
+    mockLanguageState.language = 'zh-TW'
     rerender(
       <AntdProvider>
         <div data-testid="child">unmount-with-cache</div>
@@ -636,7 +627,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     expect(captured[captured.length - 1].locale?.locale).toBe('zh-cn')
     unmount()
     await act(async () => {
-      dPending.resolve(localeMocks['fr-FR'])
+      dPending.resolve(localeMocks['zh-TW'])
       await dPending.promise
     })
     await act(async () => {

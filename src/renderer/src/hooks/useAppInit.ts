@@ -12,6 +12,7 @@ import { setAvatar, setFilesPath, setResourcesPath, setUpdateState } from '@rend
 import { delay, runAsyncFunction } from '@renderer/utils'
 import { checkDataLimit } from '@renderer/utils'
 import { defaultLanguage } from '@shared/config/constant'
+import { normalizeLanguage } from '@shared/config/languages'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect } from 'react'
 
@@ -115,7 +116,7 @@ export function useAppInit() {
   }, [proxyUrl, proxyMode, proxyBypassRules])
 
   useEffect(() => {
-    const currentLanguage = language || navigator.language || defaultLanguage
+    const currentLanguage = normalizeLanguage(language || navigator.language || defaultLanguage)
     void i18n.changeLanguage(currentLanguage)
   }, [language])
 

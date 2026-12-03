@@ -537,21 +537,8 @@ export enum ThemeMode {
   system = 'system'
 }
 
-/** 有限的UI语言 */
-export type LanguageVarious =
-  | 'zh-CN'
-  | 'zh-TW'
-  | 'de-DE'
-  | 'el-GR'
-  | 'en-US'
-  | 'es-ES'
-  | 'fr-FR'
-  | 'ja-JP'
-  | 'pt-PT'
-  | 'ro-RO'
-  | 'ru-RU'
-  | 'vi-VN'
-
+/** UI languages are defined once in the shared config. */
+export type { LanguageVarious } from '@shared/config/languages'
 export type CodeStyleVarious = 'auto' | string
 
 export type WebDavConfig = {

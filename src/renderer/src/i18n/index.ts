@@ -1,5 +1,6 @@
 import { loggerService } from '@logger'
 import { defaultLanguage } from '@shared/config/constant'
+import { normalizeLanguage } from '@shared/config/languages'
 import dayjs from 'dayjs'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
@@ -18,10 +19,10 @@ const logger = loggerService.withContext('I18N')
 export const getLanguage = () => {
   try {
     const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('language') : null
-    if (stored) return stored
+    if (stored) return normalizeLanguage(stored)
   } catch {}
   try {
-    if (typeof navigator !== 'undefined' && navigator.language) return navigator.language
+    if (typeof navigator !== 'undefined' && navigator.language) return normalizeLanguage(navigator.language)
   } catch {}
   return defaultLanguage
 }

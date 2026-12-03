@@ -2,6 +2,7 @@ import { isMac, isWin } from '@renderer/config/constant'
 import { useSettings } from '@renderer/hooks/useSettings'
 import useUserTheme from '@renderer/hooks/useUserTheme'
 import { ThemeMode } from '@renderer/types'
+import { normalizeLanguage } from '@shared/config/languages'
 import { IpcChannel } from '@shared/IpcChannel'
 import type { PropsWithChildren } from 'react'
 import React, { createContext, use, useEffect, useState } from 'react'
@@ -60,7 +61,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     }
     // LOCK-002: navigation always renders on the left — fixed attribute value.
     document.body.setAttribute('navbar-position', 'left')
-    document.documentElement.lang = language
+    document.documentElement.lang = normalizeLanguage(language)
 
     // if theme is old auto, then set theme to system
     // we can delete this after next big release

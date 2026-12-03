@@ -10,28 +10,15 @@ import {
   translationLoaders
 } from '../translationLoaders'
 
-describe('translationLoaders - S7.4 mapping and fallback', () => {
+describe('translationLoaders - UI language mapping and fallback', () => {
   beforeEach(() => {
     clearTranslationCache()
     vi.clearAllMocks()
   })
 
-  it('exposes exactly 12 supported LanguageVarious keys', () => {
-    expect(SUPPORTED_TRANSLATION_LANGUAGES).toHaveLength(12)
-    const expected = [
-      'zh-CN',
-      'zh-TW',
-      'en-US',
-      'de-DE',
-      'ru-RU',
-      'ja-JP',
-      'el-GR',
-      'es-ES',
-      'fr-FR',
-      'pt-PT',
-      'ro-RO',
-      'vi-VN'
-    ].sort()
+  it('exposes exactly 3 supported LanguageVarious keys', () => {
+    expect(SUPPORTED_TRANSLATION_LANGUAGES).toHaveLength(3)
+    const expected = ['zh-CN', 'zh-TW', 'en-US'].sort()
     expect([...SUPPORTED_TRANSLATION_LANGUAGES].sort()).toEqual(expected)
   })
 
@@ -39,16 +26,7 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
     const expectedLiteralMap: Record<string, string> = {
       'en-US': 'locales/en-us.json',
       'zh-CN': 'locales/zh-cn.json',
-      'zh-TW': 'locales/zh-tw.json',
-      'de-DE': 'translate/de-de.json',
-      'el-GR': 'translate/el-gr.json',
-      'es-ES': 'translate/es-es.json',
-      'fr-FR': 'translate/fr-fr.json',
-      'ja-JP': 'translate/ja-jp.json',
-      'pt-PT': 'translate/pt-pt.json',
-      'ro-RO': 'translate/ro-ro.json',
-      'ru-RU': 'translate/ru-ru.json',
-      'vi-VN': 'translate/vi-vn.json'
+      'zh-TW': 'locales/zh-tw.json'
     }
     for (const lang of SUPPORTED_TRANSLATION_LANGUAGES) {
       const loader = translationLoaders[lang]
@@ -65,7 +43,6 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
       for (const other of SUPPORTED_TRANSLATION_LANGUAGES) {
         if (other === lang) continue
         const otherFile = expectedLiteralMap[other]
-        // disallow cross-contamination: zh-CN loader must not contain de-de.json
         expect(source).not.toContain(otherFile)
       }
     }
@@ -79,7 +56,7 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
       expect(sources.has(src)).toBe(false)
       sources.add(src)
     }
-    expect(sources.size).toBe(12)
+    expect(sources.size).toBe(3)
     expect(getTranslationLoader('xx-YY' as any).toString()).toBe(enLoader.toString())
     expect(getTranslationLoader('__proto__' as any).toString()).toBe(enLoader.toString())
   })
@@ -92,6 +69,15 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
     expect(normalizeTranslationLanguage('' as any)).toBe('en-US')
     expect(normalizeTranslationLanguage('en-GB' as any)).toBe('en-US')
     expect(normalizeTranslationLanguage('en' as any)).toBe('en-US')
+    expect(normalizeTranslationLanguage('ZH-cn' as any)).toBe('zh-CN')
+    expect(normalizeTranslationLanguage('EN-us' as any)).toBe('en-US')
+    expect(normalizeTranslationLanguage('zh-HK' as any)).toBe('en-US')
+  })
+
+  it('normalize falls back to en-US for retired UI languages', () => {
+    for (const retired of ['de-DE', 'el-GR', 'es-ES', 'fr-FR', 'ja-JP', 'pt-PT', 'ro-RO', 'ru-RU', 'vi-VN']) {
+      expect(normalizeTranslationLanguage(retired)).toBe('en-US')
+    }
   })
 
   it('normalize falls back for inherited prototype-chain names (own-key safe)', () => {
@@ -106,6 +92,7 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
   it('getTranslationLoader returns en-US loader for unknown and inherited language', () => {
     const enLoader = translationLoaders['en-US']
     expect(getTranslationLoader('unknown' as any)).toBe(enLoader)
+    expect(getTranslationLoader('de-DE' as any)).toBe(enLoader)
     expect(getTranslationLoader('zh-CN')).toBe(translationLoaders['zh-CN'])
     expect(getTranslationLoader('en-US')).toBe(enLoader)
     expect(getTranslationLoader('toString' as any)).toBe(enLoader)
@@ -136,6 +123,13 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
     expect(translationCache.get('en-US')).toBe(result)
   })
 
+  it('loadTranslation fallback for retired languages uses en-US and does not pollute cache', async () => {
+    const result = await loadTranslation('ja-JP' as any)
+    const en = await loadTranslation('en-US')
+    expect(result).toBe(en)
+    expect(translationCache.has('ja-JP' as any)).toBe(false)
+  })
+
   it('loadTranslation fallback for inherited names uses en-US and does not pollute cache', async () => {
     const result = await loadTranslation('toString' as any)
     const en = await loadTranslation('en-US')
@@ -148,7 +142,7 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
   })
 
   it('clearTranslationCache empties cache', async () => {
-    await loadTranslation('fr-FR')
+    await loadTranslation('zh-TW')
     expect(translationCache.size).toBeGreaterThan(0)
     clearTranslationCache()
     expect(translationCache.size).toBe(0)
@@ -157,13 +151,13 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
   it('each language resolves distinct translation object', async () => {
     const en = await loadTranslation('en-US')
     const zh = await loadTranslation('zh-CN')
-    const ja = await loadTranslation('ja-JP')
+    const zhTw = await loadTranslation('zh-TW')
     expect(en).not.toBe(zh)
-    expect(en).not.toBe(ja)
-    expect(zh).not.toBe(ja)
+    expect(en).not.toBe(zhTw)
+    expect(zh).not.toBe(zhTw)
   })
 
-  it('all 12 production loaders prove distinct translation keys and no tautology', async () => {
+  it('all 3 production loaders prove distinct translation keys and no tautology', async () => {
     const seen = new Set<string>()
     for (const lang of SUPPORTED_TRANSLATION_LANGUAGES) {
       const mod = await translationLoaders[lang]()
@@ -173,6 +167,6 @@ describe('translationLoaders - S7.4 mapping and fallback', () => {
       expect(seen.has(fingerprint)).toBe(false)
       seen.add(fingerprint)
     }
-    expect(seen.size).toBe(12)
+    expect(seen.size).toBe(3)
   })
 })

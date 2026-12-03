@@ -20,13 +20,11 @@ vi.mock('@logger', () => ({
   }
 }))
 
-describe('i18n initial atomic activation (S7.4)', () => {
+describe('i18n initial atomic activation', () => {
   const mockTranslationData: Record<string, Record<string, unknown>> = {
     'en-US': { testKey: 'en-Value', 'chat.default.name': 'Default Assistant' },
-    'de-DE': { testKey: 'de-Value' },
     'zh-CN': { testKey: 'zh-Value' },
-    'ja-JP': { testKey: 'ja-Value' },
-    'fr-FR': { testKey: 'fr-Value' }
+    'zh-TW': { testKey: 'zhTW-Value' }
   }
 
   type Deferred<T = any> = { promise: Promise<T>; resolve: (v?: any) => void; reject: (e: any) => void }
@@ -109,14 +107,14 @@ describe('i18n initial atomic activation (S7.4)', () => {
   it('proves no native pre-activation: init does not synchronously set configured non-English language', async () => {
     // This test proves the fix: i18n.init no longer contains lng: getLanguage() / resources: {}
     // Observable proof: after resetting to en-US, a pending coordinated load for configured lang retains en-US
-    localStorage.setItem('language', 'de-DE')
+    localStorage.setItem('language', 'zh-CN')
     const configured = getLanguage()
-    expect(configured).toBe('de-DE')
+    expect(configured).toBe('zh-CN')
     // Simulate initial coordinated load as the sole activation path (fire-and-forget wrapper)
-    const dTrans = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', dTrans)
+    const dTrans = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dTrans)
     const dDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('de-DE', dDayjs)
+    dayjsDeferredMap.set('zh-CN', dDayjs)
 
     const promise = i18n.changeLanguage(configured)
 
@@ -126,26 +124,26 @@ describe('i18n initial atomic activation (S7.4)', () => {
     expect(i18n.t('testKey')).toBe('en-Value')
 
     await act(async () => {
-      dTrans.resolve(mockTranslationData['de-DE'])
+      dTrans.resolve(mockTranslationData['zh-CN'])
       await dTrans.promise
       dDayjs.resolve()
       await dDayjs.promise
       await promise
     })
 
-    expect(i18n.language).toBe('de-DE')
-    expect(i18n.t('testKey')).toBe('de-Value')
-    expect(dayjs.locale()).toBe('de')
+    expect(i18n.language).toBe('zh-CN')
+    expect(i18n.t('testKey')).toBe('zh-Value')
+    expect(dayjs.locale()).toBe('zh-cn')
   })
 
   it('initial configured translation pending/failure retains default combined state and logs', async () => {
-    localStorage.setItem('language', 'zh-CN')
+    localStorage.setItem('language', 'zh-TW')
     const configured = getLanguage()
-    expect(configured).toBe('zh-CN')
-    const dFail = createTranslationDeferred('zh-CN')
-    translationDeferredMap.set('zh-CN', dFail)
+    expect(configured).toBe('zh-TW')
+    const dFail = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dFail)
     const dDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('zh-CN', dDayjs)
+    dayjsDeferredMap.set('zh-TW', dDayjs)
 
     const promise = i18n.changeLanguage(configured)
     expect(i18n.language).toBe('en-US')
@@ -167,26 +165,26 @@ describe('i18n initial atomic activation (S7.4)', () => {
     expect(mockLoggerError).toHaveBeenCalledWith(
       expect.stringMatching(/Failed to load i18n translation/),
       expect.any(Error),
-      expect.objectContaining({ language: 'zh-CN' })
+      expect.objectContaining({ language: 'zh-TW' })
     )
-    expect(translationCache.has('zh-CN' as any)).toBe(false)
+    expect(translationCache.has('zh-TW' as any)).toBe(false)
   })
 
   it('initial configured Day.js failure retains default atomically and logs (translation success does not commit)', async () => {
-    localStorage.setItem('language', 'ja-JP')
+    localStorage.setItem('language', 'zh-CN')
     const configured = getLanguage()
-    expect(configured).toBe('ja-JP')
-    const dTrans = createTranslationDeferred('ja-JP')
-    translationDeferredMap.set('ja-JP', dTrans)
+    expect(configured).toBe('zh-CN')
+    const dTrans = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dTrans)
     const dDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('ja-JP', dDayjs)
+    dayjsDeferredMap.set('zh-CN', dDayjs)
 
     const promise = i18n.changeLanguage(configured)
     expect(i18n.language).toBe('en-US')
     expect(dayjs.locale()).toBe('en')
 
     await act(async () => {
-      dTrans.resolve(mockTranslationData['ja-JP'])
+      dTrans.resolve(mockTranslationData['zh-CN'])
       await dTrans.promise
       dDayjs.reject(new Error('initial dayjs chunk failed'))
       try {
@@ -197,51 +195,54 @@ describe('i18n initial atomic activation (S7.4)', () => {
     })
 
     expect(i18n.language).toBe('en-US')
-    expect(i18n.t('testKey')).not.toBe('ja-Value')
+    expect(i18n.t('testKey')).not.toBe('zh-Value')
     expect(dayjs.locale()).toBe('en')
     expect(mockLoggerError).toHaveBeenCalledWith(
       expect.stringMatching(/Failed to load Day\.js locale/),
       expect.any(Error),
-      expect.objectContaining({ language: 'ja-JP' })
+      expect.objectContaining({ language: 'zh-CN' })
     )
-    expect(i18n.hasResourceBundle('ja-JP', 'translation')).toBe(false)
+    expect(i18n.hasResourceBundle('zh-CN', 'translation')).toBe(false)
   })
 
   it('initial configured success activates both translation and Day.js', async () => {
-    localStorage.setItem('language', 'fr-FR')
+    localStorage.setItem('language', 'zh-TW')
     const configured = getLanguage()
-    expect(configured).toBe('fr-FR')
-    const dTrans = createTranslationDeferred('fr-FR')
-    translationDeferredMap.set('fr-FR', dTrans)
+    expect(configured).toBe('zh-TW')
+    const dTrans = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dTrans)
     const dDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('fr-FR', dDayjs)
+    dayjsDeferredMap.set('zh-TW', dDayjs)
 
     const promise = i18n.changeLanguage(configured)
     expect(i18n.language).toBe('en-US')
     expect(dayjs.locale()).toBe('en')
 
     await act(async () => {
-      dTrans.resolve(mockTranslationData['fr-FR'])
+      dTrans.resolve(mockTranslationData['zh-TW'])
       await dTrans.promise
       dDayjs.resolve()
       await dDayjs.promise
       await promise
     })
 
-    expect(i18n.language).toBe('fr-FR')
-    expect(i18n.t('testKey')).toBe('fr-Value')
-    expect(dayjs.locale()).toBe('fr')
+    expect(i18n.language).toBe('zh-TW')
+    expect(i18n.t('testKey')).toBe('zhTW-Value')
+    expect(dayjs.locale()).toBe('zh-tw')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
-  it('initial fallback semantics preserved: unknown configured language falls back to en-US without pollution', async () => {
-    localStorage.setItem('language', 'xx-YY')
-    const configured = getLanguage()
-    expect(configured).toBe('xx-YY')
+  it('initial fallback semantics preserved: unknown/retired configured language falls back to en-US without pollution', async () => {
+    for (const retired of ['xx-YY', 'de-DE', 'ja-JP', 'fr-FR']) {
+      localStorage.setItem('language', retired)
+      const configured = getLanguage()
+      expect(configured).toBe('en-US')
+    }
     const dEn = createTranslationDeferred('en-US')
     translationDeferredMap.set('en-US', dEn)
 
-    const promise = i18n.changeLanguage(configured)
+    const promise = i18n.changeLanguage('xx-YY')
+
     // While pending, still en-US (fallback) not xx-YY
     expect(i18n.language).toBe('en-US')
 
@@ -255,6 +256,7 @@ describe('i18n initial atomic activation (S7.4)', () => {
     expect(i18n.t('testKey')).toBe('en-Value')
     expect(translationCache.has('en-US' as any)).toBe(true)
     expect(translationCache.has('xx-YY' as any)).toBe(false)
+    expect(translationCache.has('de-DE' as any)).toBe(false)
   })
 
   it('source no longer pre-activates via i18n.init lng/resources (static evidence)', async () => {

@@ -147,7 +147,7 @@ describe('AppUpdater', () => {
     })
 
     it('should return English notes for other language users', () => {
-      vi.mocked(configManager.getLanguage).mockReturnValue('ru-RU')
+      vi.mocked(configManager.getLanguage).mockReturnValue('en-US')
 
       const result = (appUpdater as any).parseMultiLangReleaseNotes(sampleReleaseNotes)
 

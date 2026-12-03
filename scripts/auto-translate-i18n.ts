@@ -29,7 +29,7 @@ const SCRIPT_CONFIG = {
   MODEL: process.env.TRANSLATION_MODEL || 'qwen-plus-latest', // Fallback to default model if not set
 
   // 🌍 Language Processing Configuration
-  SKIP_LANGUAGES: [] as string[] // Skip specific languages, e.g.: ['de-de', 'el-gr']
+  SKIP_LANGUAGES: [] as string[] // Skip specific languages, e.g.: ['zh-tw']
 } as const
 // ================================================================
 
@@ -38,16 +38,9 @@ Usage Instructions:
 1. Before first use, replace API_KEY with your actual API key
 2. Adjust MAX_CONCURRENT_TRANSLATIONS and TRANSLATION_DELAY_MS based on your API service limits
 3. To translate only specific languages, add unwanted language codes to SKIP_LANGUAGES array
-4. Supported language codes:
-   - zh-cn (Simplified Chinese) - Usually fully translated
+   - zh-cn (Simplified Chinese)
    - zh-tw (Traditional Chinese)
-   - ja-jp (Japanese)
-   - ru-ru (Russian)
-   - de-de (German)
-   - el-gr (Greek)
-   - es-es (Spanish)
-   - fr-fr (French)
-   - pt-pt (Portuguese)
+   - en-us (English, base locale)
 
 Run Command:
 pnpm i18n:translate
@@ -261,7 +254,6 @@ const main = async () => {
   validateConfig()
 
   const localesDir = path.join(__dirname, '../src/renderer/src/i18n/locales')
-  const translateDir = path.join(__dirname, '../src/renderer/src/i18n/translate')
   const baseLocale = process.env.TRANSLATION_BASE_LOCALE ?? 'en-us'
   const baseFileName = `${baseLocale}.json`
   const baseLocalePath = path.join(__dirname, '../src/renderer/src/i18n/locales', baseFileName)
@@ -284,9 +276,7 @@ const main = async () => {
         return file.endsWith('.json') && file !== baseFileName && !SCRIPT_CONFIG.SKIP_LANGUAGES.includes(filename)
       })
       .map((filename) => path.join(dir, filename))
-  const localeFiles = getFiles(localesDir)
-  const translateFiles = getFiles(translateDir)
-  const files = [...localeFiles, ...translateFiles]
+  const files = getFiles(localesDir)
 
   console.info(`📂 Base Locale: ${baseLocale}`)
   console.info('📂 Files to translate:')

@@ -36,6 +36,7 @@ import type {
   OpenAIVerbosity
 } from '@renderer/types/aiCoreTypes'
 import { API_SERVER_DEFAULTS, UpgradeChannel } from '@shared/config/constant'
+import { normalizeLanguage } from '@shared/config/languages'
 import { v4 as uuid } from 'uuid'
 
 export type SendMessageShortcut = 'Enter' | 'Shift+Enter' | 'Ctrl+Enter' | 'Command+Enter' | 'Alt+Enter'
@@ -304,7 +305,7 @@ export const initialState: SettingsState = {
   workspaceSidebarWidth: WORKSPACE_SIDEBAR_DEFAULT_WIDTH,
   assistantsTabSortType: 'list',
   sendMessageShortcut: 'Enter',
-  language: navigator.language as LanguageVarious,
+  language: normalizeLanguage(navigator.language),
   targetLanguage: 'en-us',
   proxyMode: 'system',
   proxyUrl: undefined,

@@ -23,10 +23,8 @@ vi.mock('@logger', () => ({
 describe('i18n callback stale completion + Day.js stale logging (S7.4 blocker)', () => {
   const mockTranslationData: Record<string, Record<string, unknown>> = {
     'en-US': { testKey: 'en-Value' },
-    'de-DE': { testKey: 'de-Value' },
-    'ja-JP': { testKey: 'ja-Value' },
-    'fr-FR': { testKey: 'fr-Value' },
-    'zh-CN': { testKey: 'zh-Value' }
+    'zh-CN': { testKey: 'zh-Value' },
+    'zh-TW': { testKey: 'zhTW-Value' }
   }
 
   type Deferred<T = any> = { promise: Promise<T>; resolve: (v?: any) => void; reject: (e: any) => void }
@@ -107,23 +105,23 @@ describe('i18n callback stale completion + Day.js stale logging (S7.4 blocker)',
   })
 
   it('stale callback-bearing changeLanguage request still invokes its callback (prevents i18next init hang)', async () => {
-    const dSlow = createTranslationDeferred('ja-JP')
-    translationDeferredMap.set('ja-JP', dSlow)
+    const dSlow = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dSlow)
     const dSlowDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('ja-JP', dSlowDayjs)
-    const dFast = createTranslationDeferred('fr-FR')
-    translationDeferredMap.set('fr-FR', dFast)
+    dayjsDeferredMap.set('zh-CN', dSlowDayjs)
+    const dFast = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dFast)
     const dFastDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('fr-FR', dFastDayjs)
+    dayjsDeferredMap.set('zh-TW', dFastDayjs)
 
     const slowCb = vi.fn()
     const fastCb = vi.fn()
 
-    const pSlow = (i18n as any).changeLanguage('ja-JP', slowCb)
-    const pFast = (i18n as any).changeLanguage('fr-FR', fastCb)
+    const pSlow = (i18n as any).changeLanguage('zh-CN', slowCb)
+    const pFast = (i18n as any).changeLanguage('zh-TW', fastCb)
 
     await act(async () => {
-      dFast.resolve(mockTranslationData['fr-FR'])
+      dFast.resolve(mockTranslationData['zh-TW'])
       await dFast.promise
       dFastDayjs.resolve()
       await dFastDayjs.promise
@@ -133,10 +131,10 @@ describe('i18n callback stale completion + Day.js stale logging (S7.4 blocker)',
     expect(fastCb).toHaveBeenCalledTimes(1)
     expect(fastCb.mock.calls[0][0] == null).toBe(true)
     expect(typeof fastCb.mock.calls[0][1]).toBe('function')
-    expect(i18n.language).toBe('fr-FR')
+    expect(i18n.language).toBe('zh-TW')
 
     await act(async () => {
-      dSlow.resolve(mockTranslationData['ja-JP'])
+      dSlow.resolve(mockTranslationData['zh-CN'])
       await dSlow.promise
       dSlowDayjs.resolve()
       await dSlowDayjs.promise
@@ -148,35 +146,35 @@ describe('i18n callback stale completion + Day.js stale logging (S7.4 blocker)',
     expect(slowCb.mock.calls[0][0] == null).toBe(true)
     expect(typeof slowCb.mock.calls[0][1]).toBe('function')
     await expect(pSlow).resolves.toBeDefined()
-    expect(i18n.language).toBe('fr-FR')
-    expect(dayjs.locale()).toBe('fr')
+    expect(i18n.language).toBe('zh-TW')
+    expect(dayjs.locale()).toBe('zh-tw')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
   it('stale translation failure callback completes without log and does not activate stale locale', async () => {
-    const dSlow = createTranslationDeferred('ja-JP')
-    translationDeferredMap.set('ja-JP', dSlow)
+    const dSlow = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dSlow)
     const dSlowDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('ja-JP', dSlowDayjs)
-    const dFast = createTranslationDeferred('fr-FR')
-    translationDeferredMap.set('fr-FR', dFast)
+    dayjsDeferredMap.set('zh-CN', dSlowDayjs)
+    const dFast = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dFast)
     const dFastDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('fr-FR', dFastDayjs)
+    dayjsDeferredMap.set('zh-TW', dFastDayjs)
 
     const slowCb = vi.fn()
     const fastCb = vi.fn()
 
-    const pSlow = (i18n as any).changeLanguage('ja-JP', slowCb)
-    const pFast = (i18n as any).changeLanguage('fr-FR', fastCb)
+    const pSlow = (i18n as any).changeLanguage('zh-CN', slowCb)
+    const pFast = (i18n as any).changeLanguage('zh-TW', fastCb)
 
     await act(async () => {
-      dFast.resolve(mockTranslationData['fr-FR'])
+      dFast.resolve(mockTranslationData['zh-TW'])
       await dFast.promise
       dFastDayjs.resolve()
       await dFastDayjs.promise
       await pFast
     })
-    expect(i18n.language).toBe('fr-FR')
+    expect(i18n.language).toBe('zh-TW')
     mockLoggerError.mockClear()
 
     await act(async () => {
@@ -192,20 +190,20 @@ describe('i18n callback stale completion + Day.js stale logging (S7.4 blocker)',
 
     expect(slowCb).toHaveBeenCalledTimes(1)
     expect(slowCb.mock.calls[0][0] == null).toBe(true)
-    expect(i18n.language).toBe('fr-FR')
+    expect(i18n.language).toBe('zh-TW')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
   it('current Day.js rejection logs; stale Day.js rejection does not log (both via combined atomic path)', async () => {
-    const dTransCur = createTranslationDeferred('de-DE')
-    translationDeferredMap.set('de-DE', dTransCur)
+    const dTransCur = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dTransCur)
     const dDayjsCur = createDayjsDeferred()
-    dayjsDeferredMap.set('de-DE', dDayjsCur)
+    dayjsDeferredMap.set('zh-TW', dDayjsCur)
     const curCb = vi.fn()
-    const pCur = (i18n as any).changeLanguage('de-DE', curCb)
+    const pCur = (i18n as any).changeLanguage('zh-TW', curCb)
 
     await act(async () => {
-      dTransCur.resolve(mockTranslationData['de-DE'])
+      dTransCur.resolve(mockTranslationData['zh-TW'])
       await dTransCur.promise
       dDayjsCur.reject(new Error('dayjs current chunk failed'))
       try {
@@ -224,33 +222,33 @@ describe('i18n callback stale completion + Day.js stale logging (S7.4 blocker)',
 
     mockLoggerError.mockClear()
 
-    const dSlowTrans = createTranslationDeferred('ja-JP')
-    translationDeferredMap.set('ja-JP', dSlowTrans)
+    const dSlowTrans = createTranslationDeferred('zh-CN')
+    translationDeferredMap.set('zh-CN', dSlowTrans)
     const dSlowDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('ja-JP', dSlowDayjs)
-    const dFastTrans = createTranslationDeferred('fr-FR')
-    translationDeferredMap.set('fr-FR', dFastTrans)
+    dayjsDeferredMap.set('zh-CN', dSlowDayjs)
+    const dFastTrans = createTranslationDeferred('zh-TW')
+    translationDeferredMap.set('zh-TW', dFastTrans)
     const dFastDayjs = createDayjsDeferred()
-    dayjsDeferredMap.set('fr-FR', dFastDayjs)
+    dayjsDeferredMap.set('zh-TW', dFastDayjs)
 
     const slowCb = vi.fn()
     const fastCb = vi.fn()
-    const pSlow = (i18n as any).changeLanguage('ja-JP', slowCb)
-    const pFast = (i18n as any).changeLanguage('fr-FR', fastCb)
+    const pSlow = (i18n as any).changeLanguage('zh-CN', slowCb)
+    const pFast = (i18n as any).changeLanguage('zh-TW', fastCb)
 
     await act(async () => {
-      dFastTrans.resolve(mockTranslationData['fr-FR'])
+      dFastTrans.resolve(mockTranslationData['zh-TW'])
       await dFastTrans.promise
       dFastDayjs.resolve()
       await dFastDayjs.promise
       await pFast
     })
-    expect(i18n.language).toBe('fr-FR')
+    expect(i18n.language).toBe('zh-TW')
     expect(fastCb).toHaveBeenCalled()
     mockLoggerError.mockClear()
 
     await act(async () => {
-      dSlowTrans.resolve(mockTranslationData['ja-JP'])
+      dSlowTrans.resolve(mockTranslationData['zh-CN'])
       await dSlowTrans.promise
       dSlowDayjs.reject(new Error('dayjs stale fail'))
       try {
@@ -262,8 +260,8 @@ describe('i18n callback stale completion + Day.js stale logging (S7.4 blocker)',
 
     expect(slowCb).toHaveBeenCalledTimes(1)
     expect(slowCb.mock.calls[0][0] == null).toBe(true)
-    expect(i18n.language).toBe('fr-FR')
-    expect(dayjs.locale()).toBe('fr')
+    expect(i18n.language).toBe('zh-TW')
+    expect(dayjs.locale()).toBe('zh-tw')
     expect(mockLoggerError).not.toHaveBeenCalled()
   })
 
@@ -289,19 +287,19 @@ describe('i18n callback stale completion + Day.js stale logging (S7.4 blocker)',
   })
 
   it('same-language cached activation still invokes callback (no hang) while atomic Day.js + translation stay consistent', async () => {
-    translationCache.set('de-DE' as any, mockTranslationData['de-DE'])
-    i18n.addResourceBundle('de-DE', 'translation', mockTranslationData['de-DE'], true, true)
-    dayjsLocaleCache.add('de-DE' as any)
-    await i18n.changeLanguage('de-DE')
-    expect(i18n.language).toBe('de-DE')
+    translationCache.set('zh-TW' as any, mockTranslationData['zh-TW'])
+    i18n.addResourceBundle('zh-TW', 'translation', mockTranslationData['zh-TW'], true, true)
+    dayjsLocaleCache.add('zh-TW' as any)
+    await i18n.changeLanguage('zh-TW')
+    expect(i18n.language).toBe('zh-TW')
 
     const cb = vi.fn()
-    const result = await (i18n as any).changeLanguage('de-DE', cb)
+    const result = await (i18n as any).changeLanguage('zh-TW', cb)
     expect(cb).toHaveBeenCalledTimes(1)
     expect(cb.mock.calls[0][0] == null).toBe(true)
     expect(typeof cb.mock.calls[0][1]).toBe('function')
     expect(result).toBeDefined()
-    expect(i18n.language).toBe('de-DE')
+    expect(i18n.language).toBe('zh-TW')
   })
 
   it('initial init readiness: i18n remains initialized and language not pre-activated synchronously (atomic init proof)', async () => {
