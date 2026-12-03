@@ -56,7 +56,7 @@ describe('EditModeActionBar zero-selection visibility + close exits mode', () =>
     // Previously returned null here; the bar must stay mounted on mode state.
     expect(container.firstChild).not.toBeNull()
     expect(container.querySelector('[data-testid="edit-close-btn"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="edit-copy-btn"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="edit-copy-btn"]')).toBeDisabled()
   })
 
   it('toolbar close exits edit mode (mode-exit semantics clear the selection)', () => {

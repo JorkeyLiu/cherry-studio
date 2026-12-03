@@ -1503,12 +1503,16 @@ const SearchActionButton = styled(ActionIconButton)<{ $active?: boolean }>`
   }
 
   && .lucide {
-    color: ${({ $active }) => ($active ? 'var(--color-primary)' : 'var(--color-icon)')};
-    transition: color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    color: ${({ $active }) => ($active ? 'var(--color-primary)' : 'var(--color-text-1)')};
+    opacity: ${({ $active }) => ($active ? 1 : 0.78)};
+    transition:
+      color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   &&:not(:disabled):not(.ant-btn-disabled):hover .lucide {
     color: ${({ $active }) => ($active ? 'var(--color-primary)' : 'var(--color-text-1)')};
+    opacity: 1;
   }
 
   &&:disabled,
@@ -1520,6 +1524,7 @@ const SearchActionButton = styled(ActionIconButton)<{ $active?: boolean }>`
   &&:disabled .lucide,
   &&.ant-btn-disabled .lucide {
     color: var(--color-text-3);
+    opacity: 0.45;
   }
 `
 

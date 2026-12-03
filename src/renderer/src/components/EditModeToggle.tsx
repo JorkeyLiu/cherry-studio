@@ -37,13 +37,16 @@ const StyledNavbarIcon = styled(NavbarIcon)<{ $active: boolean }>`
   ${(p) =>
     p.$active &&
     `
-    background-color: var(--color-primary);
-    .lucide {
-      color: var(--color-icon-white);
+    &&& {
+      background-color: color-mix(in srgb, var(--color-primary) 16%, transparent);
+      color: var(--color-primary);
     }
-    &:hover {
-      background-color: var(--color-primary);
-      opacity: 0.85;
+    &&& .lucide {
+      color: var(--color-primary);
+    }
+    &&&:hover {
+      background-color: color-mix(in srgb, var(--color-primary) 24%, transparent);
+      color: var(--color-primary);
     }
   `}
 `
