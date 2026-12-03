@@ -15,7 +15,7 @@ export const SettingContainer = styled.div<{ theme?: ThemeMode }>`
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  background: ${(props) => (props.theme === 'dark' ? 'transparent' : 'var(--color-background-soft)')};
+  background: transparent;
 `
 
 export const SettingTitle = styled.div`
