@@ -959,8 +959,8 @@ describe('TopicContent unified branch selector', () => {
     expect(expandedGlyph).not.toBeNull()
     expect(expandedGlyph?.classList.contains('is-open')).toBe(true)
     expect(expandedGlyph?.getAttribute('width')).toBe('10')
-    // Green only marks the current route's line.
-    expect(css).toMatch(/\.edge-active[^{}]*\{[^{}]*stroke:\s*var\(--color-primary\)/)
+    // Highlighted neutral stroke marks the current route's line without loud accent clash.
+    expect(css).toMatch(/\.edge-active[^{}]*\{[^{}]*stroke:\s*var\(--color-text-3\)/)
   })
 
   it('sizes the panel from its content inside the open-session budget', async () => {
@@ -1186,19 +1186,18 @@ describe('TopicContent unified branch selector', () => {
     expect(screen.getByTestId('branch-selector-entry').getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('marks the open entry with the shared active tool surface, not a custom accent', async () => {
+  it('marks the open entry with the unified elevated neutral glass surface, not a loud accent fill', async () => {
     setTree([b1(), b2()], [], null)
     renderTopicContent()
     await openSelector()
 
     const css = styleText()
-    // Same tokens/shape as the edit-mode toggle: accent surface + light glyph.
-    expect(css).toMatch(/\[aria-expanded='true'\][^{}]*\{[^{}]*background:\s*var\(--color-primary\)/)
-    expect(css).toMatch(/\[aria-expanded='true'\][^{}]*\{[^{}]*color:\s*var\(--color-icon-white\)/)
-    expect(css).toMatch(/\[aria-expanded='true'\][^{}]*\{[^{}]*opacity:\s*0\.85/)
-    // No ad-hoc accent: the muted chip belongs to the breadcrumb, not the tool.
+    // Elevated frosted-glass cap matching the neutral top-chrome pill language.
+    expect(css).toMatch(/\[aria-expanded='true'\][^{}]*\{[^{}]*background:\s*var\(--glass-bg-pill-active\)/)
+    expect(css).toMatch(/\[aria-expanded='true'\][^{}]*\{[^{}]*color:\s*var\(--color-text-1\)/)
     const entryRule = css.match(/\[aria-expanded='true'\][^{}]*\{[^}]*\}/)?.[0] ?? ''
     expect(entryRule).not.toContain('rgba(')
+    expect(entryRule).not.toContain('--color-primary')
     expect(entryRule).not.toContain('--color-primary-mute')
   })
 

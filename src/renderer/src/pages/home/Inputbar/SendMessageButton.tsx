@@ -14,7 +14,7 @@ interface Props {
  * constraint (unfocusable + no click synthesis while disabled); keyboard
  * activation relies solely on native button Enter/Space synthesis, so each
  * of click/Enter/Space fires `sendMessage` exactly once. Enabled glyph uses
- * `tone="primary"` (`var(--color-primary)`); disabled falls back to
+ * `tone="primary"` (`var(--color-text-1)`); disabled falls back to
  * `var(--color-text-3)` via the shared composer wrapper.
  */
 const SendMessageButton: FC<Props> = ({ disabled, sendMessage }) => {

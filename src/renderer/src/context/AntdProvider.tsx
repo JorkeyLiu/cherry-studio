@@ -12,10 +12,7 @@ import { useTheme } from './ThemeProvider'
 const logger = loggerService.withContext('AntdProvider')
 
 const AntdProvider: FC<PropsWithChildren> = ({ children }) => {
-  const {
-    language,
-    userTheme: { colorPrimary }
-  } = useSettings()
+  const { language } = useSettings()
   const { theme: _theme } = useTheme()
   const [locale, setLocale] = useState<AntdLocale | undefined>(() => {
     const normalized = normalizeAntdLanguage(language as string)
@@ -59,7 +56,7 @@ const AntdProvider: FC<PropsWithChildren> = ({ children }) => {
   }, [language])
 
   return (
-    <ConfigProvider locale={locale} theme={createAntdThemeConfig({ themeMode: _theme, colorPrimary })}>
+    <ConfigProvider locale={locale} theme={createAntdThemeConfig({ themeMode: _theme })}>
       {children}
     </ConfigProvider>
   )

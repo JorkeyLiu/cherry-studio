@@ -49,7 +49,7 @@ export const StyledComposerButton = styled(ActionIconButton)<{ $tone: ComposerIc
     p.$tone === 'primary'
       ? css`
           && .lucide {
-            color: var(--color-primary);
+            color: var(--color-text-1);
           }
         `
       : css`
@@ -80,7 +80,7 @@ export const StyledComposerButton = styled(ActionIconButton)<{ $tone: ComposerIc
   /* Visible keyboard focus: beats both the antd focus-visible reset and the
      global focus outline reset by specificity. */
   &&:not(:disabled):not(.ant-btn-disabled):focus-visible {
-    outline: 2px solid var(--color-primary);
+    outline: 2px solid var(--color-text-2);
     outline-offset: 1px;
   }
 `

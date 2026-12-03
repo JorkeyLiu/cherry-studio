@@ -147,7 +147,7 @@ const Handle = styled.div<{ $isActive: boolean; $side: 'left' | 'right'; $hideId
     $isActive &&
     `
     &::after {
-      background: var(--color-primary, #00b96b);
+      background: var(--color-primary);
     }
   `}
 `

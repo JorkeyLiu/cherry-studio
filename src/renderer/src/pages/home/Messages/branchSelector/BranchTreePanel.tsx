@@ -817,7 +817,7 @@ const Panel = styled.div`
   }
 
   .branch-tree.ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected {
-    background: var(--color-primary-mute);
+    background: var(--color-list-item);
   }
 
   .branch-tree.ant-tree .ant-tree-node-content-wrapper .ant-tree-title {
@@ -904,12 +904,12 @@ const Edges = styled.svg`
   }
 
   .edge-active {
-    stroke: var(--color-primary);
+    stroke: var(--color-text-3);
     stroke-width: 1.5;
   }
 
   .edge-dot {
-    fill: var(--color-primary);
+    fill: var(--color-text-1);
     stroke: none;
   }
 `
@@ -932,7 +932,7 @@ const Name = styled.span`
   text-overflow: ellipsis;
 
   ${Row}.is-current & {
-    color: var(--color-primary);
+    color: var(--color-text-1);
     font-weight: 600;
   }
 `
@@ -949,20 +949,21 @@ const Count = styled.span`
   font-variant-numeric: tabular-nums;
 
   ${Row}.is-current & {
-    background: var(--color-primary-mute);
-    color: var(--color-primary);
+    background: var(--color-list-item);
+    color: var(--color-text-2);
   }
 `
 
 const CurrentBadge = styled.span`
   flex: none;
-  padding: 3px 5px;
-  border-radius: 4px;
-  background: var(--color-primary);
-  color: var(--color-white);
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--color-list-item);
+  border: 0.5px solid var(--color-border);
+  color: var(--color-text-2);
   font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
+  font-weight: 500;
+  line-height: 1.2;
   letter-spacing: 0.02em;
 `
 

@@ -334,7 +334,8 @@ const BranchSegmentedGroup = styled.div`
 /**
  * The branch tool: left half of the unified frosted-glass branch pill (26px tall,
  * full left pill radius, seamless top/bottom specular inset matching the breadcrumb
- * plate). While the panel is open it takes the accent surface and light glyph.
+ * plate). While the panel is open it steps up to the elevated neutral glass
+ * surface and high-contrast glyph, keeping the segmented pill cohesive.
  */
 const BranchIconButton = styled(Button)`
    &&& {
@@ -362,19 +363,14 @@ const BranchIconButton = styled(Button)`
 
     &[aria-expanded='true'],
     &[aria-expanded='true']:hover {
-      background: var(--color-primary);
-      color: var(--color-icon-white);
-      box-shadow: none;
+      background: var(--glass-bg-pill-active);
+      color: var(--color-text-1);
 
       /* The glyph carries its own colour in the app's icon layer (the same
          override the edit-mode toggle relies on). */
       .lucide {
-        color: var(--color-icon-white);
+        color: var(--color-text-1);
       }
-    }
-
-    &[aria-expanded='true']:hover {
-      opacity: 0.85;
     }
   }
 `

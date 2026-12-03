@@ -33,7 +33,7 @@ const Container = styled.div<{ $selected: boolean }>`
 `
 
 const CheckIcon = styled.span`
-  color: white;
+  color: var(--color-primary-foreground);
   font-size: 12px;
   line-height: 1;
 `

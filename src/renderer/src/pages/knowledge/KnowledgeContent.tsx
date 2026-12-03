@@ -57,7 +57,7 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
     {
       key: 'files',
       title: t('files.title'),
-      icon: activeKey === 'files' ? <Book size={14} color="var(--color-primary)" /> : <Book size={14} />,
+      icon: <Book size={14} />,
       items: fileItems,
       content: <KnowledgeFiles selectedBase={selectedBase} />,
       show: true
@@ -66,7 +66,7 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
     {
       key: 'notes',
       title: t('knowledge.notes'),
-      icon: activeKey === 'notes' ? <Notebook size={14} color="var(--color-primary)" /> : <Notebook size={14} />,
+      icon: <Notebook size={14} />,
       items: noteItems,
       content: <KnowledgeNotes selectedBase={selectedBase} />,
       show: true
@@ -74,7 +74,7 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
     {
       key: 'directories',
       title: t('knowledge.directories'),
-      icon: activeKey === 'directories' ? <Folder size={14} color="var(--color-primary)" /> : <Folder size={14} />,
+      icon: <Folder size={14} />,
       items: directoryItems,
       content: <KnowledgeDirectories selectedBase={selectedBase} progressMap={progressMap} />,
       show: true
@@ -82,7 +82,7 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
     {
       key: 'urls',
       title: t('knowledge.urls'),
-      icon: activeKey === 'urls' ? <Link size={14} color="var(--color-primary)" /> : <Link size={14} />,
+      icon: <Link size={14} />,
       items: urlItems,
       content: <KnowledgeUrls selectedBase={selectedBase} />,
       show: true
@@ -90,7 +90,7 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
     {
       key: 'sitemaps',
       title: t('knowledge.sitemaps'),
-      icon: activeKey === 'sitemaps' ? <Globe size={14} color="var(--color-primary)" /> : <Globe size={14} />,
+      icon: <Globe size={14} />,
       items: sitemapItems,
       content: <KnowledgeSitemaps selectedBase={selectedBase} />,
       show: true
@@ -99,7 +99,7 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
     {
       key: 'videos',
       title: t('knowledge.videos'),
-      icon: activeKey === 'videos' ? <Video size={14} color="var(--color-primary)" /> : <Video size={14} />,
+      icon: <Video size={14} />,
       items: videoItems,
       content: <KnowledgeVideos selectedBase={selectedBase} />,
       show: false

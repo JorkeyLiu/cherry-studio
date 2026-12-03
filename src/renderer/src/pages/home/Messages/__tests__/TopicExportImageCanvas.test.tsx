@@ -1,5 +1,4 @@
 import { createAntdThemeConfig } from '@renderer/context/antdThemeConfig'
-import store from '@renderer/store'
 import { ThemeMode, type Topic } from '@renderer/types'
 import { type Message, type MessageBlock, MessageBlockType } from '@renderer/types/newMessage'
 import { render, screen } from '@testing-library/react'
@@ -162,7 +161,6 @@ describe('TopicExportImageCanvas', () => {
   })
 
   it('renders with the live dark antd configuration (shared builder output)', () => {
-    const colorPrimary = store.getState().settings.userTheme.colorPrimary
     document.body.setAttribute('theme-mode', ThemeMode.dark)
 
     render(
@@ -177,12 +175,11 @@ describe('TopicExportImageCanvas', () => {
     )
 
     expect(capturedThemeConfigs).toHaveLength(1)
-    expect(capturedThemeConfigs[0]).toEqual(createAntdThemeConfig({ themeMode: ThemeMode.dark, colorPrimary }))
+    expect(capturedThemeConfigs[0]).toEqual(createAntdThemeConfig({ themeMode: ThemeMode.dark }))
     expect(capturedThemeConfigs[0].algorithm).toEqual([theme.darkAlgorithm])
   })
 
   it('renders with the shared light antd configuration', () => {
-    const colorPrimary = store.getState().settings.userTheme.colorPrimary
     document.body.setAttribute('theme-mode', ThemeMode.light)
 
     render(
@@ -197,7 +194,7 @@ describe('TopicExportImageCanvas', () => {
     )
 
     expect(capturedThemeConfigs).toHaveLength(1)
-    expect(capturedThemeConfigs[0]).toEqual(createAntdThemeConfig({ themeMode: ThemeMode.light, colorPrimary }))
+    expect(capturedThemeConfigs[0]).toEqual(createAntdThemeConfig({ themeMode: ThemeMode.light }))
     expect(capturedThemeConfigs[0].algorithm).toEqual([theme.defaultAlgorithm])
   })
 

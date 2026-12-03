@@ -1398,7 +1398,7 @@ const FilterActiveDot = styled.span`
   width: 5px;
   height: 5px;
   border-radius: 9999px;
-  background-color: var(--color-primary);
+  background-color: var(--color-text-1);
   pointer-events: none;
 `
 
@@ -1417,8 +1417,7 @@ const FilterMenuItem = styled.button<{ $active?: boolean }>`
   padding: 6px 8px;
   border: none;
   border-radius: 6px;
-  background-color: ${({ $active }) =>
-    $active ? 'color-mix(in srgb, var(--color-primary) 10%, transparent)' : 'transparent'};
+  background-color: ${({ $active }) => ($active ? 'var(--color-list-item)' : 'transparent')};
   color: ${({ $active }) => ($active ? 'var(--color-text-1)' : 'var(--color-text-2)')};
   font-size: 13px;
   line-height: 18px;
@@ -1429,8 +1428,7 @@ const FilterMenuItem = styled.button<{ $active?: boolean }>`
     color 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover {
-    background-color: ${({ $active }) =>
-      $active ? 'color-mix(in srgb, var(--color-primary) 16%, transparent)' : 'var(--color-list-item-hover)'};
+    background-color: ${({ $active }) => ($active ? 'var(--glass-chip-active-hover)' : 'var(--color-list-item-hover)')};
     color: var(--color-text-1);
   }
 `
@@ -1459,7 +1457,7 @@ const FilterMenuItemCheck = styled.span`
   justify-content: center;
   width: 14px;
   flex-shrink: 0;
-  color: var(--color-primary);
+  color: var(--color-text-1);
 
   .lucide {
     color: inherit;
@@ -1474,20 +1472,18 @@ const SearchActionButton = styled(ActionIconButton)<{ $active?: boolean }>`
     padding: 0;
     border-radius: 9999px;
     flex-shrink: 0;
-    background-color: ${({ $active }) =>
-      $active ? 'color-mix(in srgb, var(--color-primary) 14%, transparent)' : 'transparent'};
+    background-color: ${({ $active }) => ($active ? 'var(--glass-chip-active)' : 'transparent')};
     transition:
       background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
       color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   &&:not(:disabled):not(.ant-btn-disabled):hover {
-    background-color: ${({ $active }) =>
-      $active ? 'color-mix(in srgb, var(--color-primary) 20%, transparent)' : 'var(--color-list-item)'};
+    background-color: ${({ $active }) => ($active ? 'var(--glass-chip-active-hover)' : 'var(--color-list-item)')};
   }
 
   && .lucide {
-    color: ${({ $active }) => ($active ? 'var(--color-primary)' : 'var(--color-text-1)')};
+    color: var(--color-text-1);
     opacity: ${({ $active }) => ($active ? 1 : 0.78)};
     transition:
       color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
@@ -1495,7 +1491,7 @@ const SearchActionButton = styled(ActionIconButton)<{ $active?: boolean }>`
   }
 
   &&:not(:disabled):not(.ant-btn-disabled):hover .lucide {
-    color: ${({ $active }) => ($active ? 'var(--color-primary)' : 'var(--color-text-1)')};
+    color: var(--color-text-1);
     opacity: 1;
   }
 

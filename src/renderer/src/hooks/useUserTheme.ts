@@ -1,7 +1,6 @@
 import { useAppDispatch, useAppSelector } from '@renderer/store'
 import type { UserTheme } from '@renderer/store/settings'
 import { setUserTheme } from '@renderer/store/settings'
-import Color from 'color'
 
 export default function useUserTheme() {
   const userTheme = useAppSelector((state) => state.settings.userTheme)
@@ -9,27 +8,18 @@ export default function useUserTheme() {
   const dispatch = useAppDispatch()
 
   const initUserTheme = (theme: UserTheme = userTheme) => {
-    const colorPrimary = Color(theme.colorPrimary)
-
-    document.body.style.setProperty('--color-primary', colorPrimary.toString())
-    document.body.style.setProperty('--primary', colorPrimary.toString())
-    document.body.style.setProperty('--color-primary-soft', colorPrimary.alpha(0.6).toString())
-    document.body.style.setProperty('--color-primary-mute', colorPrimary.alpha(0.3).toString())
-
-    // Set font family CSS variables
+    // Set font family CSS variables (accent theme colors are retired in favor of neutral monochrome tokens)
     document.documentElement.style.setProperty('--user-font-family', `'${theme.userFontFamily}'`)
     document.documentElement.style.setProperty('--user-code-font-family', `'${theme.userCodeFontFamily}'`)
   }
 
   return {
-    colorPrimary: Color(userTheme.colorPrimary),
-
     initUserTheme,
 
-    setUserTheme(userTheme: UserTheme) {
-      dispatch(setUserTheme(userTheme))
+    setUserTheme(nextUserTheme: UserTheme) {
+      dispatch(setUserTheme(nextUserTheme))
 
-      initUserTheme(userTheme)
+      initUserTheme(nextUserTheme)
     }
   }
 }

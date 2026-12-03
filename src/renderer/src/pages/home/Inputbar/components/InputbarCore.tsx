@@ -724,7 +724,7 @@ const InputBarContainer = styled(motion.div)<{ $collapsed?: boolean }>`
   // so the two states feel like one continuous piece of glass (no box-shadow).
   ${frostedGlassRim}
   &.file-dragging {
-    border: 2px dashed #2ecc71;
+    border: 2px dashed var(--color-text-3);
     &::after {
       display: none;
     }
@@ -735,7 +735,7 @@ const InputBarContainer = styled(motion.div)<{ $collapsed?: boolean }>`
       left: 0;
       right: 0;
       bottom: 0;
-      background-color: rgba(46, 204, 113, 0.03);
+      background-color: var(--color-list-item-hover);
       border-radius: var(--list-item-border-radius);
       z-index: 5;
       pointer-events: none;

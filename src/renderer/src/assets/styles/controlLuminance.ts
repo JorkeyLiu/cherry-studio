@@ -51,11 +51,12 @@ export const mutedIconControlStyles = css`
 
 /** Active state for muted icon controls (selected route / manage mode). */
 export const mutedIconActiveStyles = css`
-  color: var(--color-primary);
+  background-color: var(--color-list-item);
+  color: var(--color-text-1);
 
   &:hover {
-    background-color: var(--color-list-item-hover);
-    color: var(--color-primary);
+    background-color: var(--color-list-item);
+    color: var(--color-text-1);
   }
 `
 

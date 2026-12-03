@@ -281,11 +281,11 @@ const CategoryButton = styled(Button)<{ active?: boolean }>`
   padding: 0 8px;
   border-radius: var(--list-item-border-radius);
   border: 0.5px solid ${(props) => (props.active ? 'var(--color-border)' : 'transparent')};
-  background-color: ${(props) => (props.active ? 'var(--color-background-soft)' : 'transparent')};
-  color: ${(props) => (props.active ? 'var(--color-primary)' : 'var(--color-text-secondary)')};
+  background-color: ${(props) => (props.active ? 'var(--color-list-item)' : 'transparent')};
+  color: ${(props) => (props.active ? 'var(--color-text)' : 'var(--color-text-secondary)')};
 
   &:hover {
-    background-color: var(--color-background-soft) !important;
+    background-color: var(--color-list-item-hover) !important;
     color: var(--color-text) !important;
   }
 `

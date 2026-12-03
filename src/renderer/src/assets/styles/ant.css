@@ -104,7 +104,7 @@
 /* Unified frosted-glass surface for Ant Design overlays (aligned with Input Island tokens) */
 .ant-dropdown,
 .ant-select-dropdown,
-.ant-dropdown-menu-submenu,
+.ant-dropdown-menu-submenu-popup,
 .ant-popover .ant-popover-inner {
   border-radius: 12px;
   background: var(--glass-bg-popover);
@@ -116,7 +116,7 @@
 }
 
 body[theme-mode='light']
-  :is(.ant-dropdown, .ant-select-dropdown, .ant-dropdown-menu-submenu, .ant-popover .ant-popover-inner) {
+  :is(.ant-dropdown, .ant-select-dropdown, .ant-dropdown-menu-submenu-popup, .ant-popover .ant-popover-inner) {
   backdrop-filter: blur(22px) saturate(165%);
   -webkit-backdrop-filter: blur(22px) saturate(165%);
 }
@@ -126,13 +126,17 @@ body[theme-mode='light']
   user-select: none;
 }
 
-.ant-dropdown .ant-dropdown-menu {
-  max-height: 80vh;
-  overflow-y: auto;
+.ant-dropdown .ant-dropdown-menu,
+.ant-dropdown-menu-submenu-popup .ant-dropdown-menu {
   background: transparent;
   border: 0.5px solid var(--color-border);
   border-radius: 12px;
   box-shadow: none;
+}
+
+.ant-dropdown .ant-dropdown-menu {
+  max-height: 80vh;
+  overflow-y: auto;
 }
 
 /* Align lucide icon in dropdown menu item extra */
@@ -147,16 +151,29 @@ body[theme-mode='light']
   border: none;
 }
 
+.ant-dropdown .ant-dropdown-menu .ant-dropdown-menu-item-selected,
+.ant-dropdown-menu-submenu-popup .ant-dropdown-menu .ant-dropdown-menu-item-selected {
+  background: var(--color-list-item);
+  color: var(--color-text-1);
+  font-weight: 500;
+}
+
+.ant-dropdown .ant-dropdown-menu .ant-dropdown-menu-item-selected:hover,
+.ant-dropdown-menu-submenu-popup .ant-dropdown-menu .ant-dropdown-menu-item-selected:hover {
+  background: var(--glass-chip-active-hover);
+}
+
 .ant-select-dropdown {
   border: 0.5px solid var(--color-border);
 }
 
-.ant-dropdown-menu-submenu {
+.ant-dropdown-menu-submenu-popup {
   overflow: visible;
+  user-select: none;
 }
 
 /* Enable scrolling for Move To submenu - Issue #13350, #13948 */
-.ant-dropdown-menu-submenu .ant-dropdown-menu {
+.ant-dropdown-menu-submenu-popup .ant-dropdown-menu {
   max-height: 40vh;
   overflow-y: auto;
   overflow-x: hidden;
@@ -272,7 +289,7 @@ body[theme-mode='light']
 
 .ant-splitter-bar .ant-splitter-bar-dragger:hover::before {
   width: 4px !important;
-  background-color: var(--color-primary) !important;
+  background-color: var(--color-text-3) !important;
   transition-delay: 0.15s;
 }
 

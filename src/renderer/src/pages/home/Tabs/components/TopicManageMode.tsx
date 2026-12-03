@@ -357,7 +357,7 @@ const SelectedBadge: FC<PropsWithChildren<React.HTMLAttributes<HTMLSpanElement>>
   <span
     {...props}
     className={cn(
-      'inline-flex h-[18px] min-w-[18px] cursor-pointer items-center justify-center rounded-[9px] bg-[var(--color-primary)] px-[5px] font-medium text-[11px] text-white transition-opacity duration-200 hover:opacity-[0.85]',
+      'inline-flex h-[18px] min-w-[18px] cursor-pointer items-center justify-center rounded-[9px] bg-[var(--color-primary)] px-[5px] font-medium text-[11px] text-[var(--color-primary-foreground)] transition-opacity duration-200 hover:opacity-[0.85]',
       className
     )}>
     {children}

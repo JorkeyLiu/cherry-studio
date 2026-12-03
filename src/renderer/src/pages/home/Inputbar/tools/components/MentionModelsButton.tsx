@@ -6,6 +6,7 @@ import ToolPopover from '@renderer/pages/home/Inputbar/components/ToolPopover'
 import { getModelUniqId } from '@renderer/services/ModelService'
 import type { Assistant, Model } from '@renderer/types'
 import { getFancyProviderName } from '@renderer/utils'
+import { Button } from 'antd'
 import { sortBy } from 'lodash'
 import { ChevronDown, Plus } from 'lucide-react'
 import type { FC } from 'react'
@@ -119,7 +120,9 @@ const MentionModelsButton: FC<Props> = ({ assistant }) => {
   return (
     <ToolPopover open={open} onOpenChange={setOpen} content={content} width={320} placement="bottom">
       <ModelButton
-        type="button"
+        type="text"
+        htmlType="button"
+        $open={open}
         data-testid="mention-models-button"
         aria-label={placeholder}
         onClick={() => setOpen((v) => !v)}>
@@ -133,22 +136,27 @@ const MentionModelsButton: FC<Props> = ({ assistant }) => {
 
 /**
  * 紧凑模型触发按钮：聊天客户端常见的“图标 + 当前模型名 + 下拉箭头”
- * 形态。文字 13px/半粗、最大约 190px 省略；容器自适应宽度（ToolPopover
- * 的 Trigger 已放宽为 min 28px），方形工具按钮不受影响。
+ * 形态。直接复用 Ant Design text Button，保证 hover / active 与输入岛
+ * 其他按钮完全一致，圆角保持 8px。
  */
-const ModelButton = styled.button`
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 240px;
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  cursor: pointer;
-  color: var(--color-text);
-  &:hover {
-    background: var(--color-background-soft);
+const ModelButton = styled(Button)<{ $open?: boolean }>`
+  && {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    height: auto;
+    max-width: 240px;
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: var(--color-text);
+    box-shadow: none;
+    ${(p) => (p.$open ? 'background: var(--ant-button-text-hover-bg);' : '')}
+  }
+
+  &&:hover {
+    color: var(--color-text);
   }
 `
 
@@ -195,9 +203,10 @@ const ListItem = styled.div<{ $selected?: boolean }>`
   padding: 6px 8px;
   border-radius: 6px;
   cursor: pointer;
-  background: ${(p) => (p.$selected ? 'var(--color-background-soft)' : 'transparent')};
+  background: ${(p) => (p.$selected ? 'var(--color-list-item)' : 'transparent')};
+  transition: background-color 0.14s cubic-bezier(0.22, 1, 0.36, 1);
   &:hover {
-    background: var(--color-background-soft);
+    background: ${(p) => (p.$selected ? 'var(--color-list-item)' : 'var(--color-list-item-hover)')};
   }
 `
 

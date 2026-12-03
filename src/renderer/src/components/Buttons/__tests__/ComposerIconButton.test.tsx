@@ -4,7 +4,7 @@
  * Verifies:
  *  - 28x28 hit target with a 16px glyph lockdown for every composer tool;
  *  - enabled/disabled icon colors are distinct and explicit
- *    (`var(--color-primary)` for the primary tone, `var(--color-text-3)`
+ *    (`var(--color-text-1)` for the primary tone, `var(--color-text-3)`
  *    while disabled) so the global `.lucide` pin to `--color-icon` can no
  *    longer collapse both states into one color;
  *  - disabled never advertises the enabled action (active affordance is
@@ -93,7 +93,7 @@ describe('ComposerIconButton', () => {
 
   it('keeps enabled and disabled icon colors distinct and explicit', () => {
     const css = rules()
-    expect(css).toContain('var(--color-primary)')
+    expect(css).toContain('var(--color-text-1)')
     expect(css).toContain('var(--color-text-3)')
     expect(css).toContain(':disabled')
   })

@@ -1,6 +1,5 @@
 import { createAntdThemeConfig } from '@renderer/context/antdThemeConfig'
 import { MessageEditingProvider } from '@renderer/context/MessageEditingContext'
-import { useSettings } from '@renderer/hooks/useSettings'
 import store from '@renderer/store'
 import type { ThemeMode, Topic } from '@renderer/types'
 import type { Message } from '@renderer/types/newMessage'
@@ -81,11 +80,7 @@ export const selectVisibleExportMessages = (messages: Message[]): Message[] => {
  * settings state the live provider reads.
  */
 const TopicExportAntdTheme = ({ themeMode, children }: PropsWithChildren<{ themeMode: ThemeMode }>) => {
-  const {
-    userTheme: { colorPrimary }
-  } = useSettings()
-
-  return <ConfigProvider theme={createAntdThemeConfig({ themeMode, colorPrimary })}>{children}</ConfigProvider>
+  return <ConfigProvider theme={createAntdThemeConfig({ themeMode })}>{children}</ConfigProvider>
 }
 
 /**
