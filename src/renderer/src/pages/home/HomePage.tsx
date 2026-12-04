@@ -3,11 +3,9 @@ import SearchPopup from '@renderer/components/Popups/SearchPopup'
 import ResizableHandle from '@renderer/components/ResizableHandle'
 import { useAssistants } from '@renderer/hooks/useAssistant'
 import { useFullscreen } from '@renderer/hooks/useFullscreen'
-import { useSettings } from '@renderer/hooks/useSettings'
 import { useShortcut } from '@renderer/hooks/useShortcuts'
 import { useWorkspaceSidebar } from '@renderer/hooks/useStore'
 import { useActiveTopic } from '@renderer/hooks/useTopic'
-import { NAV_GUTTER_WIDTH_PX } from '@renderer/pages/home/Messages/MessageOutline'
 import {
   PAIRED_AXIS_FIXED_PX,
   requiredWindowWidth,
@@ -107,7 +105,6 @@ const HomeViewportScope: FC<HomeViewportScopeProps> = ({
   const location = useLocation()
   const state = location.state
 
-  const { messageNavigation } = useSettings()
   const isFullscreen = useFullscreen()
   const { t } = useTranslation()
   const { visible, width, toggleVisible } = useWorkspaceSidebar()
@@ -118,11 +115,10 @@ const HomeViewportScope: FC<HomeViewportScopeProps> = ({
   // route under its own key. Fail-closed by controller ownership/provenance —
   // dirty/owned states preserve the stored snapshot instead of overwriting it.
   const { freezeDisplayed } = useRouteViewportCommands()
-  // Paired chat floor: independent of the sidebar (minPair + the pair-axis chrome,
-  // plus the nav gutter when the navigator is mounted). Window minimum sums
-  // the sidebar + the measured fixed chrome + the chat floor — each counted once.
-  const chatColumnMin =
-    pairedMinPair > 0 ? pairedMinPair + PAIRED_AXIS_FIXED_PX + (messageNavigation ? NAV_GUTTER_WIDTH_PX * 2 : 0) : 0
+  // Paired chat floor: independent of the sidebar (minPair + the pair-axis chrome).
+  // Window minimum sums the sidebar + the measured fixed chrome + the chat floor —
+  // each counted once.
+  const chatColumnMin = pairedMinPair > 0 ? pairedMinPair + PAIRED_AXIS_FIXED_PX : 0
   const sidebarVisibleWidth = visible ? width : 0
   // Live window width (resize-subscribed): the drag clamp is a fixed-window
   // budget, never a render-time snapshot.

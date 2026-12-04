@@ -2433,7 +2433,10 @@ test.describe('conversation navigation redesign', () => {
     await expect(page.getByTestId('conversation-back-to-bottom')).toBeVisible({ timeout: 10000 })
 
     const box = await page.locator('#messages').first().boundingBox()
-    if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    if (box) await page.mouse.move(box.x + Math.min(80, box.width / 4), box.y + box.height / 2)
+    await expect(page.locator('[data-testid="conversation-navigation"]')).toHaveAttribute('data-expanded', 'false', {
+      timeout: 5000
+    })
 
     let pagedNewer = false
     for (let attempt = 0; attempt < 20 && !pagedNewer; attempt++) {

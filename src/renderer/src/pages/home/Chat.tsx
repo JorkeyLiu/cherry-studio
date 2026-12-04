@@ -40,7 +40,6 @@ import {
   COMPOSER_TAIL_INSET_VAR
 } from './Messages/composerOverlayGeometry'
 import ConversationNavigation from './Messages/ConversationNavigation'
-import { NAV_GUTTER_WIDTH_PX } from './Messages/MessageOutline'
 import Messages, { type MessagesHandle, type ReadingAnchorReport } from './Messages/Messages'
 import TopicSegmentDrawer from './Messages/TopicSegmentDrawer'
 
@@ -78,30 +77,6 @@ const ChatInner: FC<Props> = (props) => {
   const canvasRef = React.useRef<HTMLDivElement | null>(null)
   const displayedComposerHeight = COMPOSER_RESERVATION_HEIGHT_PX
   const displayedComposerTailInset = COMPOSER_RESERVATION_TAIL_INSET_PX
-  // Gutter-strip wheel: the nav gutter below is this row's own padding (only
-  // while the navigator is mounted), so a wheel parked over the strip
-  // (outside the rail's halo) lands on this host instead of the chat
-  // scroller. Forward it to #messages so the strip keeps the scroll behavior
-  // the full-width message boxes used to give it. Wheels bubbling up from
-  // message content already scrolled natively and are left alone (target
-  // check), so nothing scrolls twice. Pinch-zoom gestures are never
-  // forwarded; line/page wheel modes are normalized to pixels (16px per
-  // line, one viewport per page) and both axes are forwarded.
-  const handleNavGutterWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) return
-    if (event.ctrlKey || event.metaKey) return
-    const scroller = event.currentTarget.querySelector('#messages')
-    if (!scroller) return
-    let { deltaX, deltaY } = event
-    if (event.deltaMode === 1) {
-      deltaX *= 16
-      deltaY *= 16
-    } else if (event.deltaMode === 2) {
-      deltaX *= scroller.clientHeight
-      deltaY *= scroller.clientHeight
-    }
-    scroller.scrollBy({ left: deltaX, top: deltaY })
-  }
   const [filterIncludeUser, setFilterIncludeUser] = useState(false)
   const [readingAnchor, setReadingAnchor] = useState<ReadingAnchorReport | null>(null)
   // S3.5: ContentSearch is parent-owned lazy activation — zero instance before invocation.
@@ -437,37 +412,19 @@ const ChatInner: FC<Props> = (props) => {
                     {/*
                       Message/composer plane boundary (single contract, no per-component
                       z-fix). MessagePlane fills the canvas; ComposerPlane floats above it.
-                      While the navigator is mounted the message column reserves only the
-                      left nav gutter so no message box covers the rail strip, while the
-                      matching right-side centering balance is applied inside ScrollContainer
-                      (`--nav-balance-right`) so the `#messages` scrollbar stays flush on the
-                      window's right edge and the reading column remains centered with
-                      ComposerPlane. The overlay nav sorts before the column with no layer
-                      of its own while collapsed, so sibling order paints all ordinary
-                      content above it (overlapping pixels hit the message, only the
-                      exposed rail hovers) and its expanded panel rises above content by
-                      its own rule.
+                      The message column keeps symmetric horizontal gutters (28px left for
+                      the group rail + 22px right padding + 6px scrollbar = 28px right)
+                      so the reading column remains centered with ComposerPlane. The
+                      right-side navigator floats inside the right gutter clear of the
+                      scrollbar without shifting message content.
                     */}
                     <div
-                      style={
-                        {
-                          position: 'relative',
-                          display: 'flex',
-                          flex: 1,
-                          minHeight: 0,
-                          paddingLeft: messageNavigation ? NAV_GUTTER_WIDTH_PX : 0,
-                          '--nav-balance-right': `${messageNavigation ? NAV_GUTTER_WIDTH_PX : 0}px`
-                        } as React.CSSProperties
-                      }
-                      onWheel={messageNavigation ? handleNavGutterWheel : undefined}>
-                      {messageNavigation && (
-                        <RouteScopedConversationNavigation
-                          topicId={props.activeTopic.id}
-                          readingAnchor={readingAnchor}
-                          onNavigate={handleOutlineNavigate}
-                          contextBoundaryMessageId={sharedContextInfo.boundaryMessageId ?? null}
-                        />
-                      )}
+                      style={{
+                        position: 'relative',
+                        display: 'flex',
+                        flex: 1,
+                        minHeight: 0
+                      }}>
                       <Messages
                         ref={messagesRef}
                         assistant={assistant}
@@ -478,6 +435,14 @@ const ChatInner: FC<Props> = (props) => {
                         sharedContextInfo={sharedContextInfo}
                         onReadingAnchor={setReadingAnchor}
                       />
+                      {messageNavigation && (
+                        <RouteScopedConversationNavigation
+                          topicId={props.activeTopic.id}
+                          readingAnchor={readingAnchor}
+                          onNavigate={handleOutlineNavigate}
+                          contextBoundaryMessageId={sharedContextInfo.boundaryMessageId ?? null}
+                        />
+                      )}
                     </div>
                   </MessagePlane>
                   {isContentSearchActive && (

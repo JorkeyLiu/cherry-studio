@@ -15,7 +15,11 @@ import {
   type NavGroupRun,
   snapGroupCoord
 } from './navGroupRuns'
-import { NAV_GUTTER_INSET_PX, NAV_RAIL_BODY_INLINE_PAD_PX as BODY_INLINE_PADDING_PX } from './navRailGeometry'
+import {
+  NAV_GUTTER_INSET_PX,
+  NAV_RAIL_BODY_INLINE_PAD_PX as BODY_INLINE_PADDING_PX,
+  NAV_SCROLLBAR_GUTTER_PX
+} from './navRailGeometry'
 import { findFirstIndexWhere, findLastIndexWhere } from './navRowSearch'
 export interface MessageOutlineEntry {
   id: string
@@ -758,8 +762,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     const cap = Math.max(RAIL_CONTENT_WIDTH_PX, bodyCap - bodyChrome)
     setPanelCapPx((previous) => (previous === cap ? previous : cap))
     if (!expandedTarget) return
-    let needed = content.getBoundingClientRect().width
-    if (groupRunsCountRef.current > 0) needed += NAV_GROUP_GUTTER_PX
+    const needed = content.getBoundingClientRect().width
     if (needed <= 0) return
     const floor = Math.min(OUTLINE_MIN_WIDTH_PX, cap)
     const width = Math.min(Math.max(needed, floor), cap)
@@ -1319,6 +1322,9 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     }, COLLAPSE_GRACE_MS)
   }
 
+  const minContentWidth = panelCapPx == null ? OUTLINE_MIN_WIDTH_PX : Math.min(OUTLINE_MIN_WIDTH_PX, panelCapPx)
+  const hasGroupRuns = groupRuns.length > 0
+
   return (
     <MessageOutlineContainer
       data-testid="conversation-navigation"
@@ -1360,7 +1366,12 @@ const MessageOutline: FC<MessageOutlineProps> = ({
             // the rows take the pointer only once the switch has settled.
             data-outline-interactive={contentInteractive ? 'ready' : 'blocked'}
             style={{ width: expanded ? panelWidthPx : RAIL_CONTENT_WIDTH_PX }}>
-            <MessageOutlineContent ref={contentRef} style={panelCapPx == null ? undefined : { maxWidth: panelCapPx }}>
+            <MessageOutlineContent
+              ref={contentRef}
+              $hasGroupRuns={hasGroupRuns}
+              style={
+                panelCapPx == null ? { minWidth: minContentWidth } : { minWidth: minContentWidth, maxWidth: panelCapPx }
+              }>
               {/*Group overlay: one node link per run — a single 1px vertical line joining the first/last row centers with one hollow node at each end, plus an identical hollow node at every interior row when the run has three rows or more (no hooks; a single-row run is one node with no line, a two-row run is its two ends alone). No viewBox: user units are CSS px aligned to the content box (scrolls with it); stroke never distorts on resize. Geometry is written straight to line/circle attributes (see `updateGroupOverlay`) — no React state, mount once, opacity follows the handoff. Every node is the same 6px hollow ring — 1px group stroke, panel-surface fill — painted over the line, so the line never shows through.*/}
               <MessageOutlineGroupOverlay
                 aria-hidden="true"
@@ -1501,28 +1512,21 @@ const MessageOutline: FC<MessageOutlineProps> = ({
 
 const MessageOutlineContainer = styled.div`
   position: absolute;
-  // Left-edge inset positions the rail clear of the row host's edge; the
-  // body's halo reaches back over this inset by its own negative margin.
-  // The segment group-label pill (content context, later in DOM) paints
-  // above the collapsed rail by sibling order, so hover on the pill itself
-  // still never expands the nav.
-  inset: 0 0 0 ${NAV_GUTTER_INSET_PX}px;
-  // Single boundary layer contract, driven by the same expanded state the
-  // body projects onto data-expanded. The Chat message row stacks this
-  // overlay before its message column with no explicit layer while
-  // collapsed, so sibling paint order puts EVERY ordinary message box above
-  // the rail: overlapping pixels hit the message, and only the exposed rail
-  // strip (kept clear by the row's gutter padding) answers the pointer.
-  // Expanded the container rises to just above message content (z1001,
-  // covering group chrome and fold summaries) while staying below the
-  // drawer layers (1004/1005) and antd portal overlays (popover ~1030).
-  // No per-component raise, no invisible hover plane: the gutter does the
-  // separation, this one rule does the layering.
+  // Right-edge inset keeps the rail clear of the 6px #messages scrollbar
+  // plus NAV_GUTTER_INSET_PX; the body's halo reaches back over the inset
+  // without overlapping the scrollbar.
+  inset: 0 ${NAV_SCROLLBAR_GUTTER_PX + NAV_GUTTER_INSET_PX}px 0 0;
+  // Single boundary layer contract: container stays click-through
+  // (pointer-events: none) so only the compact halo receives pointer hits
+  // above #messages (z-index 1 < BackToBottom z 6 and segment pill z 1000).
+  // Expanded, the container rises to z 1001 (above segment chrome/fold
+  // summaries, below drawer layers 1004/1005 and antd portals ~1030).
   pointer-events: none;
   user-select: none;
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: flex-end;
+  z-index: 1;
   &[data-expanded='true'] {
     z-index: 1001;
   }
@@ -1559,11 +1563,11 @@ const MessageOutlineHalo = styled.div`
   flex: 0 1 auto;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   min-width: 0;
   min-height: 0;
-  padding: ${OUTLINE_HALO_PAD_PX}px ${OUTLINE_HALO_PAD_PX}px ${OUTLINE_HALO_PAD_PX}px ${NAV_GUTTER_INSET_PX}px;
-  margin: -${OUTLINE_HALO_PAD_PX}px -${OUTLINE_HALO_PAD_PX}px -${OUTLINE_HALO_PAD_PX}px -${NAV_GUTTER_INSET_PX}px;
+  padding: ${OUTLINE_HALO_PAD_PX}px ${NAV_GUTTER_INSET_PX}px ${OUTLINE_HALO_PAD_PX}px ${OUTLINE_HALO_PAD_PX}px;
+  margin: -${OUTLINE_HALO_PAD_PX}px -${NAV_GUTTER_INSET_PX}px -${OUTLINE_HALO_PAD_PX}px -${OUTLINE_HALO_PAD_PX}px;
   max-width: calc(min(${OUTLINE_MAX_WIDTH_PX}px, calc(100% - ${OUTLINE_MAX_WIDTH_INSET_PX}px)) + ${NAV_GUTTER_INSET_PX + OUTLINE_HALO_PAD_PX}px);
   max-height: calc(min(100%, ${COLLAPSED_MAX_HEIGHT_VH}vh, ${COLLAPSED_MAX_HEIGHT_PX}px) + ${2 * OUTLINE_HALO_PAD_PX}px);
   pointer-events: auto;
@@ -1575,7 +1579,7 @@ const MessageOutlineHalo = styled.div`
   &::after {
     content: '';
     position: absolute;
-    left: ${NAV_GUTTER_INSET_PX + BODY_INLINE_PADDING_PX}px;
+    right: ${NAV_GUTTER_INSET_PX + BODY_INLINE_PADDING_PX}px;
     width: ${TICK_MAJOR_WIDTH_PX}px;
     height: ${TICK_THICKNESS_PX}px;
     pointer-events: none;
@@ -1610,11 +1614,14 @@ const MessageOutlineHalo = styled.div`
 `
 
 const MessageOutlineItemDot = styled.div<{ $level: number }>`
+   position: absolute;
+   right: 0;
+   top: 50%;
+   transform: translateY(-50%);
    width: ${TICK_MINOR_WIDTH_PX}px;
    height: ${TICK_THICKNESS_PX}px;
    background: var(--color-text-3);
    border-radius: 1px;
-   margin-right: ${TICK_SLOT_WIDTH_PX - TICK_MINOR_WIDTH_PX}px;
    flex-shrink: 0;
    opacity: 1;
    transition:
@@ -1634,15 +1641,17 @@ const MessageOutlineItemDot = styled.div<{ $level: number }>`
  * fades over 140ms, so the dot and the text are never both clearly visible.
  */
 const MessageOutlineItemText = styled.div<{ $level: number; $miniLevel: number }>`
+   flex: 1;
+   min-width: 0;
+   text-align: left;
    overflow: hidden;
    color: var(--color-text-3);
    opacity: 0;
    transition: none;
    padding: 2px 8px;
-   padding-left: ${({ $level, $miniLevel }) => ($level - $miniLevel) * 8}px;
+   padding-left: ${({ $level, $miniLevel }) => 8 + ($level - $miniLevel) * 8}px;
    font-size: 13px;
    white-space: nowrap;
-   overflow: hidden;
    text-overflow: ellipsis;
  `
 
@@ -1655,6 +1664,7 @@ const MessageOutlineItemText = styled.div<{ $level: number; $miniLevel: number }
  * the clip stay one box in both states.
  */
 const MessageOutlineItem = styled.div<{ $active?: boolean; $major?: boolean }>`
+   position: relative;
    height: ${ROW_HEIGHT_COLLAPSED_PX}px;
    display: flex;
    align-items: center;
@@ -1695,7 +1705,6 @@ const MessageOutlineItem = styled.div<{ $active?: boolean; $major?: boolean }>`
     `
     ${MessageOutlineItemDot} {
       width: ${TICK_MAJOR_WIDTH_PX}px;
-      margin-right: ${TICK_SLOT_WIDTH_PX - TICK_MAJOR_WIDTH_PX}px;
     }
   `}
   // The current row stays identifiable in both states through neutral contrast
@@ -1723,12 +1732,14 @@ const MessageOutlineItem = styled.div<{ $active?: boolean; $major?: boolean }>`
  * browser can interpolate it, and an interrupted switch turns around from
  * whatever width is on screen at that moment.
  *
- * `overflow: visible` matters: the content beside it keeps its own intrinsic
- * width in both states, so the animation moves a clip instead of reflowing every
- * row, and that width stays measurable while the panel is narrow.
+ * `justify-content: flex-end` pins `MessageOutlineContent`'s right edge to the
+ * panel's right edge while `overflow: visible` keeps the intrinsic content
+ * measurable and stationary during leftward expansion.
  */
 const MessageOutlinePanel = styled.div`
   flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
   overflow: visible;
   transition: width ${EXPAND_TRANSITION_MS}ms ease-out;
 `
@@ -1754,10 +1765,13 @@ const MessageOutlinePanel = styled.div`
  * surface for wheel scrolling and its scrollbar, and the halo around it stays
  * the pointer's way in.
  */
-const MessageOutlineContent = styled.div`
+const MessageOutlineContent = styled.div<{ $hasGroupRuns?: boolean }>`
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
+  box-sizing: border-box;
   width: max-content;
+  padding-left: ${({ $hasGroupRuns }) => ($hasGroupRuns ? NAV_GROUP_GUTTER_PX : 0)}px;
   position: relative;
   gap: ${COLLAPSED_ROW_GAP_PX}px;
   // Static per state (3px compact / 4px open): the switch swaps the gap in its
@@ -1888,9 +1902,10 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
    flex: 0 1 auto;
    overflow-x: hidden;
    overflow-y: hidden;
+   scrollbar-gutter: auto;
    display: inline-flex;
    flex-direction: column;
-   padding: 0 0 0 ${BODY_INLINE_PADDING_PX}px;
+   padding: 0 ${BODY_INLINE_PADDING_PX}px 0 0;
    border-radius: 10px;
    pointer-events: auto;
    background-color: transparent;
@@ -1919,6 +1934,7 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
    &[data-expanded='true'] {
      padding: ${EXPANDED_BODY_PADDING_PX}px ${EXPANDED_BODY_PADDING_PX}px ${EXPANDED_BODY_PADDING_PX}px ${EXPANDED_BODY_PADDING_PX}px;
      overflow-y: auto;
+     scrollbar-gutter: stable;
      border-radius: 12px;
      ${frostedPopoverSurface}
      box-shadow:

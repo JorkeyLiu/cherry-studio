@@ -143,8 +143,10 @@ describe('MessageOutline restored original presentation', () => {
       .map((el) => el.textContent ?? '')
       .join('\n')
     const norm = css.replace(/\s+/g, '')
-    // Container covers the reading area and flex-centers the body vertically.
-    expect(norm).toContain('inset:0004px')
+    // Container covers the reading area (clear of the 6px scrollbar + 4px inset)
+    // and flex-centers the body vertically on the right edge.
+    expect(norm).toContain('inset:010px00')
+    expect(norm).toContain('justify-content:flex-end')
     expect(norm).toContain('display:flex')
     expect(norm).toContain('align-items:center')
     // Intrinsic body size is preserved (no cross-axis stretch).
@@ -634,9 +636,11 @@ describe('MessageOutline textless dividers', () => {
     expect(norm).toContain(
       '[data-fork-dot]{width:2px;height:2px;flex-shrink:0;border-radius:50%;background:var(--color-text-3);}'
     )
-    // The compact tick column uses the alternating 6px/12px ruler scale inside the 14px slot.
-    expect(norm).toContain('width:6px;height:1.5px;background:var(--color-text-3);border-radius:1px')
-    expect(norm).toContain('width:12px;margin-right:2px;')
+    // The compact tick column uses the alternating 6px/12px ruler scale anchored on the right edge.
+    expect(norm).toContain(
+      'right:0;top:50%;transform:translateY(-50%);width:6px;height:1.5px;background:var(--color-text-3);border-radius:1px'
+    )
+    expect(norm).toContain('width:12px;')
     // No painted label anywhere in the new form: the old 11.5px fork name is
     // gone, and no divider grows or clips text on the switch.
     expect(norm).not.toContain('font-size:11.5px')
@@ -1793,10 +1797,9 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
   })
 
   it('reserves the group gutter while a run is drawn without moving the cap', () => {
-    // The node links live in the rail's own left whitespace: the measured width
-    // reserves the 18px gutter (8px offset + 6px text gap) on top of the text,
-    // so the left-shifted line is never clipped and never presses the
-    // text. Dividers carry no text and reserve nothing.
+    // The node links live in the content's own 18px left padding while at least
+    // one run is drawn, so the measured content box includes the gutter
+    // directly and the column cap is untouched.
     const utils = render(
       <MessageOutline
         entries={ENTRIES}
@@ -1809,11 +1812,10 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     const panel = utils.getByTestId('conversation-nav-panel')
     const content = panel.firstElementChild as HTMLElement
     stubBox(nav, 0, 100, 400)
-    stubBox(content, 0, 100, 200)
+    stubBox(content, 0, 100, 218)
     stubGutter(body, 6)
     fireEvent.mouseEnter(body)
-    // Text alone would measure 200px; the gutter reserves the links' own
-    // whitespace on top, and the column cap is untouched.
+    expect(getComputedStyle(content).paddingLeft).toBe('18px')
     expect(panel.style.width).toBe('218px')
     expect(content.style.maxWidth).toBe('298px')
   })
@@ -2116,7 +2118,7 @@ describe('MessageOutline navigation hover halo', () => {
       .filter((rule) => !rule.includes('::before') && !rule.includes('::after'))
       .join('\n')
     expect(zoneBaseRule).not.toBe('')
-    for (const declaration of ['padding:10px10px10px4px', 'margin:-10px-10px-10px-4px', 'pointer-events:auto']) {
+    for (const declaration of ['padding:10px4px10px10px', 'margin:-10px-4px-10px-10px', 'pointer-events:auto']) {
       expect(zoneBaseRule).toContain(declaration)
     }
     // The full-height lane is what this is not: nothing out of flow, nothing

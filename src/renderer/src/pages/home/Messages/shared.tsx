@@ -26,13 +26,13 @@ export const ScrollContainer = styled.div`
   flex-direction: column;
   // Horizontal padding balances the 28px left gutter (room for the 1px rail +
   // vertical group name) against 22px right padding + the 6px stable
-  // scrollbar gutter (+ --nav-balance-right when the left nav rail is
-  // mounted), keeping the scrollbar flush on the right window edge while
-  // centering the reading column on the same axis as ComposerPlane;
+  // scrollbar gutter (which also houses the right-side nav rail), keeping the
+  // scrollbar flush on the right window edge while centering the reading
+  // column on the same axis as ComposerPlane;
   // tail is the floating composer overlay height plus the existing control band,
   // published as --composer-tail-inset on the chat canvas; the fallback is the
   // band alone so the trigger strip is always reserved, never double-counted).
-  padding: calc(var(--chat-band, var(--navbar-height)) + 24px) calc(22px + var(--nav-balance-right, 0px))
+  padding: calc(var(--chat-band, var(--navbar-height)) + 24px) 22px
     var(--composer-tail-inset, ${COMPOSER_FLOATING_CONTROL_BAND_PX}px) 28px;
   .multi-select-mode & {
     padding-bottom: max(60px, var(--composer-tail-inset, ${COMPOSER_FLOATING_CONTROL_BAND_PX}px));
