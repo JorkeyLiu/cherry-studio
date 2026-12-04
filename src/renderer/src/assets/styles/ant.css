@@ -297,3 +297,12 @@ body[theme-mode='light']
   width: 4px !important;
   background-color: var(--color-primary) !important;
 }
+
+/* Dark-mode Switch handle contrast: softer knob when off, crisp white knob when on */
+body:not([theme-mode='light']) .ant-switch .ant-switch-handle::before {
+  background-color: rgba(255, 255, 255, 0.62);
+}
+
+body:not([theme-mode='light']) .ant-switch.ant-switch-checked .ant-switch-handle::before {
+  background-color: #ffffff;
+}

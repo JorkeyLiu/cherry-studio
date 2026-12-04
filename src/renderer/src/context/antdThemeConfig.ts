@@ -85,9 +85,10 @@ export const createAntdThemeConfig = ({ themeMode }: { themeMode: ThemeMode }): 
         trackBg: 'rgba(153,153,153,0.15)'
       },
       Switch: {
-        colorTextQuaternary: 'rgba(153,153,153,0.20)',
-        colorPrimary: isDark ? 'rgba(255, 255, 255, 0.36)' : '#27272a',
-        colorPrimaryHover: isDark ? 'rgba(255, 255, 255, 0.48)' : '#3f3f46',
+        colorTextQuaternary: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.14)',
+        colorTextTertiary: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.2)',
+        colorPrimary: isDark ? '#737373' : '#636366',
+        colorPrimaryHover: isDark ? '#858585' : '#525256',
         trackMinWidth: 40,
         handleSize: 19,
         trackMinWidthSM: 28,
