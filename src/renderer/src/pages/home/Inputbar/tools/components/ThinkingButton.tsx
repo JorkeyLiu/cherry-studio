@@ -302,9 +302,9 @@ const OptionItem = styled.div<{ $selected?: boolean }>`
   padding: 6px 8px;
   border-radius: 6px;
   cursor: pointer;
-  background: ${(p) => (p.$selected ? 'var(--color-background-soft)' : 'transparent')};
+  background: ${(p) => (p.$selected ? 'var(--color-list-item)' : 'transparent')};
   &:hover {
-    background: var(--color-background-soft);
+    background: ${(p) => (p.$selected ? 'var(--color-list-item)' : 'var(--color-list-item-hover)')};
   }
 `
 
