@@ -89,7 +89,7 @@ const CodeViewer = ({
   onRequestExpand
 }: CodeViewerProps) => {
   const { fontSize: _fontSize } = useSettings()
-  const { getShikiPreProperties, isShikiThemeDark } = useCodeStyle()
+  const { getShikiPreProperties, isShikiThemeDark, activeShikiTheme } = useCodeStyle()
   const shikiThemeRef = useRef<HTMLDivElement>(null)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const callerId = useRef(`${Date.now()}-${uuid()}`).current
@@ -361,8 +361,8 @@ const CodeViewer = ({
     callerId
   })
 
-  // One debounce pair lives for the viewer's lifetime. Both wrappers call the
-  // newest highlight callback with the latest requested target, so a streamed
+  // One coalescing window lives for the viewer's lifetime. Each wrapper reads
+  // the newest highlight callback and the latest requested target, so a streamed
   // chunk or a fast scroll can never leave a stale count in a pending timer.
   const latestHighlightRef = useRef(highlightLines)
   latestHighlightRef.current = highlightLines
@@ -370,10 +370,25 @@ const CodeViewer = ({
   const requestHighlight = useCallback(() => {
     void latestHighlightRef.current?.(pendingTargetRef.current)
   }, [])
-  const streamHighlight = useMemo(
-    () => debounce(() => requestHighlight(), STREAM_HIGHLIGHT_DELAY_MS),
-    [requestHighlight]
-  )
+  // Streamed content coalesces for STREAM_HIGHLIGHT_DELAY_MS, but the deadline
+  // is not restarted by later chunks: content that keeps arriving faster than
+  // the window must still commit repeatedly instead of waiting for the text to
+  // stop. At most one deadline and one request are pending at any time.
+  const streamTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelStreamHighlight = useCallback(() => {
+    if (streamTimerRef.current !== null) {
+      clearTimeout(streamTimerRef.current)
+      streamTimerRef.current = null
+    }
+  }, [])
+  const scheduleStreamHighlight = useCallback(() => {
+    if (streamTimerRef.current !== null) return
+    streamTimerRef.current = setTimeout(() => {
+      streamTimerRef.current = null
+      requestHighlight()
+    }, STREAM_HIGHLIGHT_DELAY_MS)
+  }, [requestHighlight])
+  // Pure scrolling keeps the shorter, restartable window.
   const scrollHighlight = useMemo(
     () => debounce(() => requestHighlight(), SCROLL_HIGHLIGHT_DELAY_MS),
     [requestHighlight]
@@ -384,23 +399,25 @@ const CodeViewer = ({
 
   useEffect(() => {
     return () => {
-      streamHighlight.cancel()
+      cancelStreamHighlight()
       scrollHighlight.cancel()
     }
-  }, [streamHighlight, scrollHighlight])
+  }, [cancelStreamHighlight, scrollHighlight])
 
-  // A language switch must not let a pending timer highlight old text with the
-  // new tokenizer (or the reverse). The new language starts with a fresh
-  // immediate request instead of waiting out a debounce.
+  // A language switch or an effective theme switch starts a new highlight
+  // generation: the hook has already dropped the old tokens and the old
+  // tokenizer, so the visible target must be requested again instead of waiting
+  // for the content or the range to move.
   useEffect(() => {
-    streamHighlight.cancel()
+    cancelStreamHighlight()
     scrollHighlight.cancel()
     previousTargetRef.current = 0
     hasHighlightedRef.current = false
-  }, [language, streamHighlight, scrollHighlight])
+  }, [language, activeShikiTheme, cancelStreamHighlight, scrollHighlight])
 
-  // 渐进式高亮：首轮可见行立即调度；内容流保持原有 debounce；纯滚动用
-  // 可合并的短 debounce，连续滚动只在最后一次范围变化后触发一次。
+  // 渐进式高亮：首轮可见行立即调度；内容流用有界合并窗口；纯滚动用可合并的
+  // 短 debounce。两条路径互不取消：滚动不会推迟流式的截止时间，流式也不会
+  // 取消已经合并的滚动请求，因此二者交错时仍能持续出 token。
   useEffect(() => {
     if (virtualItems.length === 0 || !shikiThemeRef.current) return
 
@@ -412,7 +429,7 @@ const CodeViewer = ({
       hasHighlightedRef.current = true
       previousTargetRef.current = targetCount
       pendingTargetRef.current = targetCount
-      streamHighlight.cancel()
+      cancelStreamHighlight()
       scrollHighlight.cancel()
       requestHighlight()
       return
@@ -423,13 +440,20 @@ const CodeViewer = ({
     pendingTargetRef.current = targetCount
 
     if (contentChanged) {
-      scrollHighlight.cancel()
-      streamHighlight()
+      scheduleStreamHighlight()
     } else {
-      streamHighlight.cancel()
       scrollHighlight()
     }
-  }, [language, rawLines, virtualItems, requestHighlight, streamHighlight, scrollHighlight])
+  }, [
+    language,
+    activeShikiTheme,
+    rawLines,
+    virtualItems,
+    requestHighlight,
+    scheduleStreamHighlight,
+    cancelStreamHighlight,
+    scrollHighlight
+  ])
 
   // Monitor selection changes, clear stale selection state, and auto-expand in collapsed state
   const handleSelectionChange = useMemo(

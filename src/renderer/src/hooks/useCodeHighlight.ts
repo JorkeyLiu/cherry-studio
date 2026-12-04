@@ -34,6 +34,11 @@ export const useCodeHighlight = ({ rawLines, language, callerId }: UseCodeHighli
   const tokenLinesCountRef = useRef(0)
   const generationRef = useRef(0)
   const generationLanguageRef = useRef(language)
+  // The last content that actually produced tokens in the current generation.
+  // Callers may legitimately ask twice for the same target (a coalesced stream
+  // commit and a coalesced scroll window overlap), so this is what keeps those
+  // overlapping asks from tokenizing the same text again.
+  const committedRequestRef = useRef<{ content: string; generation: number } | null>(null)
   const shikiThemeRef = useRef(activeShikiTheme)
   // The debounced caller recreates `highlightLines` only when the context
   // service changes, not on every streamed line. Always read the newest lines.
@@ -71,6 +76,11 @@ export const useCodeHighlight = ({ rawLines, language, callerId }: UseCodeHighli
       // Guard against a caller holding a pre-switch callback.
       invalidateLanguage(language)
 
+      const committed = committedRequestRef.current
+      if (committed && committed.generation === generationRef.current && committed.content === currentContent) {
+        return
+      }
+
       // The pending request carries its own language and highlighter: the loop
       // started under the old language must not tokenize new content with its
       // stale closure.
@@ -95,11 +105,20 @@ export const useCodeHighlight = ({ rawLines, language, callerId }: UseCodeHighli
 
           const result = await request.highlight(request.content, request.language, request.callerId)
 
-          // A newer language generation supersedes this result entirely.
-          if (request.generation !== generationRef.current) continue
+          // A newer generation supersedes this result entirely. The tokenizer
+          // is a singleton per caller, and the superseded request may have
+          // written its own state into it after it settled (a cache keyed by
+          // the same content), so that state is removed before the newest
+          // request is drained - otherwise the newest request could be
+          // answered from the stale cache with no tokens at all.
+          if (request.generation !== generationRef.current) {
+            cleanupTokenizers(request.callerId)
+            continue
+          }
 
           // 如有结果，更新 tokenLines
           if (result.lines.length > 0 || result.recall !== 0) {
+            committedRequestRef.current = { content: request.content, generation: request.generation }
             setTokenLines((prev) => {
               return result.recall === -1
                 ? result.lines
@@ -111,16 +130,27 @@ export const useCodeHighlight = ({ rawLines, language, callerId }: UseCodeHighli
         processingRef.current = false
       }
     },
-    [callerId, highlightStreamingCode, invalidateLanguage, language]
+    [callerId, cleanupTokenizers, highlightStreamingCode, invalidateLanguage, language]
   )
 
   const resetHighlight = useCallback(() => {
     generationRef.current += 1
+    // The tokens are dropped: a request issued after this boundary must not be
+    // rejected by the "already covered" checks, not even before the cleared
+    // token state has been committed.
+    tokenLinesCountRef.current = 0
+    committedRequestRef.current = null
     cleanupTokenizers(callerId)
     setTokenLines([])
   }, [callerId, cleanupTokenizers])
 
-  // 主题变化时强制重新高亮
+  // 主题变化时强制重新高亮。An effective theme switch starts a new highlight
+  // generation: tokens of the previous theme are dropped and any in-flight
+  // result of the old theme is discarded. The caller owns the follow-up request
+  // because only it knows the visible target, so it must issue one in the same
+  // commit. Effects here are registered before the caller's effects, so the
+  // generation bump and the token reset are already in place when the caller's
+  // effect asks for the visible target again.
   useEffect(() => {
     if (shikiThemeRef.current !== activeShikiTheme) {
       shikiThemeRef.current = activeShikiTheme
@@ -131,6 +161,9 @@ export const useCodeHighlight = ({ rawLines, language, callerId }: UseCodeHighli
   // 组件卸载时清理资源
   useEffect(() => {
     return () => {
+      // Unmount is a generation boundary too: a late result must neither commit
+      // nor keep tokenizer state alive.
+      generationRef.current += 1
       cleanupTokenizers(callerId)
     }
   }, [callerId, cleanupTokenizers])

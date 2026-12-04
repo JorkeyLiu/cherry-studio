@@ -9,23 +9,50 @@ const MAX_MOUNTED = VISIBLE_LINES + OVERSCAN * 2
 const STREAM_DELAY_MS = 300
 const SCROLL_DELAY_MS = 80
 
-const env = vi.hoisted(() => ({
-  highlight: vi.fn(),
-  highlightedContent: [] as string[],
-  highlightedLanguage: [] as string[],
-  visibleRange: { start: 0, end: 1 },
-  options: [] as Array<{ count: number; overscan: number }>
-}))
+const env = vi.hoisted(() => {
+  const themeListeners = new Set<() => void>()
+  const state = { activeShikiTheme: 'one-light' }
+  return {
+    highlight: vi.fn(),
+    highlightedContent: [] as string[],
+    highlightedLanguage: [] as string[],
+    visibleRange: { start: 0, end: 1 },
+    options: [] as Array<{ count: number; overscan: number }>,
+    // Effective shiki theme; a change is a highlight generation boundary.
+    get activeShikiTheme(): string {
+      return state.activeShikiTheme
+    },
+    set activeShikiTheme(theme: string) {
+      state.activeShikiTheme = theme
+      for (const listener of themeListeners) listener()
+    },
+    // The real style context re-renders the viewer on a theme change (CodeViewer
+    // is memoized); a store subscription reproduces that for the mocked provider.
+    subscribeTheme(listener: () => void) {
+      themeListeners.add(listener)
+      return () => {
+        themeListeners.delete(listener)
+      }
+    }
+  }
+})
 
 vi.mock('@logger', () => ({
   loggerService: { withContext: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }
 }))
-vi.mock('@renderer/context/CodeStyleProvider', () => ({
-  useCodeStyle: () => ({
-    getShikiPreProperties: async () => ({}),
-    isShikiThemeDark: true
-  })
-}))
+vi.mock('@renderer/context/CodeStyleProvider', async () => {
+  const { useSyncExternalStore } = await import('react')
+  return {
+    useCodeStyle: () => {
+      const theme = useSyncExternalStore(env.subscribeTheme, () => env.activeShikiTheme)
+      return {
+        getShikiPreProperties: async () => ({}),
+        isShikiThemeDark: theme !== 'one-light',
+        activeShikiTheme: theme
+      }
+    }
+  }
+})
 vi.mock('@renderer/hooks/useCodeHighlight', () => ({
   // New identity per render: the scheduled callers must use the latest one.
   useCodeHighlight: ({ rawLines, language }: { rawLines: string[]; language: string }) => ({
@@ -290,6 +317,117 @@ describe('CodeViewer virtual range', () => {
     expect(env.highlight).toHaveBeenCalledTimes(1)
     expect(env.highlight).toHaveBeenCalledWith(1000)
     expectNoPlainFallback()
+  })
+  it('restores highlighting when the effective theme changes with unchanged content and range', () => {
+    render(<CodeViewer value={'alpha\nbeta'} language="ts" />)
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    expect(env.highlight).toHaveBeenCalledWith(2)
+    expect(env.highlightedContent).toEqual(['alpha|beta'])
+
+    env.highlight.mockClear()
+    env.highlightedContent.length = 0
+    act(() => {
+      // Only the effective theme changes: content and visible range stay put.
+      env.activeShikiTheme = 'material-theme-darker'
+    })
+    // A theme boundary must not wait for the stream window: the dropped tokens
+    // are re-requested for the current target immediately.
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    expect(env.highlight).toHaveBeenCalledWith(2)
+    expect(env.highlightedContent).toEqual(['alpha|beta'])
+
+    env.highlight.mockClear()
+    env.highlightedContent.length = 0
+    act(() => {
+      env.activeShikiTheme = 'one-light'
+    })
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    expect(env.highlight).toHaveBeenCalledWith(2)
+    expect(env.highlightedContent).toEqual(['alpha|beta'])
+
+    void act(() => vi.advanceTimersByTime(STREAM_DELAY_MS))
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps committing while content streams faster than the stream window', () => {
+    let lines = ['line 0']
+    const viewer = () => <CodeViewer value={lines.join('\n')} language="ts" />
+    env.visibleRange = { start: 0, end: 0 }
+    const { rerender } = render(viewer())
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    env.highlight.mockClear()
+
+    const targets: number[] = []
+    for (let step = 0; step < 40; step += 1) {
+      lines = [...lines, `line ${step + 1}`]
+      // The mounted window follows the streamed tail, as in an expanded viewer.
+      env.visibleRange = { start: 0, end: lines.length - 1 }
+      act(() => {
+        rerender(viewer())
+      })
+      void act(() => vi.advanceTimersByTime(55))
+      for (let index = targets.length; index < env.highlight.mock.calls.length; index += 1) {
+        targets.push(Number(env.highlight.mock.calls[index][0]))
+      }
+    }
+
+    // 2200ms of sub-window chunks must still produce bounded, spaced commits,
+    // never one commit per chunk and never a single commit at the very end.
+    expect(targets.length).toBeGreaterThanOrEqual(6)
+    expect(targets.length).toBeLessThanOrEqual(9)
+    for (let index = 1; index < targets.length; index += 1) {
+      expect(targets[index]).toBeGreaterThan(targets[index - 1])
+    }
+    expect(targets[targets.length - 1]).toBeGreaterThanOrEqual(25)
+  })
+
+  it('keeps committing while content and scroll changes interleave faster than both windows', () => {
+    const buildValue = (lineCount: number) =>
+      Array.from({ length: lineCount }, (_, index) => `line ${index}`).join('\n')
+    let lineCount = 200
+    env.visibleRange = { start: 0, end: VISIBLE_LINES - 1 }
+    const { rerender } = render(
+      <CodeViewer value={buildValue(lineCount)} language="ts" expanded={false} wrapped={false} maxHeight={350} />
+    )
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    env.highlight.mockClear()
+
+    for (let step = 0; step < 12; step += 1) {
+      if (step % 2 === 0) {
+        lineCount += 20
+        // The mounted window trails the streamed tail.
+        env.visibleRange = { start: lineCount - 40, end: lineCount - 21 }
+      } else {
+        // A scroll jumps the mounted window towards the tail.
+        env.visibleRange = { start: lineCount - 20, end: lineCount - 1 }
+      }
+      act(() => {
+        rerender(
+          <CodeViewer value={buildValue(lineCount)} language="ts" expanded={false} wrapped={false} maxHeight={350} />
+        )
+      })
+      void act(() => vi.advanceTimersByTime(50))
+    }
+
+    expect(env.highlight.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(Number(env.highlight.mock.calls[env.highlight.mock.calls.length - 1][0])).toBeGreaterThanOrEqual(200)
+  })
+
+  it('cancels the bounded stream deadline and the scroll window on unmount', () => {
+    const { rerender, unmount } = render(<CodeViewer value="alpha" language="ts" />)
+    expect(env.highlight).toHaveBeenCalledTimes(1)
+    env.highlight.mockClear()
+
+    act(() => {
+      rerender(<CodeViewer value={'alpha\nbeta'} language="ts" />)
+    })
+    void act(() => vi.advanceTimersByTime(30))
+    act(() => {
+      rerender(<CodeViewer value={'alpha\nbeta\ngamma'} language="ts" />)
+    })
+    unmount()
+    void act(() => vi.advanceTimersByTime(STREAM_DELAY_MS))
+    expect(env.highlight).not.toHaveBeenCalled()
   })
 })
 
