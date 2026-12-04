@@ -6,14 +6,14 @@ export const ToolWrapper = styled.div`
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   user-select: none;
   transition: all 0.2s ease;
   color: var(--color-text-3);
 
   &:hover {
-    background-color: var(--color-background-soft);
+    background-color: var(--md-surface-hover, var(--color-list-item-hover));
     .tool-icon {
       color: var(--color-text-1);
     }

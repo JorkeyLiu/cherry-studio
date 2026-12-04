@@ -69,15 +69,15 @@ const CodeToolbar = ({ tools }: { tools: ActionTool[] }) => {
 
 const StickyWrapper = styled.div`
   position: sticky;
-  top: 28px;
+  top: 30px;
   z-index: 10;
 `
 
 const ToolbarWrapper = styled(HStack)`
   position: absolute;
   align-items: center;
-  bottom: 0.3rem;
-  right: 0.5rem;
+  bottom: 6px;
+  right: 8px;
   height: 24px;
   gap: 4px;
 `

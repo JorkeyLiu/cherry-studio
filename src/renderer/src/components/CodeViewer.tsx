@@ -620,7 +620,7 @@ const ScrollContainer = styled.div<{
   position: relative;
   border-radius: inherit;
   /* padding right 下沉到 line-content 中 */
-  padding: 0.5em 0 0.5em 1em;
+  padding: 0.45em 0 0.75em 1em;
 
   .line {
     display: flex;

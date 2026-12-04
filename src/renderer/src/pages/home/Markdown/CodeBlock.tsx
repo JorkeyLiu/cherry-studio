@@ -64,17 +64,13 @@ const CodeBlock: React.FC<Props> = ({ children, className, node, blockId }) => {
   // On Windows, Unix-style paths are not valid local paths, so skip detection there.
   if (!isWin && typeof children === 'string' && /^\/[\w.-]+(?:\/[\w.-]+)+$/.test(children)) {
     return (
-      <code className={className} style={{ textWrap: 'wrap', fontSize: '95%', padding: '2px 4px' }}>
+      <code className={className}>
         <ClickableFilePath path={children} />
       </code>
     )
   }
 
-  return (
-    <code className={className} style={{ textWrap: 'wrap', fontSize: '95%', padding: '2px 4px' }}>
-      {children}
-    </code>
-  )
+  return <code className={className}>{children}</code>
 }
 
 export default memo(CodeBlock)

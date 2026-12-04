@@ -55,7 +55,7 @@ const HtmlArtifactsCard: FC<Props> = ({ html, onSave, isStreaming = false }) => 
       <Container $isStreaming={isStreaming}>
         <Header>
           <IconWrapper $isStreaming={isStreaming}>
-            {isStreaming ? <Sparkles size={20} color="white" /> : <Globe size={20} color="white" />}
+            {isStreaming ? <Sparkles size={18} /> : <Globe size={18} />}
           </IconWrapper>
           <TitleSection>
             <Title>{title}</Title>
@@ -118,9 +118,9 @@ const HtmlArtifactsCard: FC<Props> = ({ html, onSave, isStreaming = false }) => 
 }
 
 const Container = styled.div<{ $isStreaming: boolean }>`
-  background: var(--color-background);
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
+  background: var(--md-surface-card);
+  box-shadow: var(--md-card-shadow);
+  border-radius: 12px;
   overflow: hidden;
   margin: 10px 0;
   margin-top: 0;
@@ -144,10 +144,8 @@ const Header = styled.div`
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 20px 24px 16px;
-  background: var(--color-background-soft);
-  border-bottom: 1px solid var(--color-border);
-  border-radius: 8px 8px 0 0;
+  padding: 16px 18px 10px;
+  background: transparent;
 `
 
 const IconWrapper = styled.div<{ $isStreaming: boolean }>`
@@ -155,17 +153,12 @@ const IconWrapper = styled.div<{ $isStreaming: boolean }>`
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 44px;
-  height: 44px;
-  background: ${(props) =>
-    props.$isStreaming
-      ? 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)'
-      : 'linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)'};
-  border-radius: 12px;
-  color: white;
-  box-shadow: ${(props) =>
-    props.$isStreaming ? '0 4px 6px -1px rgba(245, 158, 11, 0.3)' : '0 4px 6px -1px rgba(59, 130, 246, 0.3)'};
-  transition: background 0.3s ease;
+  width: 40px;
+  height: 40px;
+  background: var(--md-inline-code-bg);
+  border-radius: 10px;
+  color: var(--color-text-1);
+  transition: background-color 0.2s ease;
 `
 
 const TitleSection = styled.div`
@@ -192,8 +185,7 @@ const TypeBadge = styled.div`
   align-items: center;
   gap: 4px;
   padding: 3px 6px;
-  background: var(--color-background-mute);
-  border: 1px solid var(--color-border);
+  background: var(--md-inline-code-bg);
   border-radius: 6px;
   font-size: 10px;
   font-weight: 500;
@@ -203,7 +195,7 @@ const TypeBadge = styled.div`
 
 const Content = styled.div`
   padding: 0;
-  background: var(--color-background);
+  background: transparent;
 `
 
 const ButtonContainer = styled.div`

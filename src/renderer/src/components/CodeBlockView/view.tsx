@@ -1,4 +1,3 @@
-import { Icon } from '@iconify/react'
 import type { ActionTool } from '@renderer/components/ActionTools'
 import {
   CodeToolbar,
@@ -12,9 +11,9 @@ import CodeViewer from '@renderer/components/CodeViewer'
 import type { BasicPreviewHandles } from '@renderer/components/Preview'
 import { MAX_COLLAPSED_CODE_HEIGHT } from '@renderer/config/constant'
 import { getExtensionByLanguage } from '@renderer/utils/code-language'
-import { getFileIconName } from '@renderer/utils/fileIconName'
 import { extractHtmlTitle, getFileNameFromHtmlTitle } from '@renderer/utils/formats'
 import dayjs from 'dayjs'
+import { FileCode2 } from 'lucide-react'
 import React, { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled, { css } from 'styled-components'
@@ -211,11 +210,9 @@ export const CodeBlockView: React.FC<Props> = memo(({ children, language }) => {
     if (isInSpecialView) {
       return <CodeHeader $isInSpecialView>{''}</CodeHeader>
     }
-    const ext = getExtensionByLanguage(language)
-    const iconName = getFileIconName(`file${ext}`)
     return (
       <CodeHeader $isInSpecialView={false}>
-        <Icon icon={`material-icon-theme:${iconName}`} style={{ fontSize: '1.1em', marginRight: 6 }} />
+        <FileCode2 size={14} style={{ marginRight: 6, color: 'var(--color-text-2)', opacity: 0.78, flexShrink: 0 }} />
         {language.charAt(0).toUpperCase() + language.slice(1)}
       </CodeHeader>
     )
@@ -254,10 +251,18 @@ const CodeBlockWrapper = styled.div<{ $isInSpecialView: boolean }>`
    * 二是 代码块内容过少时 toolbar 会和 title 重叠。
    */
   min-width: 35ch;
+  ${(props) =>
+    !props.$isInSpecialView &&
+    css`
+      border-radius: 12px;
+      background-color: var(--md-surface-card);
+      box-shadow: var(--md-card-shadow);
+      overflow: clip;
+    `}
 
   .code-toolbar {
-    background-color: ${(props) => (props.$isInSpecialView ? 'transparent' : 'var(--color-background-mute)')};
-    border-radius: ${(props) => (props.$isInSpecialView ? '0' : '4px')};
+    background: transparent;
+    border-radius: ${(props) => (props.$isInSpecialView ? '0' : '6px')};
     opacity: 0;
     transition: opacity 0.2s ease;
     transform: translateZ(0);
@@ -276,16 +281,17 @@ const CodeBlockWrapper = styled.div<{ $isInSpecialView: boolean }>`
 const CodeHeader = styled.div<{ $isInSpecialView?: boolean }>`
   display: flex;
   align-items: center;
-  color: var(--color-text);
-  font-size: 14px;
+  color: ${(props) => (props.$isInSpecialView ? 'var(--color-text)' : 'var(--color-text-2)')};
+  font-size: 12px;
   line-height: 1;
-  font-weight: bold;
-  padding: 0 10px;
-  border-top-left-radius: 8px;
-  border-top-right-radius: 8px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  padding: ${(props) => (props.$isInSpecialView ? '0 12px' : '4px 14px 0')};
+  border-top-left-radius: ${(props) => (props.$isInSpecialView ? '12px' : '0')};
+  border-top-right-radius: ${(props) => (props.$isInSpecialView ? '12px' : '0')};
   margin-top: ${(props) => (props.$isInSpecialView ? '6px' : '0')};
   height: ${(props) => (props.$isInSpecialView ? '16px' : '34px')};
-  background-color: ${(props) => (props.$isInSpecialView ? 'transparent' : 'var(--color-background-mute)')};
+  background: transparent;
   user-select: none;
 `
 
@@ -299,12 +305,14 @@ const SplitViewWrapper = styled.div<{ $isSpecialView: boolean; $isSplitView: boo
 
   &:not(:has(+ [class*='Container'])) {
     // 特殊视图的 header 会隐藏，所以全都使用圆角
-    border-radius: ${(props) => (props.$isSpecialView ? '8px' : '0 0 8px 8px')};
-    // FIXME: 滚动条边缘会溢出，可以考虑增加 padding，但是要保证代码主题颜色铺满容器。
-    // overflow: hidden;
+    border-radius: ${(props) => (props.$isSpecialView ? '12px' : '0 0 12px 12px')};
     .code-viewer {
       border-radius: inherit;
     }
+  }
+
+  .code-viewer.shiki {
+    background-color: transparent !important;
   }
 
   // 在 split 模式下添加中间分隔线
@@ -320,7 +328,7 @@ const SplitViewWrapper = styled.div<{ $isSpecialView: boolean; $isSplitView: boo
         bottom: 0;
         left: 50%;
         width: 1px;
-        background-color: var(--color-background-mute);
+        background-color: var(--color-border);
         transform: translateX(-50%);
         z-index: 1;
       }
