@@ -279,11 +279,24 @@ export type Usage = OpenAI.Completions.CompletionUsage & {
   cost?: number
 }
 
+/**
+ * One client-received stream measurement. `basis` distinguishes this
+ * semantics from any earlier speed record; `estimated_tokens` and
+ * `duration_millsec` are the independent numerator/denominator, so editing
+ * message usage later can never change the saved speed.
+ */
+export type StreamOutputMeasurement = {
+  basis: 'client-received-v1'
+  estimated_tokens: number
+  duration_millsec: number
+}
+
 export type Metrics = {
-  completion_tokens: number
-  time_completion_millsec: number
+  completion_tokens?: number
+  time_completion_millsec?: number
   time_first_token_millsec?: number
   time_thinking_millsec?: number
+  stream_output?: StreamOutputMeasurement
 }
 
 export enum TopicType {

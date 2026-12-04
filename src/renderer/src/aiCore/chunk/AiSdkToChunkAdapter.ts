@@ -15,6 +15,7 @@ import { flushLinkConverterBuffer } from '@renderer/utils/linkConverter'
 import { AISDKError, type TextStreamPart, type ToolSet } from 'ai'
 
 import { ToolCallChunkHandler } from './handleToolCallChunk'
+import { ClientReceivedStreamAccumulator } from './streamOutputRate'
 
 const logger = loggerService.withContext('AiSdkToChunkAdapter')
 
@@ -33,6 +34,8 @@ export class AiSdkToChunkAdapter {
   private hasActiveText = false
   private thinkingStarted = false
   private hasTerminalChunk = false
+  private measureStreamOutput: boolean
+  private streamOutputAccumulator: ClientReceivedStreamAccumulator | null = null
 
   constructor(
     private onChunk: (chunk: Chunk) => void,
@@ -40,12 +43,14 @@ export class AiSdkToChunkAdapter {
     accumulate?: boolean,
     _enableWebSearch?: boolean,
     providerId?: string,
-    idleTimeout?: IdleTimeoutHandle
+    idleTimeout?: IdleTimeoutHandle,
+    streamOutput = false
   ) {
     this.toolCallHandler = new ToolCallChunkHandler(onChunk, [])
     this.accumulate = accumulate
     this.providerId = providerId
     this.idleTimeout = idleTimeout
+    this.measureStreamOutput = streamOutput
   }
 
   private markFirstTokenIfNeeded() {
@@ -57,6 +62,7 @@ export class AiSdkToChunkAdapter {
   private resetTimingState() {
     this.responseStartTimestamp = null
     this.firstTokenTimestamp = null
+    this.streamOutputAccumulator = this.measureStreamOutput ? new ClientReceivedStreamAccumulator() : null
     this.hasActiveReasoning = false
     this.hasActiveText = false
     this.thinkingStarted = false
@@ -237,6 +243,9 @@ export class AiSdkToChunkAdapter {
         }
         break
       case 'text-delta': {
+        // Capture the raw SDK content delta at adapter ingress, before any
+        // visibility filter, link conversion or fallback emission.
+        this.streamOutputAccumulator?.record(performance.now(), chunk.text)
         // Bare text-delta without TEXT_START must close active reasoning and emit canonical TEXT_START once
         if (this.hasActiveReasoning || final.reasoningContent) {
           this.emitThinkingCompleteIfNeeded(final)
@@ -297,6 +306,7 @@ export class AiSdkToChunkAdapter {
         this.hasActiveReasoning = true
         break
       case 'reasoning-delta': {
+        this.streamOutputAccumulator?.record(performance.now(), chunk.text)
         // Preserve raw text (including leading whitespace) but only start
         // the visible thinking lifecycle once non-whitespace appears.
         final.reasoningContent += chunk.text || ''
@@ -454,8 +464,12 @@ export class AiSdkToChunkAdapter {
     outputTokens?: number | null
     totalTokens?: number | null
   }) {
+    const streamOutput = this.streamOutputAccumulator?.finish()
+
     if (!totalUsage) {
-      return undefined
+      // The client-received measurement is independent of provider usage: it
+      // is still emitted when the stream carries no usage block.
+      return streamOutput ? { stream_output: streamOutput } : undefined
     }
 
     const completionTokens = totalUsage.outputTokens ?? 0
@@ -464,16 +478,15 @@ export class AiSdkToChunkAdapter {
     const firstToken = this.firstTokenTimestamp
     const timeFirstToken = Math.max(firstToken != null ? firstToken - start : 0, 0)
     const baseForCompletion = firstToken ?? start
-    let timeCompletion = Math.max(now - baseForCompletion, 0)
-
-    if (timeCompletion === 0 && completionTokens > 0) {
-      timeCompletion = 1
-    }
+    // Historical semantics: post-first-token span (or full span when no first
+    // token was ever observed). No artificial minimum-duration clamp.
+    const timeCompletion = Math.max(now - baseForCompletion, 0)
 
     return {
       completion_tokens: completionTokens,
       time_first_token_millsec: timeFirstToken,
-      time_completion_millsec: timeCompletion
+      time_completion_millsec: timeCompletion,
+      ...(streamOutput ? { stream_output: streamOutput } : {})
     }
   }
 }

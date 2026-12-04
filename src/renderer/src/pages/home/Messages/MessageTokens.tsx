@@ -1,14 +1,20 @@
 // import { useRuntime } from '@renderer/hooks/useRuntime'
 import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
 import type { Message } from '@renderer/types/newMessage'
+import { AssistantMessageStatus } from '@renderer/types/newMessage'
 import { Popover } from 'antd'
 import { t } from 'i18next'
 import styled from 'styled-components'
+
+import { computeResponseTokenSpeed, formatTokenSpeed, resolveOutputTokens } from './messageTokensMetrics'
 
 interface MessageTokensProps {
   message: Message
   isLastMessage?: boolean
 }
+
+const isFiniteNonNegative = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0
 
 const MessageTokens: React.FC<MessageTokensProps> = ({ message }) => {
   // const { generating } = useRuntime()
@@ -50,45 +56,60 @@ const MessageTokens: React.FC<MessageTokensProps> = ({ message }) => {
     return `| ${t('models.price.cost')}: ${currencySymbol}${price.toFixed(6)}`
   }
 
-  if (!message.usage) {
-    return null
-  }
-
   if (message.role === 'user') {
+    // User turns carry only input tokens: prefer the prompt count, fall back to
+    // the recorded total. No output count and no speed are invented.
+    const inputTokens = isFiniteNonNegative(message.usage?.prompt_tokens)
+      ? message.usage.prompt_tokens
+      : isFiniteNonNegative(message.usage?.total_tokens)
+        ? message.usage.total_tokens
+        : undefined
+
+    if (inputTokens === undefined) {
+      return null
+    }
+
     return (
       <MessageMetadata className="message-tokens" onClick={locateMessage}>
-        {`Tokens: ${message?.usage?.total_tokens}`}
+        <span className="tokens">
+          <span>↑{inputTokens}</span>
+        </span>
       </MessageMetadata>
     )
   }
 
   if (message.role === 'assistant') {
-    let metrixs = ''
-    let hasMetrics = false
-    if (message?.metrics?.completion_tokens && message?.metrics?.time_completion_millsec) {
-      hasMetrics = true
-      metrixs = t('settings.messages.metrics', {
-        time_first_token_millsec: message?.metrics?.time_first_token_millsec,
-        token_speed: (message?.metrics?.completion_tokens / (message?.metrics?.time_completion_millsec / 1000)).toFixed(
-          0
-        )
-      })
+    const promptTokens = isFiniteNonNegative(message.usage?.prompt_tokens) ? message.usage.prompt_tokens : undefined
+    const outputTokens = resolveOutputTokens(message.usage?.completion_tokens, message.metrics?.completion_tokens)
+    // Speed describes one final, successful response and comes ONLY from the
+    // persisted client-received measurement. Counts are never a fallback, and
+    // no TTFT is required.
+    const tokenSpeed =
+      message.status === AssistantMessageStatus.SUCCESS
+        ? computeResponseTokenSpeed(message.metrics?.stream_output)
+        : undefined
+    const metricsText = tokenSpeed !== undefined ? t('settings.messages.metrics') : ''
+    const priceText = getPriceString()
+    const hasContent =
+      promptTokens !== undefined || outputTokens !== undefined || tokenSpeed !== undefined || priceText.length > 0
+
+    if (!hasContent) {
+      return null
     }
 
     const tokensInfo = (
       <span className="tokens">
-        Tokens:
-        <span>{message?.usage?.total_tokens}</span>
-        <span>↑{message?.usage?.prompt_tokens}</span>
-        <span>↓{message?.usage?.completion_tokens}</span>
-        <span>{getPriceString()}</span>
+        {promptTokens !== undefined && <span>↑{promptTokens}</span>}
+        {outputTokens !== undefined && <span>↓{outputTokens}</span>}
+        {tokenSpeed !== undefined && <span>{formatTokenSpeed(tokenSpeed)}</span>}
+        {priceText && <span>{priceText}</span>}
       </span>
     )
 
     return (
       <MessageMetadata className="message-tokens" onClick={locateMessage}>
-        {hasMetrics ? (
-          <Popover content={metrixs} placement="top" trigger="hover" styles={{ root: { fontSize: 11 } }}>
+        {metricsText ? (
+          <Popover content={metricsText} placement="top" trigger="hover" styles={{ root: { fontSize: 11 } }}>
             {tokensInfo}
           </Popover>
         ) : (

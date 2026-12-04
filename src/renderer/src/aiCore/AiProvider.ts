@@ -289,7 +289,8 @@ export default class AiProvider {
         accumulate,
         false,
         providerConfig.providerId,
-        middlewareConfig.idleTimeout
+        middlewareConfig.idleTimeout,
+        middlewareConfig.streamOutput
       )
 
       const streamResult = await executor.streamText({

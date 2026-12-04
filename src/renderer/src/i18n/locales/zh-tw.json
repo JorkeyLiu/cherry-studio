@@ -4296,7 +4296,7 @@
         "send_shortcuts": "傳送快捷鍵"
       },
       "markdown_rendering_input_message": "Markdown 渲染輸入訊息",
-      "metrics": "首字延遲 {{time_first_token_millsec}} ms | 每秒 {{token_speed}} tokens",
+      "metrics": "客戶端接收串流速度（tok/s）；token 數為估算值",
       "model": {},
       "navigation": {
         "label": "對話導覽"

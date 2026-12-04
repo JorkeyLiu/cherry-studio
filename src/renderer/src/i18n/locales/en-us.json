@@ -4296,7 +4296,7 @@
         "send_shortcuts": "Send shortcuts"
       },
       "markdown_rendering_input_message": "Markdown render input message",
-      "metrics": "{{time_first_token_millsec}}ms to first token | {{token_speed}} tok/sec",
+      "metrics": "Client streaming receive speed (tok/s); token count is estimated",
       "model": {},
       "navigation": {
         "label": "Conversation navigation"

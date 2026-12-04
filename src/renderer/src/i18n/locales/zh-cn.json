@@ -4296,7 +4296,7 @@
         "send_shortcuts": "发送快捷键"
       },
       "markdown_rendering_input_message": "Markdown 渲染输入消息",
-      "metrics": "首字时延 {{time_first_token_millsec}} ms | 每秒 {{token_speed}} tokens",
+      "metrics": "客户端接收流式速度（tok/s）；token 数为估算值",
       "model": {},
       "navigation": {
         "label": "对话导航"
