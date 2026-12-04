@@ -140,7 +140,17 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   const capsuleRef = useRef<HTMLDivElement>(null)
   const [containerWidthPx, setContainerWidthPx] = useState<number>(0)
 
-  const { isExpanded, isExpandedRef, expandAndFocus, handleIslandBlurCapture } = useInputbarIsland({
+  const {
+    isExpanded,
+    isExpandedRef,
+    isComposingRef,
+    expandAndFocus,
+    handleIslandBlurCapture,
+    handleCollapsedKeyDownCapture,
+    handleCompositionStart,
+    handleCompositionEnd,
+    handleEditingIntent
+  } = useInputbarIsland({
     expanded,
     onExpandedChange,
     focusTextarea,
@@ -307,7 +317,9 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key === 'Tab' && inputFocus) {
+      // Snippet Tab completion only while the plate is open: collapsed, Tab
+      // must stay ordinary focus navigation (no trap on a hidden surface).
+      if (event.key === 'Tab' && inputFocus && isExpandedRef.current) {
         event.preventDefault()
         const textArea = textareaRef.current?.resizableTextArea?.textArea
         if (!textArea) return
@@ -328,7 +340,11 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
           return
         }
       }
-      const isEnterPressed = event.key === 'Enter' && !event.nativeEvent.isComposing
+      // A composition-committing Enter (isComposing, the IME process key, or
+      // the composition ref before compositionend) confirms the candidate and
+      // must never send.
+      const isEnterPressed =
+        event.key === 'Enter' && !event.nativeEvent.isComposing && !isComposingRef.current && event.keyCode !== 229
       if (isEnterPressed) {
         if (isSendMessageKeyPressed(event, sendMessageShortcut) && !isSendDisabled) {
           handleSendMessage()
@@ -350,7 +366,9 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       sendMessageShortcut,
       isSendDisabled,
       handleSendMessage,
-      setFiles
+      setFiles,
+      isComposingRef,
+      isExpandedRef
     ]
   )
 
@@ -361,6 +379,26 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     },
     [setText]
   )
+
+  // Native editing-intent listeners on the real textarea: compositionstart,
+  // beforeinput and input expand the plate visually only. They never move
+  // focus, replace the node, or replay the edit, so the browser/IME delivers
+  // every stroke to the same element. Native listeners (not React props) keep
+  // the contract independent of antd's prop forwarding.
+  useEffect(() => {
+    const el = textareaRef.current?.resizableTextArea?.textArea
+    if (!el) return
+    el.addEventListener('compositionstart', handleCompositionStart)
+    el.addEventListener('compositionend', handleCompositionEnd)
+    el.addEventListener('beforeinput', handleEditingIntent)
+    el.addEventListener('input', handleEditingIntent)
+    return () => {
+      el.removeEventListener('compositionstart', handleCompositionStart)
+      el.removeEventListener('compositionend', handleCompositionEnd)
+      el.removeEventListener('beforeinput', handleEditingIntent)
+      el.removeEventListener('input', handleEditingIntent)
+    }
+  }, [handleCompositionStart, handleCompositionEnd, handleEditingIntent, textareaRef])
 
   const onTranslated = useCallback(
     (translatedText: string) => {
@@ -516,17 +554,16 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
           ref={islandRef}
           id="inputbar"
           $collapsed={!isExpanded}
-          role={isExpanded ? undefined : 'button'}
-          tabIndex={isExpanded ? -1 : 0}
-          aria-expanded={isExpanded ? undefined : false}
-          aria-label={isExpanded ? undefined : t('chat.input.expand', { defaultValue: 'Expand input' })}
           onClick={() => {
             if (!isExpanded) expandAndFocus()
           }}
+          onKeyDownCapture={handleCollapsedKeyDownCapture}
           onKeyDown={(event) => {
             if (isExpanded) return
             if (event.key !== 'Enter' && event.key !== ' ') return
             if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+            // A composing key belongs to the IME candidate selection.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
             event.preventDefault()
             event.stopPropagation()
             expandAndFocus()
@@ -550,8 +587,6 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             ref={expandedContentRef}
             $collapsed={!isExpanded}
             $widthPx={expandedWidthPx}
-            aria-hidden={!isExpanded}
-            inert={!isExpanded}
             initial={false}
             animate={{
               opacity: isExpanded ? 1 : 0
@@ -561,15 +596,26 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
               delay: isExpanded ? 0.03 : 0,
               ease: [0.22, 1, 0.36, 1]
             }}>
-            <DragHandle onMouseDown={handleDragStart}>
-              <HolderOutlined style={{ fontSize: 12 }} />
-            </DragHandle>
-            {topRightOverlay}
-            {modelRow && <ModelRow data-testid="inputbar-model-row">{modelRow}</ModelRow>}
-            {files.length > 0 && (
-              <AttachmentPreview files={files} setFiles={setFiles} onAttachmentContextMenu={appendTxtContentToInput} />
-            )}
-            {topContent}
+            {/* Collapsed chrome (tools, model row, attachments, toolbar) is
+                inert + aria-hidden: invisible and out of the Tab order. The
+                editing surface below is deliberately NOT inside that layer,
+                so the same textarea can hold focus and receive native input
+                while the island reads as a capsule. */}
+            <div inert={!isExpanded} aria-hidden={!isExpanded}>
+              <DragHandle onMouseDown={handleDragStart}>
+                <HolderOutlined style={{ fontSize: 12 }} />
+              </DragHandle>
+              {topRightOverlay}
+              {modelRow && <ModelRow data-testid="inputbar-model-row">{modelRow}</ModelRow>}
+              {files.length > 0 && (
+                <AttachmentPreview
+                  files={files}
+                  setFiles={setFiles}
+                  onAttachmentContextMenu={appendTxtContentToInput}
+                />
+              )}
+              {topContent}
+            </div>
 
             <Textarea
               ref={textareaRef}
@@ -592,7 +638,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
               }}
             />
 
-            <BottomBar>
+            <BottomBar inert={!isExpanded} aria-hidden={!isExpanded}>
               <LeftSection>
                 {leftToolbar}
                 <Divider type="vertical" style={{ margin: '0 6px' }} />
@@ -707,17 +753,18 @@ const InputBarContainer = styled(motion.div)<{ $collapsed?: boolean }>`
   padding-top: ${(props) => (props.$collapsed ? '0' : '6px')};
   ${(props) => frostedComposerSurface(props.$collapsed)}
   ${(props) => (props.$collapsed ? 'border-radius: 9999px; cursor: pointer;' : '')}
-  // Collapsed capsule affordance lives on the container (the single
-  // interactive target): hover or keyboard focus widens the purely visual
-  // capsule bar; the bar widening is the focus indicator, so no outline ring.
-  &:hover ${CapsuleBar}, &:focus-visible ${CapsuleBar} {
+  // Collapsed capsule affordance: hover or keyboard focus inside the island
+  // (the collapsed editing surface is the keyboard target) widens the purely
+  // visual capsule bar; the bar widening is the focus indicator, so no
+  // outline ring.
+  &:hover ${CapsuleBar}, &:focus-within ${CapsuleBar} {
     width: 44px;
     background-color: rgba(255, 255, 255, 0.88);
   }
-  body[theme-mode='light'] &:hover ${CapsuleBar}, body[theme-mode='light'] &:focus-visible ${CapsuleBar} {
+  body[theme-mode='light'] &:hover ${CapsuleBar}, body[theme-mode='light'] &:focus-within ${CapsuleBar} {
     background-color: rgba(0, 0, 0, 0.68);
   }
-  &:focus-visible {
+  &:focus-within {
     outline: none;
   }
   // Unified directional 1px glass rim across both capsule and expanded composer
@@ -747,8 +794,24 @@ const ExpandedContent = styled(motion.div)<{ $collapsed?: boolean; $widthPx: num
   width: ${(props) => (props.$widthPx ? `${props.$widthPx}px` : '100%')};
   flex-shrink: 0;
   pointer-events: ${(props) => (props.$collapsed ? 'none' : 'auto')};
-  visibility: ${(props) => (props.$collapsed ? 'hidden' : 'visible')};
-  transition: visibility 0s linear ${(props) => (props.$collapsed ? '0.15s' : '0s')};
+  ${(props) =>
+    props.$collapsed &&
+    `
+  // The editing surface stays live while collapsed: pin it to the capsule so
+  // the caret (and the IME candidate window) sits inside the visible plate
+  // instead of below the clipped content. Every other child is inert. The
+  // textarea alone is hit-testable: the plate's overflow clip bounds it to the
+  // capsule, so it can never steal clicks from the reading area, and a click
+  // on the capsule focuses the real editor natively before expanding.
+  textarea {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  `}
 `
 
 const CapsuleTrigger = styled(motion.div)`

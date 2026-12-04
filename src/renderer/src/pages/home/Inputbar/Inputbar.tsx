@@ -306,22 +306,14 @@ const InputbarInner: FC<InputbarInnerProps> = ({
             // Stale-send guard: a topic switch during the awaits above must
             // not collapse the new topic's composer. Draft cleanup above is
             // revision-guarded and stays unconditional; only the island
-            // collapse/blur is send-topic scoped.
+            // collapse is send-topic scoped.
             if (latestTopicIdRef.current === sendTopicId) {
               // Accepted handover collapses the island: the sent draft is done
-              // and the composer returns to its capsule. Never refocus here —
-              // the expanded plate is gone — and never listen to SEND_MESSAGE
-              // or generating/loading state for this. A hidden textarea must
-              // not keep focus, so blur only when focus is still inside the
-              // island. `finally` keeps the collapse even when post-accept
-              // work above throws.
+              // and the composer returns to its capsule. Focus stays on the
+              // retained editing surface, so the next message (or the first IME
+              // key) can start immediately. Never listen to SEND_MESSAGE or
+              // generating/loading state for this.
               setIsExpanded(false)
-              try {
-                const active = document.activeElement
-                if (active instanceof HTMLElement && active.closest?.('#inputbar')) {
-                  active.blur()
-                }
-              } catch {}
             }
           }
         }

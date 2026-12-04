@@ -3,7 +3,7 @@ import {
   type MarkedKeyboardEvent,
   TOOL_POPOVER_ESCAPE_CONSUMED
 } from '@renderer/utils/toolPopoverEscape'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const INTERACTIVE_OVERLAY_SELECTOR =
   '.ant-popover, .ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-tooltip, .ant-modal-root, .ant-modal-wrap, .ant-drawer, .topview-fullscreen-container'
@@ -11,8 +11,16 @@ const INTERACTIVE_OVERLAY_SELECTOR =
 const OVERLAY_HOST_SELECTOR =
   '.ant-popover, .ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-modal-root, .ant-drawer-open, .topview-fullscreen-container'
 
+const CONTENT_SEARCH_SELECTOR = '[data-testid="content-search-host"]'
+
 const EDITABLE_SELECTOR =
   'input, textarea, select, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], .cm-editor'
+
+// Pointer-landed controls whose own click/overlay lifecycle owns the next
+// focus move. The pointerup path never preempts them; the idle-ready path
+// hands back only after they settle.
+const POINTER_OWNED_CONTROL_SELECTOR =
+  'button, a[href], [role="button"], [role="menuitem"], [role="option"], input, select, textarea, label, summary'
 
 function isEditableElement(el: Element | null): boolean {
   if (!el) return false
@@ -36,6 +44,17 @@ function hasOpenOverlay(): boolean {
     return true
   }
   return false
+}
+
+function hasContentSearch(): boolean {
+  return Boolean(document.querySelector(CONTENT_SEARCH_SELECTOR))
+}
+
+// A non-collapsed document selection means the user is reading/selecting text:
+// the composer must not take focus away from that.
+function hasOutsideSelection(): boolean {
+  const selection = window.getSelection?.()
+  return Boolean(selection && selection.rangeCount > 0 && !selection.isCollapsed)
 }
 
 export interface UseInputbarIslandOptions {
@@ -62,6 +81,11 @@ export function useInputbarIsland({
   isExpandedRef.current = isExpanded
 
   const pointerDownInsideRef = useRef(false)
+  // IME composition ownership. Set by the editing surface's own
+  // compositionstart/end, read by the collapsed Space/Enter guard and the
+  // expanded send path so a composition-committing key is never treated as
+  // "expand" or "send".
+  const isComposingRef = useRef(false)
 
   const setExpanded = useCallback(
     (next: boolean) => {
@@ -73,13 +97,188 @@ export function useInputbarIsland({
     [isControlled, onExpandedChange]
   )
 
+  const focusEditingSurface = useCallback(() => {
+    const active = document.activeElement instanceof Element ? document.activeElement : null
+    // Never re-focus an editing surface that already owns focus: a redundant
+    // focus() during composition can reset the IME.
+    if (active && isEditableElement(active) && islandRef.current?.contains(active)) return
+    focusTextarea()
+  }, [focusTextarea, islandRef])
+
   const expandAndFocus = useCallback(() => {
     setExpanded(true)
     requestAnimationFrame(() => {
       resizeTextArea()
-      focusTextarea()
+      focusEditingSurface()
     })
-  }, [focusTextarea, resizeTextArea, setExpanded])
+  }, [focusEditingSurface, resizeTextArea, setExpanded])
+
+  // Focus preparation, never focus stealing: the collapsed island's real
+  // textarea is the editing surface, so it may take focus only when nothing
+  // else owns it (body / no focus / the island itself, including the chrome
+  // right after collapse), the window is focused, no overlay, popover, content
+  // search or text selection is active. This is what makes the first IME key
+  // land in the same textarea natively: no keydown-time focus handoff exists.
+  const prepareEditingFocus = useCallback(() => {
+    if (isExpandedRef.current) return
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) return
+    if (hasOpenOverlay() || hasContentSearch()) return
+    if (hasOutsideSelection()) return
+    const active = document.activeElement instanceof Element ? document.activeElement : null
+    // Unowned focus only. Buttons, inputs, editors, overlays and the reading
+    // selection keep their ownership.
+    if (active && active !== document.body && !islandRef.current?.contains(active)) return
+    focusEditingSurface()
+  }, [focusEditingSurface, islandRef])
+
+  // Last island element that owned focus. Collapsing makes the chrome inert,
+  // and the browser drops focus to body before any effect can read it; this
+  // record is what lets ONE mechanism hand focus back to the same textarea for
+  // every collapse path (Escape, outside click, and Inputbar's accepted-send
+  // handover, which sets isExpanded directly and never calls collapse()).
+  // Focus moved to a real outside element clears it, so an external owner is
+  // never reclaimed.
+  const lastIslandFocusRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const handleFocusIn = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (islandRef.current?.contains(target)) {
+        lastIslandFocusRef.current = target instanceof HTMLElement ? target : null
+        return
+      }
+      // An inert-induced release lands on body: that is not a new owner.
+      if (target !== document.body) lastIslandFocusRef.current = null
+    }
+    document.addEventListener('focusin', handleFocusIn)
+    return () => document.removeEventListener('focusin', handleFocusIn)
+  }, [islandRef])
+
+  // Visual-only expansion driven by real editing intent. Never moves focus,
+  // never replaces the DOM node, never replays the character: the browser/IME
+  // delivers it to the same textarea and this only un-hides the plate.
+  const expandForEditing = useCallback(() => {
+    if (isExpandedRef.current) return
+    setExpanded(true)
+    requestAnimationFrame(() => resizeTextArea())
+  }, [resizeTextArea, setExpanded])
+
+  const handleCompositionStart = useCallback(() => {
+    isComposingRef.current = true
+    expandForEditing()
+  }, [expandForEditing])
+
+  const handleCompositionEnd = useCallback(() => {
+    isComposingRef.current = false
+    requestAnimationFrame(() => resizeTextArea())
+  }, [resizeTextArea])
+
+  // beforeinput/input cover every real edit (typing, paste, delete, IME
+  // updates) without ever consuming it.
+  const handleEditingIntent = useCallback(() => {
+    expandForEditing()
+  }, [expandForEditing])
+
+  // Collapse handoff focus restore. Deliberately narrower than
+  // prepareEditingFocus's overlay guard: the tracked owner already proves the
+  // island owned focus (an overlay's content lives outside the island and
+  // would have cleared it), so a merely visible tooltip must not block the
+  // handoff. Never steals from a real external owner or a text selection.
+  const restoreEditingFocus = useCallback(() => {
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) return
+    if (hasOutsideSelection()) return
+    const active = document.activeElement instanceof Element ? document.activeElement : null
+    if (active && active !== document.body && !islandRef.current?.contains(active)) return
+    focusEditingSurface()
+  }, [focusEditingSurface, islandRef])
+
+  // Collapse handoff: an intentional collapse (Escape on chrome, accepted send)
+  // hands focus back to the editing surface when nothing external owns it.
+  // `owner.isConnected` is deliberately NOT the ownership test: the send button
+  // is replaced by the stop button on send, so the tracked owner disconnects
+  // while the island still owns the interaction. restoreEditingFocus refuses
+  // any real external focus/overlay/selection that took over in the meantime,
+  // and an editable owner (the textarea itself) is never re-focused (IME).
+  const wasExpandedRef = useRef(isExpanded)
+  useLayoutEffect(() => {
+    const wasExpanded = wasExpandedRef.current
+    wasExpandedRef.current = isExpanded
+    if (!wasExpanded || isExpanded) return
+    const owner = lastIslandFocusRef.current
+    lastIslandFocusRef.current = null
+    if (owner && isEditableElement(owner)) return
+    restoreEditingFocus()
+  }, [isExpanded, restoreEditingFocus])
+
+  // Pointer vs keyboard modality, mirroring the central policy's rule (Escape
+  // is a dismissal and never clears pointer ownership): only pointer-landed
+  // focus releases may hand focus back; Tab and other keyboard navigation keep
+  // their own target.
+  const pointerIntentRef = useRef(false)
+  useEffect(() => {
+    const onPointerDown = () => {
+      pointerIntentRef.current = true
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' && event.key !== 'Esc') pointerIntentRef.current = false
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [])
+
+  // Idle-ready: one rAF per focus release/click, no polling and no timeout
+  // chain. The central policy releases a pointer-landed non-editable control
+  // after its click settles (and after a popover closes); when nothing else
+  // owns focus the collapsed editing surface becomes ready. It only focuses:
+  // it never expands, never reopens a dismissed popover and never re-triggers
+  // the released control.
+  useEffect(() => {
+    let frame = 0
+    const evaluate = () => {
+      frame = 0
+      if (isExpandedRef.current) return
+      prepareEditingFocus()
+    }
+    const schedule = () => {
+      if (!pointerIntentRef.current) return
+      if (frame) cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(evaluate)
+    }
+    document.addEventListener('focusout', schedule)
+    document.addEventListener('click', schedule)
+    return () => {
+      document.removeEventListener('focusout', schedule)
+      document.removeEventListener('click', schedule)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [prepareEditingFocus])
+
+  // Collapsed Space/Enter guard, capture phase on the island root: it runs
+  // before the textarea's own send/newline handler. While the IME is composing
+  // (or the key is the IME process key) the key belongs to the IME candidate
+  // selection and is left untouched.
+  const handleCollapsedKeyDownCapture = useCallback(
+    (event: React.KeyboardEvent) => {
+      if (isExpandedRef.current) return
+      if (isComposingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return
+      const isSpace = event.key === ' ' || event.code === 'Space'
+      const isEnter = event.key === 'Enter'
+      if (!isSpace && !isEnter) return
+      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      if (hasOpenOverlay() || hasContentSearch()) return
+      const target = event.target instanceof Element ? event.target : null
+      // Only the editing surface's own keys: a real control keeps its own.
+      if (!isEditableElement(target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      expandAndFocus()
+    },
+    [expandAndFocus]
+  )
 
   const collapse = useCallback(
     (options?: { blurActive?: boolean }) => {
@@ -99,25 +298,32 @@ export function useInputbarIsland({
   // message canvas or sidebar collapses it.
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
-      if (!isExpandedRef.current) return
       const target = event.target instanceof Element ? event.target : null
       const insideIsland = Boolean(target && islandRef.current?.contains(target))
       const insideOverlay = Boolean(target && target.closest(INTERACTIVE_OVERLAY_SELECTOR))
       pointerDownInsideRef.current = insideIsland || insideOverlay
+      if (!isExpandedRef.current) return
 
       if (insideIsland || insideOverlay) return
-      if (target && target.closest('[data-testid="content-search-host"]')) return
+      if (target && target.closest(CONTENT_SEARCH_SELECTOR)) return
       // If an AntD popover/dropdown is open, let this outside click dismiss
       // the popover first rather than collapsing the whole composer at once.
       if (hasOpenOverlay()) return
       collapse()
     }
 
-    const handlePointerUp = () => {
-      if (!pointerDownInsideRef.current) return
+    // Pointer release of a non-control surface (reading canvas) is the safe
+    // moment to make the collapsed editing surface ready. Controls are left to
+    // their own click/overlay lifecycle (idle-ready), so a popover that the
+    // click is about to open is never preempted.
+    const handlePointerUp = (event: PointerEvent) => {
       requestAnimationFrame(() => {
         pointerDownInsideRef.current = false
       })
+      if (isExpandedRef.current) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest(POINTER_OWNED_CONTROL_SELECTOR)) return
+      prepareEditingFocus()
     }
 
     document.addEventListener('pointerdown', handlePointerDown, true)
@@ -128,7 +334,25 @@ export function useInputbarIsland({
       document.removeEventListener('pointerup', handlePointerUp, true)
       document.removeEventListener('pointercancel', handlePointerUp, true)
     }
-  }, [collapse, islandRef])
+  }, [collapse, islandRef, prepareEditingFocus])
+
+  // Window/page regain: when the island is collapsed and nothing else owns
+  // focus, re-arm the editing surface so typing (including the first IME key)
+  // works immediately.
+  useEffect(() => {
+    const onWindowFocus = () => {
+      if (!isExpandedRef.current) prepareEditingFocus()
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') onWindowFocus()
+    }
+    window.addEventListener('focus', onWindowFocus)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('focus', onWindowFocus)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [prepareEditingFocus])
 
   // Intent-based blur capture: covers keyboard Tab leaving the island without
   // collapsing when focus moves to an internal control, a portal overlay, or
@@ -168,7 +392,7 @@ export function useInputbarIsland({
       if (event.key !== 'Escape' && event.key !== 'Esc') return false
       if (event.isComposing || event.keyCode === 229) return false
       if (!isExpandedRef.current) return false
-      if (hasOpenOverlay() || document.querySelector('[data-testid="content-search-host"]')) return false
+      if (hasOpenOverlay() || hasContentSearch()) return false
       const active = document.activeElement instanceof Element ? document.activeElement : null
       if (active && !islandRef.current?.contains(active) && isEditableElement(active)) return false
       return true
@@ -183,7 +407,8 @@ export function useInputbarIsland({
       ;(event as MarkedKeyboardEvent)[INPUTBAR_ISLAND_ESCAPE_RESERVED] = true
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented) return
+      if (event.isComposing || event.keyCode === 229) return
       if (isExpandedRef.current) {
         if (event.key !== 'Escape' && event.key !== 'Esc') return
         // A popover-owned Escape (capture marker) closes the popover only:
@@ -191,14 +416,16 @@ export function useInputbarIsland({
         if ((event as MarkedKeyboardEvent)[TOOL_POPOVER_ESCAPE_CONSUMED]) return
         if (!shouldCollapseOnEscape(event)) return
         event.preventDefault()
-        collapse({ blurActive: true })
+        // Focus is deliberately kept: the collapsed editing surface stays
+        // the owner, so the next typed key (or IME key) starts immediately.
+        collapse()
         return
       }
       const isSpace = event.key === ' ' || event.code === 'Space'
       const isEnter = event.key === 'Enter'
       if (!isSpace && !isEnter) return
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-      if (hasOpenOverlay() || document.querySelector('[data-testid="content-search-host"]')) return
+      if (hasOpenOverlay() || hasContentSearch()) return
       const active = document.activeElement instanceof Element ? document.activeElement : null
       const target = event.target instanceof Element ? event.target : null
       // Ordinary non-editable focus (buttons, triggers) never blocks the
@@ -223,8 +450,13 @@ export function useInputbarIsland({
   return {
     isExpanded,
     isExpandedRef,
+    isComposingRef,
     expandAndFocus,
     collapse,
-    handleIslandBlurCapture
+    handleIslandBlurCapture,
+    handleCollapsedKeyDownCapture,
+    handleCompositionStart,
+    handleCompositionEnd,
+    handleEditingIntent
   }
 }

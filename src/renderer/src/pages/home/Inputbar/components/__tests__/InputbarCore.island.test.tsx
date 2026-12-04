@@ -119,15 +119,23 @@ import { InputbarCore } from '../InputbarCore'
 function StatefulIslandHarness({
   initialExpanded = true,
   initialText = 'draft text',
-  focusSpy = vi.fn()
+  focusSpy = vi.fn(),
+  sendSpy = vi.fn()
 }: {
   initialExpanded?: boolean
   initialText?: string
   focusSpy?: ReturnType<typeof vi.fn>
+  sendSpy?: ReturnType<typeof vi.fn>
 }) {
   const [expanded, setExpanded] = useState(initialExpanded)
   const [text, setText] = useState(initialText)
   const textareaRef = React.useRef<any>(null)
+  // Production focusTextarea focuses the real editor; the spy counts calls and
+  // the DOM focus keeps focus assertions faithful in jsdom.
+  const focusTextarea = React.useCallback(() => {
+    focusSpy()
+    document.querySelector<HTMLTextAreaElement>('#inputbar textarea')?.focus()
+  }, [focusSpy])
   return (
     <LayoutCoordinatorProvider>
       <div>
@@ -136,19 +144,24 @@ function StatefulIslandHarness({
           External Button
         </button>
         <input data-testid="external-input" defaultValue="" />
+        {/* Models Inputbar's accepted-send handover: the owner of the expanded
+            state collapses the island directly, without the hook's collapse(). */}
+        <button type="button" data-testid="handover-collapse" onClick={() => setExpanded(false)}>
+          Handover
+        </button>
         <InputbarCore
           scope={TopicType.Chat}
           text={text}
           onTextChange={setText}
           textareaRef={textareaRef}
           resizeTextArea={vi.fn()}
-          focusTextarea={focusSpy}
+          focusTextarea={focusTextarea}
           height={undefined}
           onHeightChange={vi.fn()}
           supportedExts={[]}
           isLoading={false}
           onPause={vi.fn()}
-          handleSendMessage={vi.fn()}
+          handleSendMessage={sendSpy}
           leftToolbar={
             <button type="button" data-testid="internal-tool-btn">
               Tool
@@ -315,7 +328,7 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     overlayHost.remove()
 
     // Focus returns to body -> Space expands and prevents default scroll.
-    extBtn.blur()
+    ;(document.activeElement as HTMLElement | null)?.blur()
     const spaceEvent = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })
     act(() => {
       window.dispatchEvent(spaceEvent)
@@ -329,6 +342,8 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     expect(island.classList.contains('is-collapsed')).toBe(true)
+    // Focus returns to nowhere -> Enter expands.
+    ;(document.activeElement as HTMLElement | null)?.blur()
 
     const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
     act(() => {
@@ -338,26 +353,38 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     expect(island.classList.contains('is-collapsed')).toBe(false)
   })
 
-  it('does not steal focus on window OS focus while collapsed', () => {
+  it('prepares the editing surface on window focus while collapsed, but never steals owned focus', () => {
     const focusSpy = vi.fn()
     render(<StatefulIslandHarness initialExpanded={false} focusSpy={focusSpy} />)
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
 
+    // Unowned focus (body): the collapsed editing surface is prepared so the
+    // first key, including the first IME key, lands natively in the textarea.
     act(() => {
       window.dispatchEvent(new Event('focus'))
     })
-    expect(focusSpy).not.toHaveBeenCalled()
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+
+    // An external editor owns focus: never stolen.
+    screen.getByTestId('external-input').focus()
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    hasFocus.mockRestore()
   })
 
-  it('collapsed container is the single interactive target; capsule is purely visual', () => {
+  it('collapsed island: container is the click target, the real textarea is the keyboard target', () => {
     const focusSpy = vi.fn()
     render(<StatefulIslandHarness initialExpanded={false} focusSpy={focusSpy} />)
     const island = document.getElementById('inputbar')!
-    expect(island.getAttribute('role')).toBe('button')
-    expect(island.tabIndex).toBe(0)
+    // No button role on an ancestor of a focusable textbox: the collapsed
+    // island is not an ARIA button wrapping an editor.
+    expect(island.hasAttribute('role')).toBe(false)
+    expect(island.hasAttribute('aria-expanded')).toBe(false)
     // Root-cause guard: the container clips without becoming a scroll
     // container, so no scrollTop state can shift the absolute capsule.
     expect(getComputedStyle(island).overflow).toBe('clip')
-    expect(island.getAttribute('aria-expanded')).toBe('false')
 
     const capsule = screen.getByTestId('inputbar-capsule')
     expect(capsule.hasAttribute('role')).toBe(false)
@@ -365,31 +392,48 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     expect(capsule.getAttribute('tabindex')).toBe('-1')
     expect(capsule.getAttribute('aria-hidden')).toBe('true')
 
+    // The real textarea is the keyboard entry point: focusable, Tab-navigable,
+    // and never inside an inert/aria-hidden ancestor while it can hold focus.
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    expect(textarea.closest('[inert]')).toBeNull()
+    expect(textarea.closest('[aria-hidden="true"]')).toBeNull()
+    expect(textarea.tabIndex).toBe(0)
+    textarea.focus()
+    expect(document.activeElement).toBe(textarea)
+
     fireEvent.click(island)
     expect(island.classList.contains('is-collapsed')).toBe(false)
-    expect(focusSpy).toHaveBeenCalledTimes(1)
+    // Already focused: expansion never re-focuses (a redundant focus can reset
+    // an IME).
+    expect(focusSpy).not.toHaveBeenCalled()
   })
 
-  it('expands via focused-container Enter/Space without modifiers', () => {
+  it('expands via the editing surface Space/Enter, consumed before send/newline', () => {
     const focusSpy = vi.fn()
-    render(<StatefulIslandHarness initialExpanded={false} focusSpy={focusSpy} />)
+    const sendSpy = vi.fn()
+    render(<StatefulIslandHarness initialExpanded={false} initialText="draft" focusSpy={focusSpy} sendSpy={sendSpy} />)
     const island = document.getElementById('inputbar')!
-    island.focus()
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    textarea.focus()
 
-    // Container handler preventDefaults, so dispatch returns false.
-    expect(fireEvent.keyDown(island, { key: 'Enter' })).toBe(false)
+    // Capture-phase guard preventDefaults before the textarea's send handler.
+    expect(fireEvent.keyDown(textarea, { key: 'Enter' })).toBe(false)
     expect(island.classList.contains('is-collapsed')).toBe(false)
-    expect(focusSpy).toHaveBeenCalledTimes(1)
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect(textarea.value).toBe('draft')
+    expect(focusSpy).not.toHaveBeenCalled()
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     expect(island.classList.contains('is-collapsed')).toBe(true)
+    // Focus survives the collapse: the editing surface stays the owner.
+    expect(document.activeElement).toBe(textarea)
 
-    island.focus()
-    expect(fireEvent.keyDown(island, { key: ' ' })).toBe(false)
+    expect(fireEvent.keyDown(textarea, { key: ' ' })).toBe(false)
     expect(island.classList.contains('is-collapsed')).toBe(false)
-    expect(focusSpy).toHaveBeenCalledTimes(2)
+    expect(textarea.value).toBe('draft')
+    expect(sendSpy).not.toHaveBeenCalled()
   })
 
   it('expanded container drops its button semantics and textarea clicks do not re-expand', () => {
@@ -405,11 +449,26 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     expect(island.classList.contains('is-collapsed')).toBe(false)
   })
 
-  it('collapsed expanded-content is inert so hidden controls stay out of Tab order', () => {
+  it('collapsed chrome is inert/aria-hidden while the editing surface stays exposed', () => {
     render(<StatefulIslandHarness initialExpanded={false} />)
     const island = document.getElementById('inputbar')!
-    const content = island.firstElementChild as HTMLElement | null
-    expect(content?.hasAttribute('inert')).toBe(true)
+    const content = island.firstElementChild as HTMLElement
+    // The top chrome wrapper is the first child of the expanded content.
+    const chrome = content.firstElementChild as HTMLElement
+    expect(chrome.hasAttribute('inert')).toBe(true)
+    expect(chrome.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.getByTestId('internal-tool-btn').closest('[inert]')).not.toBeNull()
+
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    // The editing surface is the one live child: it must never sit inside an
+    // inert or aria-hidden ancestor while it can hold focus.
+    expect(textarea.closest('[inert]')).toBeNull()
+    expect(textarea.closest('[aria-hidden="true"]')).toBeNull()
+
+    // Re-expanded: every inert/aria-hidden layer is released.
+    fireEvent.click(island)
+    expect(chrome.hasAttribute('inert')).toBe(false)
+    expect(chrome.getAttribute('aria-hidden')).not.toBe('true')
   })
 
   it('re-expands from the container across rapid expand/collapse reversals', () => {
@@ -431,7 +490,6 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
         fireEvent.pointerDown(outside)
         expect(island.classList.contains('is-collapsed')).toBe(true)
       }
-      const focusedBefore = focusSpy.mock.calls.length
 
       // Expand through the container itself (the single interactive target).
       fireEvent.click(island)
@@ -453,7 +511,10 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
       // pointer-events:none pass-through.)
       fireEvent.click(island)
       expect(island.classList.contains('is-collapsed')).toBe(false)
-      expect(focusSpy.mock.calls.length).toBe(focusedBefore + 2)
+      // After the reversal the editing surface still owns focus, and no
+      // redundant focus call happened: a second focus during a reversal could
+      // reset an IME. Exactly one focus call exists for the whole loop.
+      expect(document.activeElement).toBe(document.querySelector('#inputbar textarea'))
 
       // The capsule is never the interactive entry, in any round.
       expect(capsule.hasAttribute('role')).toBe(false)
@@ -461,6 +522,318 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
       expect(capsule.getAttribute('aria-hidden')).toBe('true')
     }
 
+    expect(focusSpy).toHaveBeenCalledTimes(1)
     expect((document.querySelector('#inputbar textarea') as HTMLTextAreaElement).value).toBe('rapid draft')
+  })
+
+  it('hands focus back to the editing surface when collapse strands island chrome focus', () => {
+    render(<StatefulIslandHarness initialExpanded={true} />)
+    const island = document.getElementById('inputbar')!
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    const tool = screen.getByTestId('internal-tool-btn')
+    tool.focus()
+    expect(document.activeElement).toBe(tool)
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+    // The chrome just became inert: focus must land on the same editing
+    // surface, not body, so the next typed key is not lost.
+    expect(document.activeElement).toBe(textarea)
+  })
+
+  it('hands focus back after a direct handover collapse (the send path)', () => {
+    render(<StatefulIslandHarness initialExpanded={true} />)
+    const island = document.getElementById('inputbar')!
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    screen.getByTestId('internal-tool-btn').focus()
+
+    // Inputbar's accepted-send handover sets the expanded state directly and
+    // never calls the hook's collapse(): the shared mechanism must cover it.
+    act(() => {
+      fireEvent.click(screen.getByTestId('handover-collapse'))
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+    expect(document.activeElement).toBe(textarea)
+  })
+
+  it('never reclaims focus from an external owner on collapse', () => {
+    render(<StatefulIslandHarness initialExpanded={true} />)
+    const island = document.getElementById('inputbar')!
+    const external = screen.getByTestId('external-input')
+    external.focus()
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('handover-collapse'))
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+    expect(document.activeElement).toBe(external)
+  })
+})
+
+// Collapsed editing surface: the real textarea stays mounted, focusable and
+// editable while the island reads as a capsule. Expansion is driven by real
+// editing intent (compositionstart / beforeinput / input) and never migrates
+// the edit target, replaces the DOM node, or replays a character. Space/Enter
+// are consumed in capture phase before the textarea's own send/newline
+// handler, except while an IME composition owns them.
+describe('InputbarCore collapsed editing surface', () => {
+  const keydown = (key: string, init: KeyboardEventInit = {}) =>
+    new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+
+  const focusTextarea = () => {
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    act(() => {
+      textarea.focus()
+    })
+    return textarea
+  }
+
+  it('composition expands the plate without replacing the textarea or moving focus', () => {
+    render(<StatefulIslandHarness initialExpanded={false} initialText="" />)
+    const island = document.getElementById('inputbar')!
+    const textarea = focusTextarea()
+
+    fireEvent.compositionStart(textarea)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    // Same node, same focus owner: no edit-target migration, no DOM swap.
+    expect(document.querySelector('#inputbar textarea')).toBe(textarea)
+    expect(document.activeElement).toBe(textarea)
+
+    // Repeated updates and the commit keep the same node and the same focus.
+    fireEvent.compositionUpdate(textarea, { data: 'ni' })
+    expect(document.activeElement).toBe(textarea)
+    fireEvent.compositionUpdate(textarea, { data: 'nihao' })
+    expect(document.activeElement).toBe(textarea)
+    fireEvent.compositionEnd(textarea, { data: '你好' })
+    expect(document.activeElement).toBe(textarea)
+    expect(document.querySelector('#inputbar textarea')).toBe(textarea)
+  })
+
+  it('beforeinput/input expand without consuming the edit', () => {
+    render(<StatefulIslandHarness initialExpanded={false} initialText="" />)
+    const island = document.getElementById('inputbar')!
+    const textarea = focusTextarea()
+
+    const beforeInput = new Event('beforeinput', { bubbles: true, cancelable: true })
+    fireEvent(textarea, beforeInput)
+    expect(beforeInput.defaultPrevented).toBe(false)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+
+    act(() => {
+      window.dispatchEvent(keydown('Escape'))
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+    fireEvent(textarea, new Event('input', { bubbles: true }))
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+  })
+
+  it('Space/Enter while collapsed only expand: draft untouched, nothing sent, no re-focus', () => {
+    const focusSpy = vi.fn()
+    const sendSpy = vi.fn()
+    render(
+      <StatefulIslandHarness
+        initialExpanded={false}
+        initialText="existing draft"
+        focusSpy={focusSpy}
+        sendSpy={sendSpy}
+      />
+    )
+    const island = document.getElementById('inputbar')!
+    const textarea = focusTextarea()
+
+    const space = keydown(' ', { code: 'Space' })
+    act(() => {
+      textarea.dispatchEvent(space)
+    })
+    expect(space.defaultPrevented).toBe(true)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    expect(textarea.value).toBe('existing draft')
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(textarea)
+
+    act(() => {
+      window.dispatchEvent(keydown('Escape'))
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+    expect(document.activeElement).toBe(textarea)
+
+    const enter = keydown('Enter')
+    act(() => {
+      textarea.dispatchEvent(enter)
+    })
+    expect(enter.defaultPrevented).toBe(true)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    expect(textarea.value).toBe('existing draft')
+    expect(sendSpy).not.toHaveBeenCalled()
+  })
+
+  it('IME process keys and composition-owned Space/Enter are never consumed', () => {
+    render(<StatefulIslandHarness initialExpanded={false} />)
+    const island = document.getElementById('inputbar')!
+    const textarea = focusTextarea()
+
+    const imeEnter = keydown('Enter')
+    Object.defineProperty(imeEnter, 'isComposing', { value: true })
+    act(() => {
+      textarea.dispatchEvent(imeEnter)
+    })
+    expect(imeEnter.defaultPrevented).toBe(false)
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+
+    const process = keydown('Process')
+    Object.defineProperty(process, 'keyCode', { value: 229 })
+    act(() => {
+      textarea.dispatchEvent(process)
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+  })
+
+  it('composition ref protects candidate Enter/Space when native isComposing is false', () => {
+    const sendSpy = vi.fn()
+    render(<StatefulIslandHarness initialExpanded={false} initialText="draft" sendSpy={sendSpy} />)
+    const textarea = focusTextarea()
+
+    // compositionstart sets the ref; the browser may still report the next
+    // candidate key as a plain key (isComposing false, keyCode not 229).
+    fireEvent.compositionStart(textarea)
+
+    const candidateEnter = keydown('Enter')
+    expect(candidateEnter.isComposing).toBe(false)
+    expect(candidateEnter.keyCode).not.toBe(229)
+    act(() => {
+      textarea.dispatchEvent(candidateEnter)
+    })
+    expect(candidateEnter.defaultPrevented).toBe(false)
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    const candidateSpace = keydown(' ', { code: 'Space' })
+    act(() => {
+      textarea.dispatchEvent(candidateSpace)
+    })
+    expect(candidateSpace.defaultPrevented).toBe(false)
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect(textarea.value).toBe('draft')
+
+    // Positive control: once the composition ends the same Enter sends, so the
+    // ref (not another guard) was the protection above.
+    fireEvent.compositionEnd(textarea)
+    act(() => {
+      textarea.dispatchEvent(keydown('Enter'))
+    })
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the draft and re-expands on the next composition after Escape', () => {
+    render(<StatefulIslandHarness initialExpanded={false} initialText="kept draft" />)
+    const island = document.getElementById('inputbar')!
+    const textarea = focusTextarea()
+
+    fireEvent.compositionStart(textarea)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    fireEvent.compositionEnd(textarea)
+
+    act(() => {
+      window.dispatchEvent(keydown('Escape'))
+    })
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+    expect(document.activeElement).toBe(textarea)
+
+    fireEvent.compositionStart(textarea)
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    expect(textarea.value).toBe('kept draft')
+  })
+
+  it('ignores modifiers, repeats and non-Space/Enter keys while collapsed', () => {
+    render(<StatefulIslandHarness initialExpanded={false} />)
+    const island = document.getElementById('inputbar')!
+    const textarea = focusTextarea()
+    const ignored = [
+      keydown(' ', { code: 'Space', metaKey: true }),
+      keydown('Enter', { ctrlKey: true }),
+      keydown('Enter', { repeat: true }),
+      keydown('Tab'),
+      keydown('ArrowLeft')
+    ]
+    for (const event of ignored) {
+      act(() => {
+        textarea.dispatchEvent(event)
+      })
+      expect(island.classList.contains('is-collapsed')).toBe(true)
+    }
+  })
+
+  it('pointer release prepares the editing surface unless a selection or another owner exists', () => {
+    const focusSpy = vi.fn()
+    render(<StatefulIslandHarness initialExpanded={false} focusSpy={focusSpy} />)
+    const outside = screen.getByTestId('outside-canvas')
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+
+    // Reading-canvas click with unowned focus: the composer is made ready.
+    fireEvent.pointerUp(outside)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+
+    // A real text selection keeps its ownership.
+    const paragraph = document.createElement('p')
+    paragraph.textContent = 'selectable message text'
+    document.body.appendChild(paragraph)
+    const range = document.createRange()
+    range.selectNodeContents(paragraph)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    fireEvent.pointerUp(outside)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    selection.removeAllRanges()
+    paragraph.remove()
+
+    // Another editor keeps its ownership.
+    screen.getByTestId('external-input').focus()
+    fireEvent.pointerUp(outside)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+
+    hasFocus.mockRestore()
+  })
+
+  it('idle-ready: a pointer-released control hands focus to the editor, Tab keeps its own target', () => {
+    const focusSpy = vi.fn()
+    render(<StatefulIslandHarness initialExpanded={false} focusSpy={focusSpy} />)
+    const island = document.getElementById('inputbar')!
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const first = document.createElement('button')
+    const second = document.createElement('button')
+    first.type = 'button'
+    second.type = 'button'
+    document.body.append(first, second)
+
+    // Pointer-landed focus on an ordinary control keeps its ownership: the
+    // editor is never stolen while the control is still active.
+    fireEvent.pointerDown(first)
+    act(() => first.focus())
+    expect(document.activeElement).toBe(first)
+    expect(focusSpy).not.toHaveBeenCalled()
+
+    // After the pointer-released control lets go, idle-ready makes the real
+    // editing surface ready without expanding the island.
+    act(() => first.blur())
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(textarea)
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+
+    // Keyboard navigation keeps its own target: Tab then focus elsewhere is
+    // never reclaimed.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    act(() => second.focus())
+    act(() => second.blur())
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+
+    hasFocus.mockRestore()
+    first.remove()
+    second.remove()
   })
 })

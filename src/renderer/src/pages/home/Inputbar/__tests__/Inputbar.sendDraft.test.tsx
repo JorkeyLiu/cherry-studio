@@ -516,7 +516,7 @@ describe('Inputbar send collapse (accepted handover only)', () => {
   const islandCollapsed = (container: HTMLElement): boolean =>
     container.querySelector('#inputbar')?.classList.contains('is-collapsed') ?? false
 
-  it('collapses on accepted handover, clears the draft, and never refocuses the hidden textarea', async () => {
+  it('collapses on accepted handover, clears the draft, and keeps the editing surface ready', async () => {
     const { container } = renderInputbar('topic-1')
     const textarea = getTextarea(container)
     fireEvent.change(textarea, { target: { value: 'collapse me' } })
@@ -528,12 +528,14 @@ describe('Inputbar send collapse (accepted handover only)', () => {
     mocks.dispatch.mockResolvedValueOnce({ accepted: true } as any)
     await clickSend()
     await act(async () => {})
-
     expect(textarea).toHaveValue('')
     expect(islandCollapsed(container)).toBe(true)
-    // No refocus: a focused send leaves no focus inside the hidden island.
-    expect(document.activeElement).not.toBe(textarea)
-    expect(container.querySelector('#inputbar')?.contains(document.activeElement)).toBe(false)
+    // The retained editing surface keeps focus: the collapsed island is not a
+    // hidden layer, so the next message (or the first IME key) can start
+    // immediately without a re-focus.
+    expect(document.activeElement).toBe(textarea)
+    expect(textarea.closest('[inert]')).toBeNull()
+    expect(textarea.closest('[aria-hidden="true"]')).toBeNull()
   })
 
   it('keeps the island expanded on an unaccepted handover and retains the draft', async () => {
@@ -629,6 +631,9 @@ describe('Inputbar send collapse (accepted handover only)', () => {
     }
 
     expect(islandCollapsed(container)).toBe(true)
-    expect(container.querySelector('#inputbar')?.contains(document.activeElement)).toBe(false)
+    // The collapse is unconditional, but the editing surface stays focused
+    // and exposed: a post-accept failure does not cost the user their target.
+    expect(document.activeElement).toBe(textarea)
+    expect(textarea.closest('[inert]')).toBeNull()
   })
 })

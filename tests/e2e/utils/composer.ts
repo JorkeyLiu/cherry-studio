@@ -3,24 +3,23 @@
  *
  * The production composer (`src/renderer/src/pages/home/Inputbar/`) is a
  * dual-mode island (`useInputbarIsland` + `InputbarCore`):
- * - collapsed: `#inputbar` carries `role="button"`, `aria-expanded="false"`,
- *   class `is-collapsed`; the expanded content (including the textarea) hides
- *   behind `aria-hidden` + `inert` + `opacity:0` with a ~0.1s collapse
- *   transition. A bare Playwright visibility check can therefore still pass
- *   during the collapse transition (the textarea keeps its rect while the
- *   island is already semantically collapsed) — typing at that moment lands
- *   on `body` instead of the draft.
- * - expanded: `role`/`aria-expanded` are removed, `is-collapsed` is gone,
- *   `inert` is removed, and the textarea is visible and editable.
- * The only production-supported ways to expand are a real click on the
- * `#inputbar` container (the single role=button target; the capsule overlay
- * is purely visual with `pointer-events:none`) or a real keyboard
- * Space/Enter with no editable/overlay focus (see `useInputbarIsland`).
+ * - collapsed: `#inputbar` carries class `is-collapsed`; the chrome (tools,
+ *   model row, toolbar) is `inert` + `aria-hidden` behind `opacity:0` with a
+ *   ~0.1s collapse transition, while the real textarea stays mounted, exposed
+ *   and editable (it is the keyboard target). A bare Playwright visibility
+ *   check can therefore still pass during the collapse transition while the
+ *   island is semantically collapsed.
+ * - expanded: `is-collapsed` is gone, every `inert` layer is released, and the
+ *   textarea is visible and editable.
+ * The production-supported ways to expand are a real click on the `#inputbar`
+ * container (the capsule overlay is purely visual with `pointer-events:none`),
+ * real keyboard Space/Enter with no editable/overlay focus, or typing in the
+ * already-focused editing surface (see `useInputbarIsland`).
  *
  * `ensureComposerExpanded` reproduces exactly that user path:
  * - readiness is ONE atomic DOM read (`isComposerExpandedReady`): container
- *   semantically expanded (no `aria-expanded="false"`, no `is-collapsed`)
- *   AND textarea visible, enabled, editable, with no `inert` ancestor. A bare
+ *   semantically expanded (no `is-collapsed`) AND textarea visible, enabled,
+ *   editable, with no `inert` ancestor. A bare
  *   `isVisible()` early-return is deliberately NOT enough (collapse-transition
  *   false positive: proven by stream-continuity keystrokes landing on body).
  * - when not ready, expand through the real container click (or the real
@@ -53,16 +52,18 @@ export interface ComposerSelectors {
 export function isComposerExpandedReady(selectors: ComposerSelectors): boolean {
   const container = document.querySelector(selectors.containerSelector)
   if (!container) return false
-  // InputbarCore renders role="button" + aria-expanded="false" + .is-collapsed
-  // only while collapsed; all three are removed once expanded.
+  // InputbarCore adds .is-collapsed only while collapsed (the container no
+  // longer carries role/aria-expanded: the real textarea is the keyboard
+  // target). The aria-expanded read stays as a conservative guard in case a
+  // collapsed affordance ever re-adds it.
   if (container.getAttribute('aria-expanded') === 'false') return false
   if (container.classList.contains('is-collapsed')) return false
   const el = document.querySelector(selectors.textareaSelector) as HTMLTextAreaElement | null
   if (!el || el.disabled || el.readOnly) return false
   const rect = el.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return false
-  // Collapsed content carries `inert`: focus() is a no-op inside it, so
-  // keystrokes land on body even when the textarea still has a rect.
+  // Any inert ancestor would make focus() a no-op, so keystrokes would land on
+  // body even when the textarea still has a rect.
   if (el.closest('[inert]')) return false
   return true
 }
