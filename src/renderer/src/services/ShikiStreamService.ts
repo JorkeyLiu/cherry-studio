@@ -42,6 +42,18 @@ const SERVICE_CONFIG = {
   }
 }
 
+/**
+ * 等待中的 Worker 请求因会话销毁/替换而被取消。
+ *
+ * 这不是请求本身的失败：调用方不应据此做永久降级，也不应打超时 warning。
+ */
+class WorkerSessionCancelledError extends Error {
+  constructor(message = 'Worker session was disposed') {
+    super(message)
+    this.name = 'WorkerSessionCancelledError'
+  }
+}
+
 export type ShikiPreProperties = {
   class: string
   style: string
@@ -93,6 +105,8 @@ class ShikiStreamService {
 
   // Worker 相关资源
   private worker: Worker | null = null
+  // 当前有效的 worker 会话编号。dispose/替换时递增，旧会话的异步续体据此判定自己已失效。
+  private workerSession = 0
   private workerInitPromise: Promise<void> | null = null
   private workerInitRetryCount: number = 0
   private pendingRequests = new Map<
@@ -141,14 +155,23 @@ class ShikiStreamService {
       return
     }
 
+    // 本次初始化所属的会话。await 之后必须重新确认它仍然有效。
+    const session = this.workerSession
+
     this.workerInitPromise = (async () => {
       try {
         // 动态导入 worker
         const WorkerModule = await import('../workers/shiki-stream.worker?worker')
-        this.worker = new WorkerModule.default()
+        // 导入期间会话已被 dispose/替换：不得新建 worker，也不得触碰后来会话的状态
+        if (session !== this.workerSession) return
 
-        // 设置消息处理器
-        this.worker.onmessage = (event) => {
+        const worker = new WorkerModule.default()
+        this.worker = worker
+
+        // 设置消息处理器。旧会话的迟到消息一律忽略，避免 request id 复用或排队消息干扰新会话。
+        worker.onmessage = (event) => {
+          if (session !== this.workerSession || this.worker !== worker) return
+
           const { id, type, result, error } = event.data
 
           // 查找对应的请求
@@ -173,14 +196,20 @@ class ShikiStreamService {
           languages: DEFAULT_LANGUAGES,
           themes: DEFAULT_THEMES
         })
+        if (session !== this.workerSession) return
         this.workerInitRetryCount = 0
       } catch (error) {
+        // 旧会话的失败（含 dispose 取消）不得终止/重试后来会话的 worker
+        if (session !== this.workerSession) return
         this.worker?.terminate()
         this.worker = null
         this.workerInitRetryCount++
         throw error
       } finally {
-        this.workerInitPromise = null
+        // 只清理自己的 init promise，避免旧会话覆盖新会话
+        if (session === this.workerSession) {
+          this.workerInitPromise = null
+        }
       }
     })()
 
@@ -420,13 +449,16 @@ class ShikiStreamService {
         })
         return result
       } catch (error) {
-        // Worker 处理失败，记录callerId并永久降级到主线程
-        // FIXME: 这种情况如果出现，流式高亮语法状态就会丢失，目前用降级策略来处理
-        this.workerDegradationCache.set(callerId, true)
-        logger.error(
-          `Worker highlight failed for callerId ${callerId}, permanently falling back to main thread:`,
-          error as Error
-        )
+        // 会话销毁导致的取消不是真实失败：直接回退主线程，不做永久降级
+        if (!(error instanceof WorkerSessionCancelledError)) {
+          // Worker 处理失败，记录callerId并永久降级到主线程
+          // FIXME: 这种情况如果出现，流式高亮语法状态就会丢失，目前用降级策略来处理
+          this.workerDegradationCache.set(callerId, true)
+          logger.error(
+            `Worker highlight failed for callerId ${callerId}, permanently falling back to main thread:`,
+            error as Error
+          )
+        }
       }
     }
 
@@ -537,18 +569,41 @@ class ShikiStreamService {
   }
 
   /**
+   * 拒绝所有等待中的请求并清除各自的超时 timer。
+   */
+  private settlePendingRequests(reason: Error): void {
+    const pending = [...this.pendingRequests.values()]
+    this.pendingRequests.clear()
+    for (const request of pending) {
+      request.reject(reason)
+    }
+  }
+
+  /**
    * 销毁所有资源
+   *
+   * 销毁会使当前 worker 会话失效：旧会话的迟到响应、超时和失败都不得再影响新会话。
    */
   dispose() {
-    if (this.worker) {
-      this.sendWorkerMessage({ type: 'dispose' }).catch((error) => {
-        logger.warn('Failed to dispose worker:', error as Error)
-      })
-      this.worker.terminate()
-      this.worker = null
-      this.pendingRequests.clear()
-      this.requestId = 0
+    // 先失效会话，再结清资源：此后旧会话的异步续体不再被当作有效
+    this.workerSession++
+
+    const worker = this.worker
+    this.worker = null
+    if (worker) {
+      // 移除处理器，避免终止后仍排队的消息进入处理逻辑
+      worker.onmessage = null
+      try {
+        // 尽力通知 worker 自行清理；不等待回复，也不创建带超时的请求
+        worker.postMessage({ type: 'dispose' })
+      } catch {
+        // worker 已不可用，terminate 仍会释放资源
+      }
+      worker.terminate()
     }
+
+    // 集中结清：挂起的调用立即以“取消”结束，既不无限等待，也不会在 10 秒后产生假超时 warning
+    this.settlePendingRequests(new WorkerSessionCancelledError())
 
     this.workerDegradationCache.clear()
     this.tokenizerCache.clear()
