@@ -1,9 +1,9 @@
 import type { MainTextMessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
-import { render } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import Markdown from '../Markdown'
+import Markdown, { MARKDOWN_PARSE_CADENCE_MS } from '../Markdown'
 
 // Heavy leaf renderers are replaced by structure-preserving stubs. The real
 // ReactMarkdown pipeline, plugins, source positions and reveal wrappers remain
@@ -46,11 +46,11 @@ vi.mock('@renderer/utils/markdown', () => ({
   normalizeAttachedBlockMathClose: (str: string) => str
 }))
 
-const makeBlock = (content: string): MainTextMessageBlock => ({
+const makeBlock = (content: string, status: MessageBlockStatus = MessageBlockStatus.SUCCESS): MainTextMessageBlock => ({
   id: 'full-doc',
   messageId: 'msg-1',
   type: MessageBlockType.MAIN_TEXT,
-  status: MessageBlockStatus.SUCCESS,
+  status,
   createdAt: new Date().toISOString(),
   content
 })
@@ -115,5 +115,60 @@ describe('Markdown full-document semantics under reveal projection', () => {
     expect(container.querySelector('[data-testid="code-block"]')?.textContent).toContain('const x = 1')
     expect(container.querySelector('div.md-html')?.textContent).toBe('kept html')
     expect(container.textContent).toContain('Second body.')
+  })
+})
+
+describe('Markdown full-document source ranges under reveal projection', () => {
+  // rehypeRaw can hand back a position with only one side: a text node between
+  // a bold run and a nested list loses its end, and inline HTML in a task list
+  // loses its start. A half range carries no usable source span, so the reveal
+  // projection must fall back to the ordinary no-position rendering instead of
+  // reading a missing offset.
+  const halfRangeDocuments = [
+    { name: 'missing end offset', source: '- alpha\n  - beta\n\n<br>', expected: ['alpha', 'beta'] },
+    { name: 'missing start offset', source: '- [ ] task\n<span>html</span>', expected: ['task', 'html'] }
+  ]
+
+  for (const { name, source, expected } of halfRangeDocuments) {
+    it(`keeps the document body for a ${name} in SUCCESS and STREAMING`, () => {
+      for (const status of [MessageBlockStatus.SUCCESS, MessageBlockStatus.STREAMING]) {
+        const { container, unmount } = render(<Markdown block={makeBlock(source, status)} />)
+        for (const text of expected) {
+          expect(container.textContent).toContain(text)
+        }
+        unmount()
+      }
+    })
+  }
+
+  it('keeps complete source ranges on the reveal path during streaming and fully visible after completion', () => {
+    vi.useFakeTimers()
+    try {
+      const initial = 'first paragraph'
+      const extended = `${initial}\n\n- item one\n  - nested`
+      const { container, rerender } = render(<Markdown block={makeBlock(initial, MessageBlockStatus.STREAMING)} />)
+      rerender(<Markdown block={makeBlock(extended, MessageBlockStatus.STREAMING)} />)
+      act(() => {
+        vi.advanceTimersByTime(MARKDOWN_PARSE_CADENCE_MS)
+      })
+
+      const streamingWrappers = Array.from(container.querySelectorAll<HTMLElement>('[data-md-reveal-text]'))
+      expect(streamingWrappers.length).toBeGreaterThan(0)
+      for (const wrapper of streamingWrappers) {
+        expect(wrapper.getAttribute('data-md-source-start')).not.toBeNull()
+        expect(wrapper.getAttribute('data-md-source-end')).not.toBeNull()
+      }
+      expect(streamingWrappers.some((wrapper) => wrapper.style.display === 'none')).toBe(true)
+
+      rerender(<Markdown block={makeBlock(extended, MessageBlockStatus.SUCCESS)} />)
+      const completedWrappers = Array.from(container.querySelectorAll<HTMLElement>('[data-md-reveal-text]'))
+      expect(completedWrappers.length).toBeGreaterThan(0)
+      for (const wrapper of completedWrappers) {
+        expect(wrapper.style.display).toBe('contents')
+      }
+      expect(container.textContent).toContain('nested')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

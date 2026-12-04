@@ -104,12 +104,31 @@ interface ElementWithNode {
   [key: string]: unknown
 }
 
+interface SourceRange {
+  start: number
+  end: number
+}
+
+/**
+ * The single source-range contract for the reveal projection: a range is
+ * usable only when the parser supplied a complete, finite, ordered offset
+ * pair. rehypeRaw can synthesize a position with only one side, and a half
+ * range is no more meaningful than no range at all.
+ */
+const sourceRangeOf = (node?: HastNode): SourceRange | undefined => {
+  const start = node?.position?.start?.offset
+  const end = node?.position?.end?.offset
+  if (typeof start !== 'number' || typeof end !== 'number') return undefined
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined
+  if (start < 0 || end < start) return undefined
+  return { start, end }
+}
+
 const sourceRange = (node?: HastNode) => {
-  const start = node?.position?.start.offset
-  const end = node?.position?.end.offset
+  const range = sourceRangeOf(node)
   return {
-    'data-md-source-start': typeof start === 'number' ? start : undefined,
-    'data-md-source-end': typeof end === 'number' ? end : undefined
+    'data-md-source-start': range?.start,
+    'data-md-source-end': range?.end
   }
 }
 
@@ -119,19 +138,15 @@ function wrapChildren(children: ReactNode, node: HastNode | undefined, registry:
   const list = Array.isArray(children) ? children : [children]
   return list.map((child, index) => {
     const hastChild = hastChildren[index]
-    if (
-      typeof child === 'string' &&
-      hastChild?.type === 'text' &&
-      typeof hastChild.position?.start.offset === 'number' &&
-      typeof hastChild.position?.end.offset === 'number'
-    ) {
+    const range = sourceRangeOf(hastChild)
+    if (typeof child === 'string' && hastChild?.type === 'text' && range) {
       return (
         <RevealText
-          key={`md-reveal-${hastChild.position.start.offset}-${index}`}
+          key={`md-reveal-${range.start}-${index}`}
           registry={registry}
           text={child}
-          start={hastChild.position.start.offset}
-          end={hastChild.position.end.offset}
+          start={range.start}
+          end={range.end}
         />
       )
     }
