@@ -4088,14 +4088,6 @@ test.describe('CodeMirror message editor — long assistant draft contract', () 
       await findInput.fill(probe)
       // Revealing must never steal the caret the user is typing with.
       await expect(findInput, 'the query field keeps focus while the match is revealed').toBeFocused()
-      // The replace surface is part of the same local widget: Tab hops between
-      // the two fields without leaving the bar.
-      const replaceInput = editorArea.locator('[data-testid="message-editor-replace-input"]')
-      await expect(replaceInput, 'the local replace field is part of the bar').toBeVisible({ timeout: 10000 })
-      await findInput.press('Tab')
-      await expect(replaceInput, 'Tab from the query lands in the replace field').toBeFocused()
-      await replaceInput.press('Shift+Tab')
-      await expect(findInput, 'Shift+Tab returns to the query field').toBeFocused()
       await expectActiveMatchInside(editorArea, cmScroller(editorArea), 'first query')
     })
 
@@ -4157,5 +4149,139 @@ test.describe('CodeMirror message editor — long assistant draft contract', () 
       await page.keyboard.press('ControlOrMeta+f')
       await expect(findInput, 'the bar reopens from the engine').toBeVisible({ timeout: 10000 })
     })
+  })
+
+  test('TAB POLICY: undeclared targets never jump, the declared find scope cycles per copy, Escape keeps its exit', async ({
+    mainWindow
+  }) => {
+    test.info().annotations.push({
+      type: 'evidence-tier',
+      description:
+        'TAB POLICY (INTEGRATED): in the real app renderer a plain Tab/Shift+Tab never moves browser focus from an undeclared button, link, textarea or editor surface; the message find/replace bar is the only declared navigation scope and each mounted copy cycles its own two fields in both directions; Escape keeps its existing field-to-editor exit.'
+    })
+    const page: Page = mainWindow
+    const tag = `cmtab-${Date.now().toString(36)}`
+    const seeded = await seedLongAssistantDraft(page, tag, {
+      assistantContent: `# Tab policy ${tag}\n\n[policy link](https://example.com/${tag})\n\nTab probe paragraph.`
+    })
+
+    await test.step('undeclared link and textarea keep focus', async () => {
+      const textarea = page.locator('#inputbar textarea').first()
+      await expect(textarea, 'the composer textarea renders').toBeVisible({ timeout: 10000 })
+      await textarea.focus()
+      // This real Tab is the first key press of the step: a Tab keydown clears
+      // the input island's pointer modality, so its existing focus-reclaim
+      // cannot mask what Tab does in the probes below (no Shift workaround).
+      await page.keyboard.press('Tab')
+      await expect(textarea, 'an undeclared textarea keeps focus').toBeFocused()
+
+      // The message list is virtualized and reclaims focus from its own links
+      // on re-render, so the link probe is a plain anchor appended to the app
+      // document: it isolates the Tab contract from that unrelated focus
+      // management. The policy resolves it through the same real event path.
+      await page.evaluate(() => {
+        const probe = document.createElement('a')
+        probe.id = 'tab-probe-link'
+        probe.href = 'https://example.com/tab-probe'
+        probe.textContent = 'tab probe link'
+        document.body.appendChild(probe)
+      })
+      const link = page.locator('#tab-probe-link')
+      await link.evaluate((el) => (el as HTMLElement).focus())
+      await expect(link, 'the probe link is focused before Tab').toBeFocused()
+      await page.keyboard.press('Tab')
+      await expect(link, 'an undeclared link keeps focus').toBeFocused()
+      await page.keyboard.press('Shift+Tab')
+      await expect(link, 'an undeclared link keeps focus on Shift+Tab').toBeFocused()
+      await page.evaluate(() => document.getElementById('tab-probe-link')?.remove())
+    })
+
+    const { editorArea } = await openAssistantEditor(page, seeded.assistantMsgId)
+
+    await test.step('undeclared toolbar button and editor surface keep focus', async () => {
+      const bold = editorArea.locator('[data-testid="message-editor-bold-btn"]')
+      const cm = cmContent(editorArea)
+      await cm.click()
+      // Real Tab clears the island's pointer modality before the programmatic
+      // focus probe below (no Shift workaround).
+      await page.keyboard.press('Tab')
+      await expect(cm, 'the undeclared editor surface keeps focus').toBeFocused()
+      await page.keyboard.press('Shift+Tab')
+      await expect(cm, 'Shift+Tab is denied too').toBeFocused()
+
+      await bold.evaluate((el) => (el as HTMLElement).focus())
+      await page.keyboard.press('Tab')
+      await expect(bold, 'an undeclared toolbar button keeps focus').toBeFocused()
+    })
+
+    await test.step('the declared find scope cycles its two fields in both directions', async () => {
+      await editorArea.locator('[data-testid="message-editor-find-btn"]').click()
+      const find = editorArea.locator('[data-testid="message-editor-find-input"]')
+      const replace = editorArea.locator('[data-testid="message-editor-replace-input"]')
+      const next = editorArea.locator('[data-testid="message-editor-find-next-btn"]')
+      await expect(find, 'the find bar opens').toBeVisible({ timeout: 10000 })
+      await find.click()
+      await page.keyboard.press('Tab')
+      await expect(replace, 'Tab from find lands in replace').toBeFocused()
+      await page.keyboard.press('Tab')
+      await expect(find, 'Tab from replace cycles back').toBeFocused()
+      await page.keyboard.press('Shift+Tab')
+      await expect(replace, 'Shift+Tab from find cycles backward').toBeFocused()
+      await page.keyboard.press('Shift+Tab')
+      await expect(find, 'Shift+Tab from replace cycles backward').toBeFocused()
+      await expect(next, 'the match arrows are never a destination').not.toBeFocused()
+    })
+
+    await test.step('Escape keeps its existing exit: the field releases to the editor', async () => {
+      await page.keyboard.press('Escape')
+      await expect(cmContent(editorArea), 'Escape returns the caret to the editor').toBeFocused()
+      await expect(editorArea.locator('[data-testid="message-editor-find-input"]'), 'the bar stays open').toBeVisible()
+    })
+
+    await test.step('the expanded copy owns its own cycle', async () => {
+      await editorArea.locator('[data-testid="message-editor-expand-btn"]').click()
+      const modal = page.locator('[data-testid="message-editor-expanded"]')
+      await expect(modal, 'expanded root must render').toBeVisible({ timeout: 10000 })
+      const modalFind = modal.locator('[data-testid="message-editor-find-input"]')
+      const modalReplace = modal.locator('[data-testid="message-editor-replace-input"]')
+      const inlineFind = editorArea.locator('[data-testid="message-editor-find-input"]')
+      await expect(modalFind, 'the expanded find field renders').toBeVisible({ timeout: 10000 })
+      await modalFind.click()
+      await page.keyboard.press('Tab')
+      await expect(modalReplace, 'expanded Tab stays inside the modal copy').toBeFocused()
+      await expect(inlineFind, 'the inline copy is never the destination').not.toBeFocused()
+      await page.keyboard.press('Tab')
+      await expect(modalFind, 'expanded Tab cycles back inside the modal copy').toBeFocused()
+      await modal.locator('[data-testid="message-editor-collapse-btn"]').click()
+      await expect(modal, 'collapse closes the expansion').not.toBeVisible({ timeout: 10000 })
+    })
+  })
+
+  test('TAB INDENT: the shared CodeEditor keeps its real Tab/Shift+Tab indent function', async ({ mainWindow }) => {
+    test.info().annotations.push({
+      type: 'evidence-tier',
+      description:
+        'TAB INDENT (INTEGRATED): the app-wide Tab policy denies the browser focus move in capture, and the shared CodeEditor declares its own Tab feature so CodeMirror indentMore/indentLess still run on real Tab/Shift+Tab (the line indents then unindents) while focus never leaves the editor.'
+    })
+    const page: Page = mainWindow
+    const tag = `cmindent-${Date.now().toString(36)}`
+    const seeded = await seedLongAssistantDraft(page, tag, {
+      assistantContent: `# Indent ${tag}\n\nindent probe paragraph.`
+    })
+    const { editorArea } = await openAssistantEditor(page, seeded.assistantMsgId)
+    const cm = cmContent(editorArea)
+    const lineText = () => cm.evaluate((el) => (el as HTMLElement).textContent ?? '')
+
+    await cm.click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.type('probe')
+    await page.keyboard.press('Home')
+    await expect(cm, 'the editor keeps focus before Tab').toBeFocused()
+    await page.keyboard.press('Tab')
+    expect(await lineText(), 'Tab indents the line instead of moving focus').toMatch(/^\s+probe/)
+    await expect(cm, 'Tab never moves focus out of the editor').toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    expect(await lineText(), 'Shift+Tab unindents the same line').toBe('probe')
+    await expect(cm, 'Shift+Tab never moves focus out of the editor').toBeFocused()
   })
 })

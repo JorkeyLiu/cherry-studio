@@ -1356,12 +1356,11 @@ const MessageMainTextEditor: FC<MainTextEditorProps> = ({
   const renderFindBar = (inExpanded: boolean) => {
     const findInputRef = inExpanded ? expandedFindInputRef : inlineFindInputRef
     const replaceInputRef = inExpanded ? expandedReplaceInputRef : inlineReplaceInputRef
-    // Tab hops straight from the find field to the replace field: the two match
-    // arrows sit between them in DOM order, so a native Tab would land on a
-    // button with no visible focus ring instead of the replace field. Only
-    // these two presses are claimed — Shift+Tab in find, Tab in replace and
-    // every other key keep native behavior, so the bar stays in the ordinary
-    // tab order and never becomes a focus trap.
+    // Tab/Shift+Tab is declarative here: the bar is a navigation scope and the
+    // two fields are its only members, so the central keyboard policy cycles
+    // them in both directions (Tab forward, Shift+Tab backward). The match
+    // arrows sit between them in DOM order and are deliberately not members.
+    // Escape keeps its existing exit behavior, so the pair is never a trap.
     const handleFindInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
       // Enter is this bar's "next match" (see `onPressEnter`), never a default
       // action: claimed so no implicit submit/keyboard default can act on the
@@ -1370,24 +1369,18 @@ const MessageMainTextEditor: FC<MainTextEditorProps> = ({
         event.preventDefault()
         return
       }
-      if (event.key !== 'Tab' || event.shiftKey) return
-      event.preventDefault()
-      replaceInputRef.current?.focus()
-    }
-    const handleReplaceInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-      if (event.key !== 'Tab' || !event.shiftKey) return
-      event.preventDefault()
-      findInputRef.current?.focus()
     }
     return (
       // Expanded copy: covered by the single ExpandedRoot attachment; inline
       // copy carries its own so Escape works from the find/replace fields.
       <FindBar
+        data-tab-nav-group="message-find-replace"
         onKeyDownCapture={inExpanded ? undefined : handleFindShortcutKeyDownCapture}
         onKeyDown={inExpanded ? undefined : handleSurfaceKeyDown}>
         <Input
           ref={findInputRef}
           data-testid="message-editor-find-input"
+          data-tab-nav-member
           onKeyDown={handleFindInputKeyDown}
           size="small"
           value={findText}
@@ -1426,7 +1419,7 @@ const MessageMainTextEditor: FC<MainTextEditorProps> = ({
         <Input
           ref={replaceInputRef}
           data-testid="message-editor-replace-input"
-          onKeyDown={handleReplaceInputKeyDown}
+          data-tab-nav-member
           size="small"
           value={replaceText}
           onChange={(e) => setReplaceText(e.target.value)}

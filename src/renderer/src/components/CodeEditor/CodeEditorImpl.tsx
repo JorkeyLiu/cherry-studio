@@ -1,6 +1,7 @@
-import { redoDepth, undoDepth } from '@codemirror/commands'
+import { indentLess, indentMore, redoDepth, undoDepth } from '@codemirror/commands'
 import { useCodeStyle } from '@renderer/context/CodeStyleProvider'
 import { useSettings } from '@renderer/hooks/useSettings'
+import { registerTabFeature } from '@renderer/nativeKeyboardDefaultPolicy'
 import type { BasicSetupOptions } from '@uiw/react-codemirror'
 import CodeMirror, { Annotation, EditorView } from '@uiw/react-codemirror'
 import diff from 'fast-diff'
@@ -71,6 +72,26 @@ const CodeEditorImpl = ({
   const { activeCmTheme } = useCodeStyle()
   const initialContent = useRef(options?.stream ? (value ?? '').trimEnd() : (value ?? ''))
   const editorViewRef = useRef<EditorView | null>(null)
+  const tabFeatureCleanupRef = useRef<(() => void) | null>(null)
+
+  // Tab/Shift+Tab indent is a real editor function: the app-wide Tab policy
+  // denies the browser default in capture, so the editor declares the function
+  // and runs CodeMirror's own commands explicitly instead of relying on the
+  // wrapper's implicit keymap winning a later dispatch.
+  const runIndentTab = useCallback((event: KeyboardEvent) => {
+    const view = editorViewRef.current
+    if (!view) return
+    const command = event.shiftKey ? indentLess : indentMore
+    command(view)
+  }, [])
+
+  useEffect(
+    () => () => {
+      tabFeatureCleanupRef.current?.()
+      tabFeatureCleanupRef.current = null
+    },
+    []
+  )
 
   const langExtensions = useLanguageExtensions(language, options?.lint)
 
@@ -271,6 +292,8 @@ const CodeEditorImpl = ({
       initialState={historyInitialState}
       onCreateEditor={(view: EditorView) => {
         editorViewRef.current = view
+        tabFeatureCleanupRef.current?.()
+        tabFeatureCleanupRef.current = registerTabFeature(view.contentDOM, 'code-indent', runIndentTab)
         // Natural content height (see useHeightListener): the scroller
         // scrollHeight would report the clamped viewport when content is
         // shorter than the surface, which is useless for adaptive sizing.

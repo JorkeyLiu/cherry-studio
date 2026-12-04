@@ -255,7 +255,9 @@ test.describe('Input island collapsed editing surface', () => {
     }
   })
 
-  test('collapse from island chrome hands focus to the editor; Tab can leave it', async ({ mainWindow }) => {
+  test('collapse from island chrome hands focus to the editor; Tab stays in the collapsed editor', async ({
+    mainWindow
+  }) => {
     const page = mainWindow
     const island = page.locator(ISLAND_SELECTOR)
     const textarea = page.locator(TEXTAREA_SELECTOR).first()
@@ -306,14 +308,14 @@ test.describe('Input island collapsed editing surface', () => {
     await expect(island).not.toHaveClass(/is-collapsed/)
     await expect(textarea).toHaveValue('b')
 
-    // ── Tab leaves the collapsed editor and is never reclaimed ────────────
+    // ── Tab in the collapsed editor is denied and never reclaimed ─────────
     await page.keyboard.press('Escape')
     await expect(island).toHaveClass(/is-collapsed/)
     await expect(textarea).toBeFocused()
     await page.keyboard.press('Tab')
     const afterTab = await readActive()
-    expect(afterTab.isTextarea, 'Tab must leave the collapsed editor').toBe(false)
-    expect(afterTab.insideIsland, 'Tab must leave the island').toBe(false)
+    expect(afterTab.isTextarea, 'Tab keeps focus in the collapsed editor').toBe(true)
+    expect(afterTab.insideIsland, 'Tab never leaves the island').toBe(true)
     // Deterministic no-reclaim check: two frames later the owner is unchanged
     // (a reclaim would run synchronously in the collapse effect, not later).
     const afterFrames = await page.evaluate(
@@ -322,7 +324,6 @@ test.describe('Input island collapsed editing surface', () => {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.activeElement?.tagName ?? 'NONE')))
         })
     )
-    expect(afterTab.isBody, 'Tab must land on a real control').toBe(false)
     expect(afterFrames).toBe(afterTab.tag)
 
     // ── Real popover: owns focus while open, hands back when dismissed ────

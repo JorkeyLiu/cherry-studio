@@ -2,21 +2,22 @@
  * NativeKeyboardDefaultPolicy — the single central keyboard/focus policy.
  *
  * The application owns every keyboard interaction through its own existing
- * target/document/window handlers. This module adds no per-component wiring,
- * no registry, and no markers. It only observes each key event from a window
- * capture listener (which runs before any app handler) and arms a one-shot
- * window bubble finalizer for the same dispatch. The finalizer is appended
- * last, so it runs after all pre-existing window bubble handlers, and checks
- * `defaultPrevented`: an event the application consumed (via `preventDefault`,
- * e.g. Escape/⌘S/⌘E/clipboard/editor shortcuts) is left untouched; an event
- * nobody consumed gets `preventDefault()` to suppress the Electron/Chromium
- * native default (button Enter/Space activation, dropdown-library key nav,
- * page scroll, …).
+ * target/document/window handlers. This module observes each key event from a
+ * window capture listener (which runs before any app handler) and arms a
+ * one-shot window bubble finalizer for the same dispatch. The finalizer is
+ * appended last, so it runs after all pre-existing window bubble handlers, and
+ * checks `defaultPrevented`: an event the application consumed (via
+ * `preventDefault`, e.g. Escape/⌘S/⌘E/clipboard/editor shortcuts) is left
+ * untouched; an event nobody consumed gets `preventDefault()` to suppress the
+ * Electron/Chromium native default (button Enter/Space activation,
+ * dropdown-library key nav, page scroll, …).
  *
- * Preserved unconditionally: Tab/Shift+Tab focus navigation, IME composition
- * (isComposing/keyCode 229), every modifier combination (meta/ctrl/alt), and
- * all editing targets (input/textarea/select/contenteditable/CodeMirror/
- * ProseMirror). Nothing is stopped from propagating — app handlers always run.
+ * Tab/Shift+Tab is the one key this policy denies by default: the application's
+ * own renderer never lets the browser move focus on a plain Tab unless the
+ * target declares an explicit Tab navigation scope or Tab feature (see the
+ * declarative attributes below). IME composition (isComposing/keyCode 229) and
+ * every modifier combination (meta/ctrl/alt) are preserved, and nothing is
+ * stopped from propagating — app handlers always run.
  *
  * The same module owns the single pointer-focus release: a mouse/pointer tap
  * that leaves focus on a non-editable control (button, trigger, …) releases
@@ -33,6 +34,165 @@ const OVERLAY_HOST_SELECTOR =
   '.ant-popover, .ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-modal-root, .ant-drawer-open, .topview-fullscreen-container'
 
 const INPUTBAR_ROOT_SELECTOR = '#inputbar'
+
+/**
+ * Declarative Tab contract.
+ *
+ * - `data-tab-nav-group` marks a navigation scope container.
+ * - `data-tab-nav-member` marks one explicit member of the nearest group;
+ *   members cycle in DOM order (Tab forward, Shift+Tab backward).
+ * - `data-tab-feature` marks an element whose Tab function is preserved: the
+ *   owner's registered handler (see registerTabFeature) runs once, and the
+ *   browser default is still denied afterwards.
+ *
+ * A path node that declares both attributes is a navigation owner (navigation
+ * takes precedence on the same element); across the path the nearest declaring
+ * node always wins, so a copy never falls through to another copy or a parent
+ * scope.
+ *
+ * There is no component-category allowlist and no per-control tabIndex edit:
+ * only these explicit declarations can own a Tab.
+ */
+export const TAB_NAV_GROUP_ATTRIBUTE = 'data-tab-nav-group'
+export const TAB_NAV_MEMBER_ATTRIBUTE = 'data-tab-nav-member'
+export const TAB_FEATURE_ATTRIBUTE = 'data-tab-feature'
+
+export type TabOwner =
+  | { kind: 'navigation'; member: HTMLElement; group: HTMLElement | null }
+  | { kind: 'feature'; element: HTMLElement }
+
+/** Synchronous Tab behavior of one declared feature element. */
+export type TabFeatureHandler = (event: KeyboardEvent) => void
+
+const tabFeatureHandlers = new WeakMap<HTMLElement, TabFeatureHandler>()
+/** Plain Tab only: no window/browser modifier and no IME composition. */
+export function isPlainTab(event: KeyboardEvent): boolean {
+  return (
+    event.key === 'Tab' &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.isComposing &&
+    event.keyCode !== 229
+  )
+}
+
+/**
+ * Pure predicate: can this declared member be a navigation destination?
+ * Dynamically hidden, disabled, inert or unmounted members are never targets.
+ * Computed style is read so a CSS-hidden member is skipped in the real app;
+ * jsdom cases model the same state through `hidden`/inline style/disabled.
+ */
+export function isEligibleTabNavigationTarget(element: HTMLElement): boolean {
+  if (!element.isConnected) return false
+  if (element.matches(':disabled, [aria-disabled="true"]')) return false
+  if (element.matches('[hidden], [inert]') || element.closest('[hidden], [inert]')) return false
+  const style = window.getComputedStyle(element)
+  return style.display !== 'none' && style.visibility !== 'hidden'
+}
+
+function nearestTabGroup(path: readonly EventTarget[], from: Element): HTMLElement | null {
+  let inside = false
+  for (const node of path) {
+    if (node === from) inside = true
+    if (!inside) continue
+    if (node instanceof HTMLElement && node.hasAttribute(TAB_NAV_GROUP_ATTRIBUTE)) return node
+  }
+  return null
+}
+
+/**
+ * Pure path resolver. The composed path (not the retargeted `event.target`)
+ * decides the owner, so a shadow boundary cannot hide a declaration. The
+ * nearest declaring node wins: one event has exactly one owner and never falls
+ * through to another copy or a parent scope. Navigation wins over feature on
+ * the same element.
+ */
+export function resolveTabOwner(path: readonly EventTarget[]): TabOwner | null {
+  for (const node of path) {
+    if (!(node instanceof HTMLElement)) continue
+    if (node.hasAttribute(TAB_NAV_MEMBER_ATTRIBUTE)) {
+      return { kind: 'navigation', member: node, group: nearestTabGroup(path, node) }
+    }
+    if (node.hasAttribute(TAB_FEATURE_ATTRIBUTE)) {
+      return { kind: 'feature', element: node }
+    }
+  }
+  return null
+}
+
+/**
+ * Declare one feature element and register its Tab behavior. The handler runs
+ * at most once per press, only when this element is the nearest owner on the
+ * composed path. A declared element with no registered handler is denied and
+ * runs nothing. Returns the cleanup that undeclares and unregisters it.
+ */
+export function registerTabFeature(element: HTMLElement, feature: string, handler: TabFeatureHandler): () => void {
+  element.setAttribute(TAB_FEATURE_ATTRIBUTE, feature)
+  tabFeatureHandlers.set(element, handler)
+  return () => {
+    if (tabFeatureHandlers.get(element) !== handler) return
+    tabFeatureHandlers.delete(element)
+    element.removeAttribute(TAB_FEATURE_ATTRIBUTE)
+  }
+}
+
+/** The registered Tab behavior of one feature element, if any. */
+export function resolveTabFeatureHandler(element: HTMLElement): TabFeatureHandler | null {
+  return tabFeatureHandlers.get(element) ?? null
+}
+
+/**
+ * Next eligible member in the same group, DOM order, wrapping. Members of a
+ * nested group are excluded (they belong to their own nearest scope), and a
+ * single eligible member yields no destination: the press is still denied but
+ * focus never escapes the scope.
+ */
+export function nextTabNavigationTarget(
+  member: HTMLElement,
+  group: HTMLElement | null,
+  backward: boolean
+): HTMLElement | null {
+  const root = group ?? member.parentElement
+  if (!root) return null
+  const members = Array.from(root.querySelectorAll<HTMLElement>(`[${TAB_NAV_MEMBER_ATTRIBUTE}]`)).filter(
+    (candidate) => candidate.closest(`[${TAB_NAV_GROUP_ATTRIBUTE}]`) === root
+  )
+  const index = members.indexOf(member)
+  if (index === -1) return null
+  const step = backward ? -1 : 1
+  for (let offset = 1; offset <= members.length; offset++) {
+    const candidate = members[(((index + step * offset) % members.length) + members.length) % members.length]
+    if (candidate === member) continue
+    if (isEligibleTabNavigationTarget(candidate)) return candidate
+  }
+  return null
+}
+
+/**
+ * Consume one plain Tab. The browser focus move is denied in every path by the
+ * `finally` - including a feature handler that throws or calls
+ * `stopPropagation`, so a handler can never reopen the default. The nearest
+ * owner is resolved from the composed path: a navigation member moves focus
+ * inside its own group; a feature runs its registered handler exactly once;
+ * no owner (or an unregistered feature) runs nothing. `defaultPrevented` is
+ * never read as proof that a feature consumed the key.
+ */
+function consumePlainTab(event: KeyboardEvent): void {
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : event.target ? [event.target] : []
+  const owner = resolveTabOwner(path)
+  try {
+    if (owner?.kind === 'navigation') {
+      nextTabNavigationTarget(owner.member, owner.group, event.shiftKey)?.focus()
+      return
+    }
+    if (owner?.kind === 'feature') {
+      resolveTabFeatureHandler(owner.element)?.(event)
+    }
+  } finally {
+    event.preventDefault()
+  }
+}
 
 /** Keys whose unconsumed native default this policy suppresses. */
 const SUPPRESSED_KEYS: ReadonlySet<string> = new Set([
@@ -111,13 +271,23 @@ export function shouldReleasePointerFocus(target: EventTarget | null): boolean {
 type Uninstall = () => void
 let installedCleanup: Uninstall | null = null
 
+export interface NativeKeyboardDefaultPolicyOptions {
+  /**
+   * Install the pointer-focus release half of the policy (default true). A
+   * renderer root with no input-island interaction model can opt out; the
+   * keyboard half is always installed. The first install wins.
+   */
+  pointerFocusRelease?: boolean
+}
+
 /**
  * Install the central policy once for the renderer root. Idempotent: later
  * calls return the same cleanup. The returned cleanup removes every listener
  * (used by tests; the production root never uninstalls).
  */
-export function installNativeKeyboardDefaultPolicy(): Uninstall {
+export function installNativeKeyboardDefaultPolicy(options: NativeKeyboardDefaultPolicyOptions = {}): Uninstall {
   if (installedCleanup) return installedCleanup
+  const { pointerFocusRelease = true } = options
 
   // Event types with an armed one-shot bubble finalizer. At most one pending
   // listener per type exists at any time: if a previous event never reached
@@ -138,8 +308,9 @@ export function installNativeKeyboardDefaultPolicy(): Uninstall {
   // Window capture runs before every app handler in the same dispatch, so the
   // finalizer appended here always lands behind the app's pre-existing window
   // bubble listeners and observes the post-handler `defaultPrevented` state.
-  // stopPropagation() by an app handler skips the finalizer (fail-open: the
-  // native default proceeds, nothing breaks).
+  // For the ordinary keys below, stopPropagation() by an app handler skips the
+  // finalizer (fail-open: the native default proceeds, nothing breaks). Plain
+  // Tab is not part of that fail-open path: it is denied right here in capture.
   const onCaptureObserve = (event: Event): void => {
     const keyEvent = event as KeyboardEvent
     // Ordinary keys (Tab, characters, navigation, ...) switch to keyboard
@@ -149,6 +320,13 @@ export function installNativeKeyboardDefaultPolicy(): Uninstall {
     // overlay-close observer can still release the trigger afterwards.
     if (keyEvent.key !== 'Escape' && keyEvent.key !== 'Esc') {
       pointerModality = false
+    }
+    if (keyEvent.type === 'keydown' && isPlainTab(keyEvent)) {
+      // Deny before any target handler can run: stopPropagation later in the
+      // dispatch cannot reopen the browser focus move. The same call moves
+      // focus only for an explicit navigation declaration.
+      consumePlainTab(keyEvent)
+      return
     }
     if (keyEvent.defaultPrevented) return
     if (pendingBubble.has(keyEvent.type)) return
@@ -248,27 +426,31 @@ export function installNativeKeyboardDefaultPolicy(): Uninstall {
   window.addEventListener('keydown', onCaptureObserve, true)
   window.addEventListener('keypress', onCaptureObserve, true)
   window.addEventListener('keyup', onCaptureObserve, true)
-  window.addEventListener('pointerdown', onPointerDown, false)
-  window.addEventListener('focusin', onFocusIn, false)
-  window.addEventListener('click', onClickSettle, false)
-  overlayObserver.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ['class', 'style']
-  })
+  if (pointerFocusRelease) {
+    window.addEventListener('pointerdown', onPointerDown, false)
+    window.addEventListener('focusin', onFocusIn, false)
+    window.addEventListener('click', onClickSettle, false)
+    overlayObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style']
+    })
+  }
 
   installedCleanup = () => {
     window.removeEventListener('keydown', onCaptureObserve, true)
     window.removeEventListener('keypress', onCaptureObserve, true)
     window.removeEventListener('keyup', onCaptureObserve, true)
-    window.removeEventListener('pointerdown', onPointerDown, false)
-    window.removeEventListener('focusin', onFocusIn, false)
-    window.removeEventListener('click', onClickSettle, false)
     window.removeEventListener('keydown', onBubbleFinalize, false)
     window.removeEventListener('keypress', onBubbleFinalize, false)
     window.removeEventListener('keyup', onBubbleFinalize, false)
-    overlayObserver.disconnect()
+    if (pointerFocusRelease) {
+      window.removeEventListener('pointerdown', onPointerDown, false)
+      window.removeEventListener('focusin', onFocusIn, false)
+      window.removeEventListener('click', onClickSettle, false)
+      overlayObserver.disconnect()
+    }
     pendingBubble.clear()
     installedCleanup = null
   }

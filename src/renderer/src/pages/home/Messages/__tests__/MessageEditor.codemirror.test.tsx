@@ -1,4 +1,8 @@
 import { isMac } from '@renderer/config/constant'
+import {
+  __resetNativeKeyboardDefaultPolicyForTests,
+  installNativeKeyboardDefaultPolicy
+} from '@renderer/nativeKeyboardDefaultPolicy'
 import type * as PasteServiceModule from '@renderer/services/PasteService'
 import type { FileMetadata } from '@renderer/types'
 import type { Message, MessageBlock } from '@renderer/types/newMessage'
@@ -1943,6 +1947,14 @@ describe('MessageEditor main-text block runs (one surface per continuous text)',
 })
 
 describe('MessageEditor find/replace tab order', () => {
+  // The Tab cycle is owned by the central keyboard policy now, not by a local
+  // handler: install exactly that policy for these cases.
+  beforeEach(() => {
+    installNativeKeyboardDefaultPolicy({ pointerFocusRelease: false })
+  })
+  afterEach(() => {
+    __resetNativeKeyboardDefaultPolicyForTests()
+  })
   // 'raft' matches the stored draft, so the match arrows are enabled and
   // tabbable — the state that reproduced the report (a Tab that looked ignored
   // because it landed on an arrow whose focus ring is invisible).
@@ -1993,37 +2005,73 @@ describe('MessageEditor find/replace tab order', () => {
     expect(find).toHaveFocus()
   })
 
-  it('Tab in the replace field stays native and never traps focus in the bar', async () => {
-    renderEditor()
-    await openFindBar()
-    const replace = replaceFields()[0]
-
-    replace.focus()
-    // The bar claims only the two hops above; this press is untouched.
-    const nativeTab = createEvent.keyDown(replace, { key: 'Tab' })
-    fireEvent(replace, nativeTab)
-    expect(nativeTab.defaultPrevented).toBe(false)
-    expect(replace).toHaveFocus()
-
-    // Native tab order then walks out of the replace field.
-    await userEvent.tab()
-    expect(replace).not.toHaveFocus()
-  })
-
-  it('leaves Shift+Tab in the find field native', async () => {
+  it('Tab in the replace field cycles back to the find field', async () => {
     renderEditor()
     await openFindBar()
     const find = findFields()[0]
+    const replace = replaceFields()[0]
 
-    find.focus()
-    const nativeTab = createEvent.keyDown(find, { key: 'Tab', shiftKey: true })
-    fireEvent(find, nativeTab)
+    replace.focus()
+    expect(replace).toHaveFocus()
+    const tab = createEvent.keyDown(replace, { key: 'Tab' })
+    fireEvent(replace, tab)
+    expect(tab.defaultPrevented, 'the replace field claims plain Tab').toBe(true)
+    expect(find).toHaveFocus()
 
-    expect(nativeTab.defaultPrevented).toBe(false)
-    expect(replaceFields()[0]).not.toHaveFocus()
+    // And the pair keeps cycling: the press never leaves the two fields.
+    await userEvent.tab()
+    expect(replace).toHaveFocus()
   })
 
-  it('each mounted bar hops its own inputs, never the other copy', async () => {
+  it('Shift+Tab in the find field cycles to the replace field', async () => {
+    renderEditor()
+    await openFindBar()
+    const find = findFields()[0]
+    const replace = replaceFields()[0]
+
+    find.focus()
+    const backTab = createEvent.keyDown(find, { key: 'Tab', shiftKey: true })
+    fireEvent(find, backTab)
+
+    expect(backTab.defaultPrevented, 'the find field claims Shift+Tab').toBe(true)
+    expect(replace).toHaveFocus()
+  })
+
+  it('leaves a modifier Tab native in both fields', async () => {
+    renderEditor()
+    await openFindBar()
+    const find = findFields()[0]
+    const replace = replaceFields()[0]
+
+    for (const { label, field, other } of [
+      { label: 'find', field: find, other: replace },
+      { label: 'replace', field: replace, other: find }
+    ]) {
+      field.focus()
+      // A modifier Tab belongs to the window/browser, never to the field hop.
+      const press = createEvent.keyDown(field, { key: 'Tab', ctrlKey: true })
+      fireEvent(field, press)
+      expect(press.defaultPrevented, `${label}: Ctrl+Tab stays native`).toBe(false)
+      expect(other, `${label}: Ctrl+Tab never moves focus`).not.toHaveFocus()
+    }
+  })
+
+  it('never claims a Tab that an IME composition owns', async () => {
+    renderEditor()
+    await openFindBar()
+    const find = findFields()[0]
+    const replace = replaceFields()[0]
+
+    find.focus()
+    const composing = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    Object.defineProperty(composing, 'isComposing', { value: true })
+    find.dispatchEvent(composing)
+
+    expect(composing.defaultPrevented).toBe(false)
+    expect(replace).not.toHaveFocus()
+  })
+
+  it('each mounted bar cycles its own inputs, never the other copy', async () => {
     renderEditor()
     await openFindBar()
     await userEvent.click(screen.getByTestId('message-editor-expand-btn'))
@@ -2032,21 +2080,28 @@ describe('MessageEditor find/replace tab order', () => {
     const [inlineFind, modalFind] = findFields()
     const [inlineReplace, modalReplace] = replaceFields()
 
-    // The modal copy hops within itself.
+    // The modal copy cycles within itself, forward and backward.
     modalFind.focus()
     await userEvent.tab()
     expect(modalReplace).toHaveFocus()
     expect(inlineReplace).not.toHaveFocus()
+    await userEvent.tab()
+    expect(modalFind).toHaveFocus()
+    await userEvent.tab({ shift: true })
+    expect(modalReplace).toHaveFocus()
+    expect(inlineFind).not.toHaveFocus()
 
-    // The still-mounted inline copy hops within itself too: one shared ref pair
-    // would send this press into the modal's replace field.
+    // The still-mounted inline copy cycles within itself too: one shared ref
+    // pair would send these presses into the modal's fields.
     inlineFind.focus()
     await userEvent.tab()
     expect(inlineReplace).toHaveFocus()
     expect(modalReplace).not.toHaveFocus()
-
-    await userEvent.tab({ shift: true })
+    await userEvent.tab()
     expect(inlineFind).toHaveFocus()
+    await userEvent.tab({ shift: true })
+    expect(inlineReplace).toHaveFocus()
+    expect(modalFind).not.toHaveFocus()
   })
 })
 

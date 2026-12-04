@@ -1,4 +1,5 @@
 import i18n from '@renderer/i18n'
+import { installNativeKeyboardDefaultPolicy } from '@renderer/nativeKeyboardDefaultPolicy'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -11,6 +12,11 @@ const App = () => {
   const [modelName, setModelName] = useState<string | undefined>(undefined)
   const [reload, setReload] = useState(false)
   const [title, setTitle] = useState('Call Chain Window')
+  // Same central keyboard policy as the main renderer root: the trace window
+  // is an app-owned renderer too. Pointer-focus release is not installed here:
+  // it belongs to the input-island interaction model, which this window does
+  // not have, so reusing the policy adds no pointer-focus side effect.
+  useEffect(() => installNativeKeyboardDefaultPolicy({ pointerFocusRelease: false }), [])
 
   useEffect(() => {
     const setTraceHandler = (_, data) => {

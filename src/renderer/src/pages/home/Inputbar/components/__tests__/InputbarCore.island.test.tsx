@@ -110,6 +110,10 @@ vi.mock('@ant-design/icons', () => ({
   HolderOutlined: () => <span data-testid="drag-handle-icon" />
 }))
 
+import {
+  __resetNativeKeyboardDefaultPolicyForTests,
+  installNativeKeyboardDefaultPolicy
+} from '@renderer/nativeKeyboardDefaultPolicy'
 import { LayoutCoordinatorProvider } from '@renderer/pages/home/layout/LayoutCoordinator'
 import { TopicType } from '@renderer/types'
 import React, { useState } from 'react'
@@ -195,6 +199,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  __resetNativeKeyboardDefaultPolicyForTests()
   vi.restoreAllMocks()
 })
 
@@ -763,6 +768,32 @@ describe('InputbarCore collapsed editing surface', () => {
       })
       expect(island.classList.contains('is-collapsed')).toBe(true)
     }
+  })
+
+  it('expanded: the declared snippet Tab still selects the snippet under the central policy', () => {
+    installNativeKeyboardDefaultPolicy({ pointerFocusRelease: false })
+    render(<StatefulIslandHarness initialExpanded={true} initialText="hello ${name}" />)
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    act(() => textarea.focus())
+    textarea.setSelectionRange(6, 6)
+
+    expect(textarea).toHaveAttribute('data-tab-feature', 'snippet-completion')
+    fireEvent.keyDown(textarea, { key: 'Tab' })
+    expect(textarea.selectionStart).toBe(6)
+    expect(textarea.selectionEnd).toBe(13)
+  })
+
+  it('collapsed: no Tab feature is declared, so the default-deny press keeps focus', () => {
+    installNativeKeyboardDefaultPolicy({ pointerFocusRelease: false })
+    render(<StatefulIslandHarness initialExpanded={false} />)
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    act(() => textarea.focus())
+    expect(textarea).not.toHaveAttribute('data-tab-feature')
+
+    const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    textarea.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(textarea).toHaveFocus()
   })
 
   it('pointer release prepares the editing surface unless a selection or another owner exists', () => {

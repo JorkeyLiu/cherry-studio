@@ -5,6 +5,7 @@ import { useTheme } from '@renderer/context/ThemeProvider'
 import { useShortcuts } from '@renderer/hooks/useShortcuts'
 import { useTimer } from '@renderer/hooks/useTimer'
 import { getShortcutLabel } from '@renderer/i18n/label'
+import { isPlainTab, registerTabFeature } from '@renderer/nativeKeyboardDefaultPolicy'
 import { useAppDispatch } from '@renderer/store'
 import {
   initialState,
@@ -18,11 +19,13 @@ import type { InputRef } from 'antd'
 import { Button, Input, Switch, Table as AntTable, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type { FC } from 'react'
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 import { SettingContainer, SettingDivider, SettingGroup, SettingTitle } from '.'
+
+type ShortcutKeyboardInput = Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey'>
 
 const ShortcutSettings: FC = () => {
   const { t } = useTranslation()
@@ -165,8 +168,7 @@ const ShortcutSettings: FC = () => {
       .join(' + ')
   }
 
-  const usableEndKeys = (event: React.KeyboardEvent): string | null => {
-    const { code } = event
+  const usableEndKeys = (code: string): string | null => {
     // No lock keys
     // Among the commonly used keys, not including: Escape, NumpadMultiply, NumpadDivide, NumpadSubtract, NumpadAdd, NumpadDecimal
     // The react-hotkeys-hook library does not differentiate between `Digit` and `Numpad`
@@ -274,9 +276,7 @@ const ShortcutSettings: FC = () => {
     }
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent, record: Shortcut) => {
-    e.preventDefault()
-
+  const buildShortcutKeys = (e: ShortcutKeyboardInput): string[] => {
     const keys: string[] = []
 
     // OLD WAY FOR MODIFIER KEYS, KEEP THEM HERE FOR REFERENCE
@@ -293,10 +293,16 @@ const ShortcutSettings: FC = () => {
     if (e.metaKey) keys.push(isMac ? 'CommandOrControl' : 'Meta') // for macOS, meta(Command) key is almost the same as Ctrl key in win&linux
     if (e.shiftKey) keys.push('Shift')
 
-    const endKey = usableEndKeys(e)
+    const endKey = usableEndKeys(e.code)
     if (endKey) {
       keys.push(endKey)
     }
+
+    return keys
+  }
+
+  const commitShortcut = (e: ShortcutKeyboardInput, record: Shortcut) => {
+    const keys = buildShortcutKeys(e)
 
     if (!isValidShortcut(keys)) {
       return
@@ -308,6 +314,33 @@ const ShortcutSettings: FC = () => {
 
     dispatch(updateShortcut({ ...record, shortcut: keys }))
     setEditingKey(null)
+  }
+
+  // Shortcut recording is a declared Tab function: the central Tab policy owns
+  // a plain Tab press and calls this one registered handler, so Tab can be
+  // recorded while the browser never moves focus. The React onKeyDown below
+  // must not answer the same press a second time.
+  const commitShortcutRef = useRef(commitShortcut)
+  const shortcutsRef = useRef(shortcuts)
+  useEffect(() => {
+    commitShortcutRef.current = commitShortcut
+    shortcutsRef.current = shortcuts
+  })
+
+  useEffect(() => {
+    if (!editingKey) return
+    const input = inputRefs.current[editingKey]?.input
+    if (!input) return
+    return registerTabFeature(input, 'shortcut-recording', (event) => {
+      const record = shortcutsRef.current.find((s) => s.key === editingKey)
+      if (record) commitShortcutRef.current(event, record)
+    })
+  }, [editingKey])
+
+  const handleKeyDown = (e: React.KeyboardEvent, record: Shortcut) => {
+    if (isPlainTab(e.nativeEvent)) return
+    e.preventDefault()
+    commitShortcut(e, record)
   }
 
   const handleResetAllShortcuts = () => {

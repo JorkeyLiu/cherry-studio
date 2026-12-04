@@ -5,6 +5,7 @@ import TranslateButton from '@renderer/components/TranslateButton'
 import { useRuntime } from '@renderer/hooks/useRuntime'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { useTimer } from '@renderer/hooks/useTimer'
+import { registerTabFeature } from '@renderer/nativeKeyboardDefaultPolicy'
 import PasteService from '@renderer/services/PasteService'
 import { useAppDispatch } from '@renderer/store'
 import { setSearching } from '@renderer/store/runtime'
@@ -124,7 +125,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   const { setFiles } = useInputbarToolsDispatch()
   const { setExtensions } = useInputbarToolsInternalDispatch()
   const isEmpty = text.trim().length === 0
-  const [inputFocus, setInputFocus] = useState(false)
+  const [, setInputFocus] = useState(false)
   const { sendMessageShortcut, fontSize, pasteLongTextAsFile, pasteLongTextThreshold, enableSpellCheck } = useSettings()
 
   const { t } = useTranslation()
@@ -315,31 +316,41 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     setExtensions(supportedExts)
   }, [setExtensions, supportedExts])
 
+  // Snippet Tab completion is a declared Tab function: it runs only while the
+  // plate is open and only through the central policy's feature protocol, so
+  // the browser never moves focus and there is no second keydown path.
+  const snippetTabHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  snippetTabHandlerRef.current = (event) => {
+    if (!isExpandedRef.current) return
+    const textArea = textareaRef.current?.resizableTextArea?.textArea
+    if (!textArea) return
+    event.preventDefault()
+    const cursorPosition = textArea.selectionStart
+    const selectionLength = textArea.selectionEnd - textArea.selectionStart
+    const textValue = textArea.value
+    let match = textValue.slice(cursorPosition + selectionLength).match(/\$\{[^}]+\}/)
+    let startIndex: number
+    if (!match) {
+      match = textValue.match(/\$\{[^}]+\}/)
+      startIndex = match?.index ?? -1
+    } else {
+      startIndex = cursorPosition + selectionLength + match.index!
+    }
+    if (startIndex !== -1) {
+      const endIndex = startIndex + match![0].length
+      textArea.setSelectionRange(startIndex, endIndex)
+    }
+  }
+
+  useEffect(() => {
+    if (!isExpanded) return
+    const textArea = textareaRef.current?.resizableTextArea?.textArea
+    if (!textArea) return
+    return registerTabFeature(textArea, 'snippet-completion', (event) => snippetTabHandlerRef.current(event))
+  }, [isExpanded])
+
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      // Snippet Tab completion only while the plate is open: collapsed, Tab
-      // must stay ordinary focus navigation (no trap on a hidden surface).
-      if (event.key === 'Tab' && inputFocus && isExpandedRef.current) {
-        event.preventDefault()
-        const textArea = textareaRef.current?.resizableTextArea?.textArea
-        if (!textArea) return
-        const cursorPosition = textArea.selectionStart
-        const selectionLength = textArea.selectionEnd - textArea.selectionStart
-        const textValue = textArea.value
-        let match = textValue.slice(cursorPosition + selectionLength).match(/\$\{[^}]+\}/)
-        let startIndex: number
-        if (!match) {
-          match = textValue.match(/\$\{[^}]+\}/)
-          startIndex = match?.index ?? -1
-        } else {
-          startIndex = cursorPosition + selectionLength + match.index!
-        }
-        if (startIndex !== -1) {
-          const endIndex = startIndex + match![0].length
-          textArea.setSelectionRange(startIndex, endIndex)
-          return
-        }
-      }
       // A composition-committing Enter (isComposing, the IME process key, or
       // the composition ref before compositionend) confirms the candidate and
       // must never send.
@@ -358,18 +369,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
         event.preventDefault()
       }
     },
-    [
-      inputFocus,
-      text.length,
-      files.length,
-      textareaRef,
-      sendMessageShortcut,
-      isSendDisabled,
-      handleSendMessage,
-      setFiles,
-      isComposingRef,
-      isExpandedRef
-    ]
+    [text.length, files.length, sendMessageShortcut, isSendDisabled, handleSendMessage, setFiles, isComposingRef]
   )
 
   const handleTextareaChange = useCallback(

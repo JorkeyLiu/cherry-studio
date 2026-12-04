@@ -22,6 +22,7 @@
 |---|---|
 | [`adr/cherry-chat-application-identity.md`](./adr/cherry-chat-application-identity.md) | Cherry Chat 应用身份、保留的本地兼容边界、updater/发布冻结、平台范围 |
 | [`adr/context-window.md`](./adr/context-window.md) | 稳定 topic 上下文锚点、允许的锚点迁移、兼容修复、持久化边界 |
+| [`adr/keyboard-focus-interaction.md`](./adr/keyboard-focus-interaction.md) | 键盘焦点与 Tab 导航治理（默认拒绝/显式白名单、导航 vs Tab 文本功能、输入岛焦点意图、IME 与证据边界） |
 | [`adr/model-metadata.md`](./adr/model-metadata.md) | 模型元数据与请求身份（serving vs canonical vs display、enrichment-only、精确查找、缓存边界） |
 | [`adr/projection-completeness-authority.md`](./adr/projection-completeness-authority.md) | 已加载投影语义、类型化完备性能力、稳定 ID 导航/变更、调用者本地完整读取、请求级执行覆盖 |
 | [`adr/sync-connection-channel.md`](./adr/sync-connection-channel.md) | 同步连接与通道目标语义（中继注册/通道/配对 `SYNC-CC-*`，未实现授权） |
