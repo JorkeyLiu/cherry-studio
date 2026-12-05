@@ -1,6 +1,7 @@
 import { loggerService } from '@logger'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { ConfigProvider } from 'antd'
+import enUS from 'antd/locale/en_US'
 import type { FC, PropsWithChildren } from 'react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -18,6 +19,14 @@ const AntdProvider: FC<PropsWithChildren> = ({ children }) => {
     const normalized = normalizeAntdLanguage(language as string)
     return antdLocaleCache.get(normalized)
   })
+  // antd's ConfigProvider wraps its children in LocaleProvider only when a
+  // locale is provided. Loading the locale asynchronously after the first
+  // render therefore inserts a wrapper ABOVE the whole app tree, which React
+  // reconciles as an unmount/remount of every descendant (the startup
+  // viewport restore re-runs and the chat briefly hides). Always providing a
+  // locale keeps that structure stable; the real locale replaces the default
+  // value in place when it finishes loading.
+  const effectiveLocale = locale ?? enUS
   const requestIdRef = useRef(0)
 
   useEffect(() => {
@@ -56,7 +65,7 @@ const AntdProvider: FC<PropsWithChildren> = ({ children }) => {
   }, [language])
 
   return (
-    <ConfigProvider locale={locale} theme={createAntdThemeConfig({ themeMode: _theme })}>
+    <ConfigProvider locale={effectiveLocale} theme={createAntdThemeConfig({ themeMode: _theme })}>
       {children}
     </ConfigProvider>
   )

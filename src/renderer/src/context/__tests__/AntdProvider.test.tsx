@@ -111,7 +111,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
     )
     expect(screen.getByTestId('child')).toBeInTheDocument()
     expect(screen.getByTestId('config-provider')).toBeInTheDocument()
-    expect(captured[0].locale).toBeUndefined()
+    expect(captured[0].locale?.locale).toBe('en')
     await act(async () => {
       d.resolve(localeMocks['en-US'])
       await d.promise
@@ -129,7 +129,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
         <div data-testid="child">x</div>
       </AntdProvider>
     )
-    expect(captured[0].locale).toBeUndefined()
+    expect(captured[0].locale?.locale).toBe('en')
     await act(async () => {
       d.resolve(localeMocks['zh-CN'])
       await d.promise
@@ -390,7 +390,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
         <div data-testid="child">inherited</div>
       </AntdProvider>
     )
-    expect(captured[0].locale).toBeUndefined()
+    expect(captured[0].locale?.locale).toBe('en')
     await act(async () => {
       d.resolve(localeMocks['en-US'])
       await d.promise
@@ -564,7 +564,7 @@ describe('AntdProvider - S7.3 on-demand locale loading', () => {
         <div data-testid="child">unmount-resolve</div>
       </AntdProvider>
     )
-    expect(captured[0].locale).toBeUndefined()
+    expect(captured[0].locale?.locale).toBe('en')
     const capturedLengthBefore = captured.length
     unmount()
     await act(async () => {
