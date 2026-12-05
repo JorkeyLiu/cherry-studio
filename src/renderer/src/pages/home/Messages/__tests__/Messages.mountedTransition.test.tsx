@@ -102,6 +102,12 @@ const mocks = vi.hoisted(() => {
     ownershipEvents: [] as string[],
     navigationBegins: [] as Array<{ stage: 'prepare' | 'full'; intent: any; targetId: string | null; source: string }>,
     navigationResults: [] as Array<{ stage: 'prepare' | 'full'; result: string }>,
+    // Trace epoch each recorded result was CREATED in (see
+    // `navigationResultsCreatedIn`): a continuation from an earlier test's
+    // mount can still settle after the shared per-test reset, and that entry
+    // is real but is not part of THIS test's coordination claim.
+    navigationResultEpochs: [] as number[],
+    traceEpoch: 0,
     clearPendingNavigate: vi.fn(() => true),
     setPendingNavigate: (value: { messageId: string; topicId: string } | null) => {
       pendingNavigate = value
@@ -206,6 +212,30 @@ const mocks = vi.hoisted(() => {
     // render would re-run `t`-dependent route effects every render).
     t: (key: string): string => key
   }
+})
+
+/**
+ * Navigation-protocol trace, scoped to the mount cycle that CREATED the event.
+ *
+ * `mocks.navigationResults` is a raw provider-seam log: a transaction started by
+ * an earlier test can still settle after the shared per-test reset because the
+ * promise chain outlives the unmounted component. Such an entry belongs to the
+ * earlier test's claim. Filtering by the creation epoch keeps this test's
+ * "one PREPARE / one transaction" claim exact — a duplicate created by THIS
+ * mount is still counted twice, so the assertion is never loosened.
+ */
+const recordNavigationResult = (createdEpoch: number, entry: { stage: 'prepare' | 'full'; result: string }): void => {
+  mocks.navigationResults.push(entry)
+  mocks.navigationResultEpochs.push(createdEpoch)
+}
+
+const navigationResultsCreatedIn = (from: number, epoch: number = mocks.traceEpoch) =>
+  mocks.navigationResults.slice(from).filter((_, offset) => mocks.navigationResultEpochs[from + offset] === epoch)
+
+// Every test is a new mount cycle, even when a previous test's promise chain is
+// still settling: the epoch labels which cycle CREATED a recorded event.
+beforeEach(() => {
+  mocks.traceEpoch += 1
 })
 
 /**
@@ -595,6 +625,7 @@ vi.mock('@renderer/pages/home/Messages/messageNavigation', async () => {
     }),
     runMessageNavigationTransaction: vi.fn(
       (_intent: any, _deps: any): Promise<'success' | 'not-found' | 'cancelled'> => {
+        const createdEpoch = mocks.traceEpoch
         mocks.navigationBegins.push({
           stage: 'full',
           intent: _intent,
@@ -605,14 +636,14 @@ vi.mock('@renderer/pages/home/Messages/messageNavigation', async () => {
           return actual
             .runMessageNavigationTransaction(_intent, recordBegin('full', _intent, _deps))
             .then((result: string) => {
-              mocks.navigationResults.push({ stage: 'full', result })
+              recordNavigationResult(createdEpoch, { stage: 'full', result })
               return result
             })
         }
         return new Promise<'success' | 'not-found' | 'cancelled'>((resolve) => {
           resolveTransactionControlled = resolve
           pendingTransactionResolvers.push((result) => {
-            mocks.navigationResults.push({ stage: 'full', result })
+            recordNavigationResult(createdEpoch, { stage: 'full', result })
             resolve(result)
           })
         })
@@ -625,10 +656,11 @@ vi.mock('@renderer/pages/home/Messages/messageNavigation', async () => {
     // under the prepare-only bootstrap contract.
     prepareMessageNavigationTarget: vi.fn(
       (_intent: any, _deps: any): Promise<{ status: 'prepared' | 'not-found' | 'cancelled' }> => {
+        const createdEpoch = mocks.traceEpoch
         const deps = recordBegin('prepare', _intent, _deps)
         if ((mocks as any).useRealPrepare) {
           return actual.prepareMessageNavigationTarget(_intent, deps).then((result: { status: string }) => {
-            mocks.navigationResults.push({ stage: 'prepare', result: result.status })
+            recordNavigationResult(createdEpoch, { stage: 'prepare', result: result.status })
             return result
           })
         }
@@ -871,6 +903,7 @@ describe('S3.1 Mounted Messages integration — actual production component', ()
     mocks.useRealTransaction = false
     mocks.navigationBegins.length = 0
     mocks.navigationResults.length = 0
+    mocks.navigationResultEpochs.length = 0
     mocks.ownershipEvents.length = 0
     mocks.ensureMock.mockReset()
     mocks.ensureMock.mockImplementation(async () => ({ status: 'resident' }) as any)
@@ -3224,8 +3257,9 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       const topic = makeTopic('topic-a')
       const assistant = makeAssistant()
       installRealRead(topic.id)
-      // Per-test trace slice: a leaked async continuation from an earlier test
-      // must never make this test's coordination claim ambiguous.
+      // Per-test trace slice: the raw seam log can still receive a continuation
+      // created by an earlier test's mount, so the claim below is scoped to the
+      // events THIS mount created (see `navigationResultsCreatedIn`).
       const beginsAt = mocks.navigationBegins.length
       const resultsAt = mocks.navigationResults.length
       const ownershipAt = mocks.ownershipEvents.length
@@ -3272,7 +3306,7 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       await waitFor(() => expect(mocks.acceptCommittedStructure).toHaveBeenCalledTimes(1))
       await waitFor(() => expect(mocks.clearPendingNavigate).toHaveBeenCalledTimes(1))
       expect(mocks.ownershipEvents.slice(ownershipAt)).toEqual(['join', `return:${TARGET}`])
-      expect(mocks.navigationResults.slice(resultsAt)).toEqual([{ stage: 'prepare', result: 'prepared' }])
+      expect(navigationResultsCreatedIn(resultsAt)).toEqual([{ stage: 'prepare', result: 'prepared' }])
       expect(mocks.fetchMessagesWindow.mock.calls.filter((call: any) => call[0]?.kind === 'around')).toHaveLength(1)
       expect(mocks.navigationBegins.slice(beginsAt).filter((entry) => entry.targetId === TARGET)).toEqual([
         expect.objectContaining({ stage: 'prepare', targetId: TARGET, source: 'pending' })
@@ -3386,7 +3420,7 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
         `end:${TARGET}:true:success`,
         `return:${TARGET}`
       ])
-      expect(mocks.navigationResults.slice(resultsAt)).toEqual([{ stage: 'full', result: 'success' }])
+      expect(navigationResultsCreatedIn(resultsAt)).toEqual([{ stage: 'full', result: 'success' }])
       await waitFor(() => expect(mocks.clearPendingNavigate).toHaveBeenCalledTimes(1))
       expect(mocks.navigationBegins.slice(beginsAt).filter((entry) => entry.targetId === TARGET)).toEqual([
         expect.objectContaining({ stage: 'full', targetId: TARGET, source: 'pending' })
@@ -3406,7 +3440,8 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
       mocks.useRealPrepare = false
       mocks.useRealEnsure = false
       // Per-test slices: an earlier test's leaked continuation may still push a
-      // resolver or consume a pending after the shared reset.
+      // resolver or consume a pending after the shared reset (the navigation
+      // trace is scoped by creation epoch for the same reason).
       const resolversAt = pendingTransactionResolvers.length
       const clearCallsAt = mocks.clearPendingNavigate.mock.calls.length
       mocks.setPendingNavigate({ topicId: topic.id, messageId: TARGET })

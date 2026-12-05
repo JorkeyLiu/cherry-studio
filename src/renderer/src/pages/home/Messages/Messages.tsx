@@ -236,6 +236,7 @@ import {
   isTopRestoreNotFoundError,
   isTopStableCommittable,
   markLoadedRouteFailed,
+  windowIdentityKey,
   type WindowTransitionAuthority
 } from './messageWindow'
 import {
@@ -2007,6 +2008,62 @@ const Messages = ({
       ack.resolve(observed)
     } catch {}
   }, [])
+  /**
+   * Arm exactly one delivery attempt for a freshly bound transition plan.
+   *
+   * The SINGLE handoff rule shared by the two entries that bind a plan (the
+   * atomic route-window commit and the bootstrap positioning-plan commit), in
+   * the order the ack contract requires: record the plan as current, supersede
+   * any previous ack as UNOBSERVED (a stale wait must wake, never hang), create
+   * this epoch's ack, then bump the reactive generation so the pre-paint layout
+   * effect attempts this plan exactly once — even when the window object, the
+   * visual attr, and the controller primitives are all unchanged (retained
+   * same-window reactivation).
+   *
+   * Callers keep their own tails (reducer window apply, scroll token, notify)
+   * and their own preconditions; only the plan/ack handoff lives here.
+   */
+  const armTransitionPlanDelivery = useCallback(
+    (epoch: number, topicId: string, routeId: string | null, plan: ViewportFirstPositionPlan) => {
+      transitionPlanRef.current = { topicId, routeId, epoch, plan, outcome: null }
+      settlePlanAck(null, false)
+      let ackResolve: (observed: boolean) => void = () => undefined
+      const ackPromise = new Promise<boolean>((resolve) => {
+        ackResolve = resolve
+      })
+      planAckRef.current = { epoch, resolve: ackResolve, promise: ackPromise }
+      planSeqRef.current += 1
+      setPlanSeq(planSeqRef.current)
+    },
+    [settlePlanAck]
+  )
+  /**
+   * Render-target currency (side-effect free), the ONE statement of "the window
+   * I fetched still belongs to what this component renders": same topic, same
+   * route, still mounted, and the transition session still current. The
+   * topic/route/mount/epoch terms are the shared `isRestoreTargetValid`
+   * predicate — never a second hand-rolled boolean, never a swapped
+   * `epochCurrent` (session currency, not bare epoch equality).
+   *
+   * Every window entry evaluates this BEFORE the controller apply: an accepted
+   * apply advances the phase (fetch-hold → positioning/aligned), so a refusal
+   * after it would leave an accepted epoch bound to a window that is never
+   * dispatched and to a plan that is never armed. A refusal here mutates
+   * nothing — no phase change, no publish, no arm — and the caller's existing
+   * refusal branch explicitly terminates this epoch while the previous lawful
+   * snapshot stands. Publishing stays where it belongs: after the accepted
+   * apply, before the window dispatch.
+   */
+  const isRenderTargetCurrent = useCallback(
+    (epoch: number, topicIdAtStart: string, routeAtStart: string | null): boolean =>
+      isRestoreTargetValid({
+        topicMatch: topicIdRef.current === topicIdAtStart,
+        routeMatch: routeRef.current === routeAtStart,
+        mounted: !unmountedRef.current,
+        epochCurrent: controller.isSessionCurrent(epoch)
+      }),
+    [controller]
+  )
   const failVisibleTransition = useCallback(
     (epoch: number) => {
       // Stale sessions are inert: never touch a newer session's token/phase.
@@ -2106,7 +2163,7 @@ const Messages = ({
   )
   // NOTE: the former `armRouteTransition(plan, tid, route)` two-step arm has
   // been removed. Route-switch windows now commit ONLY via the single atomic
-  // entry `commitRouteWindowAtomic` defined after `windowIdentityKey` below:
+  // entry `commitRouteWindowAtomic` defined below in this component:
   // controller mark (epoch + target route + window identity → rendered) +
   // reducer dispatch + plan ref in ONE sync call; stale epochs refuse with no
   // dispatch, never tearing down the new session. Ordinary message
@@ -2148,33 +2205,23 @@ const Messages = ({
    */
   const commitBootstrapPositioningPlan = useCallback(
     (epoch: number, plan: ViewportFirstPositionPlan, topicIdAtStart: string, routeAtStart: string | null) => {
-      if (controller.currentEpoch !== epoch) return false
-      if (!controller.isSessionCurrent(epoch)) return false
-      if (controller.currentPhase !== 'fetch-hold') return false
-      if (unmountedRef.current) return false
-      if (topicIdRef.current !== topicIdAtStart || routeRef.current !== routeAtStart) return false
+      if (!isRenderTargetCurrent(epoch, topicIdAtStart, routeAtStart)) return false
       const window = viewportStateRef.current.window
       if (!window || !Array.isArray(window.displayMessages)) return false
-      const windowId = `${String(window.oldestMessageId ?? '')}::${String(window.newestMessageId ?? '')}::${window.displayMessages.length}`
+      const windowId = windowIdentityKey(window) ?? ''
+      // Render-target currency (selected topic/route, mount, session) is decided
+      // BEFORE the apply below: a stale target must not advance the phase, so
+      // this entry never arms a plan without a successful apply right after it.
+      // Session currency / `fetch-hold` phase / matching intent / non-empty
+      // identity are the controller's ONE transition-window acceptance rule;
+      // a refusal mutates nothing, so this entry does not restate the rule.
       if (!controller.applyTransitionWindow(epoch, { topicId: topicIdAtStart, route: routeAtStart }, windowId))
         return false
-      transitionPlanRef.current = { topicId: topicIdAtStart, routeId: routeAtStart, epoch, plan, outcome: null }
-      // Same observable plan delivery as the atomic route-switch entry:
-      // supersede any previous ack, arm this epoch's placement ack, and bump
-      // the reactive plan generation so the pre-paint layout effect attempts
-      // this plan exactly once.
-      settlePlanAck(null, false)
-      let ackResolve: (observed: boolean) => void = () => undefined
-      const ackPromise = new Promise<boolean>((resolve) => {
-        ackResolve = resolve
-      })
-      planAckRef.current = { epoch, resolve: ackResolve, promise: ackPromise }
-      planSeqRef.current += 1
-      setPlanSeq(planSeqRef.current)
+      armTransitionPlanDelivery(epoch, topicIdAtStart, routeAtStart, plan)
       notifyViewport()
       return true
     },
-    [controller, notifyViewport, settlePlanAck]
+    [armTransitionPlanDelivery, controller, isRenderTargetCurrent, notifyViewport]
   )
   // Displayed-route/stable-snapshot coordinator (route-local viewports).
   // - Selected route = Redux intent (`routeRef`); displayed route =
@@ -2331,13 +2378,17 @@ const Messages = ({
   // generic activation never overwrites an explicit divider continuation.
   const commitDisplayedStable = useCallback(
     (tid: string, route: string | null, epoch: number): boolean => {
-      if (unmountedRef.current) {
-        return false
-      }
-      if (topicIdRef.current !== tid || routeRef.current !== route) {
-        return false
-      }
-      if (!controller.isSessionCurrent(epoch)) {
+      // Topic/route/mounted/epoch currency is ONE shared predicate
+      // (`isRestoreTargetValid`); this entry's epoch term stays exactly as it
+      // was (session currency, not bare epoch equality).
+      if (
+        !isRestoreTargetValid({
+          topicMatch: topicIdRef.current === tid,
+          routeMatch: routeRef.current === route,
+          mounted: !unmountedRef.current,
+          epochCurrent: controller.isSessionCurrent(epoch)
+        })
+      ) {
         return false
       }
       const live = scrollContainerRef.current
@@ -2397,13 +2448,16 @@ const Messages = ({
   // keeps its own capture commit untouched.
   const commitDisplayedStableWithAnchor = useCallback(
     (tid: string, route: string | null, epoch: number, anchorId: string, wantOffset: number | null): boolean => {
-      if (unmountedRef.current) {
-        return false
-      }
-      if (topicIdRef.current !== tid || routeRef.current !== route) {
-        return false
-      }
-      if (!controller.isSessionCurrent(epoch)) {
+      // Same single currency predicate as the capture-commit sibling
+      // (`isRestoreTargetValid`), with this entry's own epoch term preserved.
+      if (
+        !isRestoreTargetValid({
+          topicMatch: topicIdRef.current === tid,
+          routeMatch: routeRef.current === route,
+          mounted: !unmountedRef.current,
+          epochCurrent: controller.isSessionCurrent(epoch)
+        })
+      ) {
         return false
       }
       const live = scrollContainerRef.current
@@ -2540,10 +2594,7 @@ const Messages = ({
       if (!ackArmed) return
       try {
         const rendered = controller.renderedProvenance
-        const observedId =
-          observedWindow && Array.isArray(observedWindow.displayMessages)
-            ? `${String(observedWindow.oldestMessageId ?? '')}::${String(observedWindow.newestMessageId ?? '')}::${observedWindow.displayMessages.length}`
-            : null
+        const observedId = windowIdentityKey(observedWindow)
         const renderedMatches =
           !!rendered &&
           !!observedId &&
@@ -2875,8 +2926,7 @@ const Messages = ({
     (window: MessageWindow) => {
       viewportDispatch({ type: 'window/apply', window })
       try {
-        const len = Array.isArray(window.displayMessages) ? window.displayMessages.length : 0
-        const wid = `${String((window as { oldestMessageId?: unknown }).oldestMessageId ?? '')}::${String((window as { newestMessageId?: unknown }).newestMessageId ?? '')}::${len}`
+        const wid = windowIdentityKey(window) ?? ''
         if (wid.length === 0) return
         const target = { topicId: topicIdRef.current, route: routeRef.current }
         // Same-route refresh (reconcile/pagination): generation event only.
@@ -4701,8 +4751,7 @@ const Messages = ({
               newestMessageId?: unknown
               displayMessages?: unknown[]
             } | null
-            if (!w || !Array.isArray(w.displayMessages)) return null
-            return `${String(w.oldestMessageId ?? '')}::${String(w.newestMessageId ?? '')}::${w.displayMessages.length}`
+            return windowIdentityKey(w)
           } catch {
             return null
           }
@@ -5068,10 +5117,7 @@ const Messages = ({
                 // dispatch bypassing rendered. No snapshot write: the fresh
                 // route keeps its deterministic bottom default until genuine
                 // user scrolling establishes one.
-                const disp = latestWindow.displayMessages ?? []
-                const wid =
-                  `${String((latestWindow as { oldestMessageId?: unknown }).oldestMessageId ?? '')}::${String((latestWindow as { newestMessageId?: unknown }).newestMessageId ?? '')}::${disp.length}` ||
-                  `newbranch-${topicIdAtCreate}`
+                const wid = windowIdentityKey(latestWindow) ?? `newbranch-${topicIdAtCreate}`
                 viewportDispatch({ type: 'window/apply', window: latestWindow })
                 try {
                   if (!controller.programmaticOwned) {
@@ -5401,10 +5447,12 @@ const Messages = ({
               // unobserved), then re-gate currency exactly as before.
               const pendingRoute = pendingTransition.routeId
               const stillTarget = (): boolean =>
-                topicIdRef.current === topic.id &&
-                routeRef.current === pendingRoute &&
-                !unmountedRef.current &&
-                controller.currentEpoch === bootstrapRestoreEpoch
+                isRestoreTargetValid({
+                  topicMatch: topicIdRef.current === topic.id,
+                  routeMatch: routeRef.current === pendingRoute,
+                  mounted: !unmountedRef.current,
+                  epochCurrent: controller.currentEpoch === bootstrapRestoreEpoch
+                })
               const placementObserved = await awaitPlanPlacement(bootstrapRestoreEpoch, stillTarget)
               if (!placementObserved) {
                 failVisibleTransition(bootstrapRestoreEpoch)
@@ -5568,10 +5616,12 @@ const Messages = ({
           // projection the gate still classifies as not committed).
           const pendingRoute = pendingTransition.routeId
           const stillTarget = (): boolean =>
-            topicIdRef.current === topic.id &&
-            routeRef.current === pendingRoute &&
-            !unmountedRef.current &&
-            controller.currentEpoch === bootstrapRestoreEpoch
+            isRestoreTargetValid({
+              topicMatch: topicIdRef.current === topic.id,
+              routeMatch: routeRef.current === pendingRoute,
+              mounted: !unmountedRef.current,
+              epochCurrent: controller.currentEpoch === bootstrapRestoreEpoch
+            })
           const placementObserved = await awaitPlanPlacement(bootstrapRestoreEpoch, stillTarget)
           if (!placementObserved) {
             failVisibleTransition(bootstrapRestoreEpoch)
@@ -6224,10 +6274,7 @@ const Messages = ({
             // again from actual geometry. A null precommit keeps the existing
             // live anchor (still refreshes the window identity).
             try {
-              const display = Array.isArray((nextWindow as { displayMessages?: unknown }).displayMessages)
-                ? (nextWindow as { displayMessages: unknown[] }).displayMessages
-                : []
-              const wid = `${String((nextWindow as { oldestMessageId?: unknown }).oldestMessageId ?? '')}::${String((nextWindow as { newestMessageId?: unknown }).newestMessageId ?? '')}::${display.length}`
+              const wid = windowIdentityKey(nextWindow) ?? ''
               // Publish the TRANSACTIONAL pair (reading identity + the scrollTop
               // measured with it) before the window generation triggers the
               // keeper, so the commit instant is held in layout space even when
@@ -6463,10 +6510,7 @@ const Messages = ({
       let liveWindowId: string | undefined
       try {
         const w = viewportStateRef.current.window
-        if (w && Array.isArray((w as { displayMessages?: unknown }).displayMessages)) {
-          const ww = w as { oldestMessageId?: unknown; newestMessageId?: unknown; displayMessages: unknown[] }
-          liveWindowId = `${String(ww.oldestMessageId ?? '')}::${String(ww.newestMessageId ?? '')}::${ww.displayMessages.length}`
-        }
+        liveWindowId = windowIdentityKey(w) ?? undefined
       } catch {
         liveWindowId = undefined
       }
@@ -6993,15 +7037,6 @@ const Messages = ({
   // current. Rapid route/topic/deletion supersession bumps the epoch, which
   // invalidates stale steps and stale align completions.
   const searchAligningRef = useRef<number | null>(null)
-  const windowIdentityKey = useCallback(
-    (
-      window: { oldestMessageId?: unknown; newestMessageId?: unknown; displayMessages?: unknown[] } | null | undefined
-    ): string | null => {
-      if (!window || !Array.isArray(window.displayMessages)) return null
-      return `${String(window.oldestMessageId ?? '')}::${String(window.newestMessageId ?? '')}::${window.displayMessages.length}`
-    },
-    []
-  )
   // Single route-window entry (provenance-bound atomic commit).
   // Records session epoch + target route + window identity as rendered,
   // dispatches the window, and stores the first-position plan in the SAME
@@ -7021,57 +7056,34 @@ const Messages = ({
       plan: ViewportFirstPositionPlan,
       onPublish?: () => void
     ): number | null => {
-      if (!controller.isSessionCurrent(fetchEpoch)) {
-        return null
-      }
-      const intent = controller.currentIntent
-      if (!intent || intent.topicId !== topicIdAtStart || intent.targetRoute !== routeAtStart) {
-        return null
-      }
-      if (controller.currentPhase !== 'fetch-hold') {
-        return null
-      }
       const wid = windowIdentityKey(window) ?? `epoch-${fetchEpoch}`
+      // Render-target currency (selected topic/route, mount, session) is the
+      // render-layer fact the controller cannot see; it is decided BEFORE the
+      // apply so a refusal changes no phase, publishes nothing, arms nothing.
+      if (!isRenderTargetCurrent(fetchEpoch, topicIdAtStart, routeAtStart)) {
+        return null
+      }
+      // Session currency, `fetch-hold` phase, matching intent, and a non-empty
+      // identity are ONE controller-owned rule
+      // (`controller.canAcceptTransitionWindow`, enforced by the apply above).
+      // A refused apply mutates nothing and returns before `onPublish`, so this
+      // entry does not restate that rule — and never publishes on a session the
+      // controller would refuse.
       const ok = controller.applyTransitionWindow(fetchEpoch, { topicId: topicIdAtStart, route: routeAtStart }, wid)
       if (!ok) {
         return null
       }
-      if (onPublish) {
-        if (topicIdRef.current !== topicIdAtStart || routeRef.current !== routeAtStart) {
-          return null
-        }
-        if (!controller.isSessionCurrent(fetchEpoch)) {
-          return null
-        }
-        onPublish()
-      }
+      // Joint publish stays synchronous inside the commit: after the accepted
+      // apply (the provenance the controller just bound), before the dispatch.
+      if (onPublish) onPublish()
       viewportDispatch({ type: 'window/apply', window })
-      transitionPlanRef.current = {
-        topicId: topicIdAtStart,
-        routeId: routeAtStart,
-        epoch: fetchEpoch,
-        plan,
-        outcome: null
-      }
-      // Observable plan delivery: supersede any previous ack, arm this
-      // epoch's placement ack, and bump the reactive plan generation so the
-      // pre-paint layout effect attempts this plan exactly once even when the
-      // window object, visual attr, and controller primitives are unchanged
-      // (retained same-window reactivation).
-      settlePlanAck(null, false)
-      let ackResolve: (observed: boolean) => void = () => undefined
-      const ackPromise = new Promise<boolean>((resolve) => {
-        ackResolve = resolve
-      })
-      planAckRef.current = { epoch: fetchEpoch, resolve: ackResolve, promise: ackPromise }
-      planSeqRef.current += 1
-      setPlanSeq(planSeqRef.current)
+      armTransitionPlanDelivery(fetchEpoch, topicIdAtStart, routeAtStart, plan)
       const scrollToken = {}
       viewportDispatch({ type: 'scroll/begin', mode: 'anchoring', token: scrollToken })
       notifyViewport()
       return fetchEpoch
     },
-    [controller, notifyViewport, settlePlanAck, viewportDispatch, windowIdentityKey]
+    [armTransitionPlanDelivery, controller, isRenderTargetCurrent, notifyViewport, viewportDispatch]
   )
   // Divider-only visible incremental rebase entry (fast path, never hidden).
   // Synchronously rebases the existing rendered list (shared prefix stays
@@ -7099,24 +7111,23 @@ const Messages = ({
       },
       onPublish?: () => void
     ): number | null => {
-      if (!controller.isSessionCurrent(fetchEpoch)) return null
+      // The controller's ONE visible-rebase acceptance rule owns session
+      // currency, `fetch-hold`, target match, and the divider/top intent kind
+      // (`canAcceptVisibleRebaseWindow`). An accepted apply already advances
+      // the session to `aligned`, so any fact that must refuse the session
+      // outright is narrowed HERE, before the apply: the divider kind, a
+      // non-empty window, and the render-target currency of the selected
+      // topic/route (which the controller cannot see).
       const intent = controller.currentIntent
       if (!intent || intent.kind !== 'divider') return null
-      if (intent.topicId !== topicIdAtStart || intent.targetRoute !== routeAtStart) return null
-      if (controller.currentPhase !== 'fetch-hold') return null
       if ((window.displayMessages?.length ?? 0) === 0) return null
+      if (!isRenderTargetCurrent(fetchEpoch, topicIdAtStart, routeAtStart)) return null
       const wid = windowIdentityKey(window) ?? `epoch-${fetchEpoch}`
       const ok = controller.applyVisibleRebaseWindow(fetchEpoch, { topicId: topicIdAtStart, route: routeAtStart }, wid)
       if (!ok) return null
-      if (onPublish) {
-        if (topicIdRef.current !== topicIdAtStart || routeRef.current !== routeAtStart) {
-          return null
-        }
-        if (!controller.isSessionCurrent(fetchEpoch)) {
-          return null
-        }
-        onPublish()
-      }
+      // Joint publish stays synchronous inside the commit, after the accepted
+      // apply and before the window dispatch.
+      if (onPublish) onPublish()
       cancelDividerVisibleQuiet()
       viewportDispatch({ type: 'window/apply', window })
       dividerVisibleRef.current = {
@@ -7137,7 +7148,7 @@ const Messages = ({
       notifyViewport()
       return fetchEpoch
     },
-    [cancelDividerVisibleQuiet, controller, notifyViewport, viewportDispatch, windowIdentityKey]
+    [cancelDividerVisibleQuiet, controller, isRenderTargetCurrent, notifyViewport, viewportDispatch]
   )
   // Top-only visible incremental rebase entry (fast path, never hidden).
   // Synchronously rebases the existing rendered list (shared prefix through
@@ -7160,22 +7171,25 @@ const Messages = ({
       visible: { anchorMessageId: string; wantOffset: number },
       onPublish?: () => void
     ): number | null => {
-      if (!controller.isSessionCurrent(fetchEpoch)) return null
+      // Same single acceptance rule as the divider entry
+      // (`controller.canAcceptVisibleRebaseWindow` owns session currency,
+      // `fetch-hold`, target match, and the top/divider kind). The top entry
+      // keeps its own domain narrowing before the apply — a non-empty window,
+      // a real anchor id, a finite offset, and the render-target currency of
+      // the selected topic/route — because an accepted apply advances the
+      // session to `aligned` and a later refusal would strand it.
       const intent = controller.currentIntent
       if (!intent || intent.kind !== 'top') return null
-      if (intent.topicId !== topicIdAtStart || intent.targetRoute !== routeAtStart) return null
-      if (controller.currentPhase !== 'fetch-hold') return null
       if ((window.displayMessages?.length ?? 0) === 0) return null
       if (typeof visible.anchorMessageId !== 'string' || visible.anchorMessageId.length === 0) return null
       if (typeof visible.wantOffset !== 'number' || !Number.isFinite(visible.wantOffset)) return null
+      if (!isRenderTargetCurrent(fetchEpoch, topicIdAtStart, routeAtStart)) return null
       const wid = windowIdentityKey(window) ?? `epoch-${fetchEpoch}`
       const ok = controller.applyVisibleRebaseWindow(fetchEpoch, { topicId: topicIdAtStart, route: routeAtStart }, wid)
       if (!ok) return null
-      if (onPublish) {
-        if (topicIdRef.current !== topicIdAtStart || routeRef.current !== routeAtStart) return null
-        if (!controller.isSessionCurrent(fetchEpoch)) return null
-        onPublish()
-      }
+      // Joint publish stays synchronous inside the commit, after the accepted
+      // apply and before the window dispatch.
+      if (onPublish) onPublish()
       cancelTopVisibleQuiet()
       viewportDispatch({ type: 'window/apply', window })
       topVisibleRef.current = {
@@ -7192,7 +7206,7 @@ const Messages = ({
       notifyViewport()
       return fetchEpoch
     },
-    [cancelTopVisibleQuiet, controller, notifyViewport, viewportDispatch, windowIdentityKey]
+    [cancelTopVisibleQuiet, controller, isRenderTargetCurrent, notifyViewport, viewportDispatch]
   )
   const endDividerSearchTerminal = useCallback(
     (epoch: number, _reason: DividerSearchTerminalReason): void => {
@@ -7407,13 +7421,7 @@ const Messages = ({
       return
     }
     endDividerSearchTerminal(search.ownerEpoch, decision.reason)
-  }, [
-    alignAndCommitDividerSearch,
-    endDividerSearchTerminal,
-    scrollContainerRef,
-    startWindowPageLoad,
-    windowIdentityKey
-  ])
+  }, [alignAndCommitDividerSearch, endDividerSearchTerminal, scrollContainerRef, startWindowPageLoad])
 
   // Committed-window watcher: after each restore-owned older page lands (or
   // any window change while searching), re-step the search — continue driving
@@ -7696,8 +7704,7 @@ const Messages = ({
     failVisibleTransition,
     notifyViewport,
     scrollContainerRef,
-    stepDividerSearch,
-    windowIdentityKey
+    stepDividerSearch
   ])
 
   // Top-only visible rebase: synchronous first compensation + bounded quiet
@@ -7816,10 +7823,12 @@ const Messages = ({
     }): Promise<void> => {
       const epoch = fb.ownerEpoch
       const stillTarget = (): boolean =>
-        topicIdRef.current === fb.topicId &&
-        routeRef.current === fb.routeId &&
-        !unmountedRef.current &&
-        controller.currentEpoch === epoch
+        isRestoreTargetValid({
+          topicMatch: topicIdRef.current === fb.topicId,
+          routeMatch: routeRef.current === fb.routeId,
+          mounted: !unmountedRef.current,
+          epochCurrent: controller.currentEpoch === epoch
+        })
       // Placement ack: the hidden fallback's fresh plan places in the
       // pre-paint layout effect of the same-epoch hidden commit — settle
       // work must not run before that attempt is observed.
@@ -8123,8 +8132,7 @@ const Messages = ({
     acceptCommittedStructure,
     scrollContainerRef,
     selectMessageForFold,
-    waitForProjectionCommit,
-    windowIdentityKey
+    waitForProjectionCommit
   ])
 
   // Divider route switch: reliable visual invariant is "the clicked fork
@@ -9148,8 +9156,7 @@ const Messages = ({
     failVisibleTransition,
     commitDisplayedStable,
     commitDisplayedStableWithAnchor,
-    checkElement,
-    windowIdentityKey
+    checkElement
   ])
   useEffect(() => {
     // Disconnected lifetime (lifetime cleanup ran, setup not yet re-run): stay

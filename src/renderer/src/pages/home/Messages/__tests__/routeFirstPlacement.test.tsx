@@ -18,6 +18,7 @@ import { render } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { windowIdentityKey } from '../messageWindow'
 import {
   attemptFirstPosition,
   type FirstPlacementPending,
@@ -413,8 +414,7 @@ describe('routeFirstPlacement delivery', () => {
     displayMessages
   })
 
-  const windowIdentity = (window: TargetProjectionWindow): string =>
-    `${String(window.oldestMessageId ?? '')}::${String(window.newestMessageId ?? '')}::${window.displayMessages.length}`
+  const windowIdentity = (window: TargetProjectionWindow): string => windowIdentityKey(window) ?? ''
 
   /** Projection facts a render commit exposes to the pre-paint layout pass. */
   interface ProjectionCommit {
@@ -930,5 +930,43 @@ describe('routeFirstPlacement delivery', () => {
         container.remove()
       }
     })
+  })
+})
+
+describe('shared window identity (single implementation for provenance)', () => {
+  it('derives boundaries + rendered length, the identity every owner compares', () => {
+    const win = { oldestMessageId: 'm1', newestMessageId: 'm2', displayMessages: [{ id: 'm2' }, { id: 'm1' }] }
+    // Same identity the readiness gate compares against (`rendered.windowId`).
+    expect(windowIdentityKey(win)).toBe('m1::m2::2')
+    expect(windowIdentityKey({ oldestMessageId: 'x', newestMessageId: 'y', displayMessages: [] })).toBe('x::y::0')
+    // Missing boundaries are the empty-string segment, never `undefined`.
+    expect(windowIdentityKey({ displayMessages: [{ id: 'only' }] })).toBe('::::1')
+    // A different boundary or length is a different rendered identity.
+    expect(
+      windowIdentityKey({
+        oldestMessageId: 'm1',
+        newestMessageId: 'm3',
+        displayMessages: [{ id: 'm3' }, ...win.displayMessages]
+      })
+    ).toBe('m1::m3::3')
+  })
+
+  it('has no identity for an unprovable window, so readiness waits instead of matching', () => {
+    expect(windowIdentityKey(null)).toBeNull()
+    expect(windowIdentityKey(undefined)).toBeNull()
+    expect(windowIdentityKey({})).toBeNull()
+    expect(windowIdentityKey({ displayMessages: undefined })).toBeNull()
+    // An unprovable window leaves the readiness gate waiting: the unbound
+    // session never places on a projection it cannot identify.
+    expect(
+      resolveTargetProjectionReadiness({
+        pending: { topicId: 'A', routeId: null, epoch: 7 },
+        rendered: { epoch: 7, topicId: 'A', routeId: null, windowId: 'm1::m2::2' },
+        window: { displayMessages: undefined } as unknown as TargetProjectionWindow,
+        reference: null,
+        loadedProjection: [{ id: 'm2' }, { id: 'm1' }],
+        windowReadBusy: false
+      })
+    ).toBe('waiting')
   })
 })
