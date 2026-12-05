@@ -1,7 +1,12 @@
 import { createEntityAdapter, createSlice, type PayloadAction } from '@reduxjs/toolkit'
 import type { TopicSegment } from '@renderer/types/topicSegment'
 
-import { publishResidentComplete, publishSegmentCatalogComplete, retentionEvict } from './residentRegistry'
+import {
+  publishResidentComplete,
+  publishSegmentCatalogComplete,
+  retentionEvict,
+  retentionEvictMany
+} from './residentRegistry'
 
 const topicSegmentAdapter = createEntityAdapter<TopicSegment>()
 
@@ -34,6 +39,24 @@ function resortTopic(state: TopicSegmentsState, topicId: string): void {
     .sort(compareAuthority)
     .map((s) => s.id)
   state.segmentsByTopic[topicId] = ids
+}
+
+/**
+ * Segment-side retention reclamation shared by the single-topic and batched
+ * retention actions: drop the topic's catalog index and its segment entities.
+ * The index is deleted even when it is empty — an evicted topic never leaves
+ * an `[]` placeholder behind.
+ */
+function applyRetentionEvictionToSegments(state: TopicSegmentsState, topicIds: readonly unknown[]): void {
+  const victims = [...new Set((topicIds ?? []).filter((id): id is string => typeof id === 'string' && id.length > 0))]
+  for (const topicId of victims) {
+    const ids = state.segmentsByTopic[topicId]
+    if (ids === undefined) continue
+    if (ids.length > 0) {
+      topicSegmentAdapter.removeMany(state.segments, ids)
+    }
+    delete state.segmentsByTopic[topicId]
+  }
 }
 
 /**
@@ -154,14 +177,10 @@ const topicSegmentSlice = createSlice({
       state.segmentsByTopic[topicId] = [...incoming].sort(compareAuthority).map((s) => s.id)
     })
     builder.addCase(retentionEvict, (state, action) => {
-      const topicId = action.payload
-      const ids = state.segmentsByTopic[topicId]
-      if (ids !== undefined) {
-        if (ids.length > 0) {
-          topicSegmentAdapter.removeMany(state.segments, ids)
-        }
-        delete state.segmentsByTopic[topicId]
-      }
+      applyRetentionEvictionToSegments(state, [action.payload])
+    })
+    builder.addCase(retentionEvictMany, (state, action) => {
+      applyRetentionEvictionToSegments(state, Array.isArray(action.payload) ? action.payload : [])
     })
   }
 })

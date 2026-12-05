@@ -23,7 +23,13 @@ import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { AssistantMessageStatus, MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
 import type { HistoryReferenceMeta } from '@shared/chatDb'
 
-import { publishResidentComplete, resetAllResidentRegistry, retentionEvict } from './residentRegistry'
+import { collectSurvivingLoadedMessageIds, selectExclusiveMessageIds } from './projectionReclamation'
+import {
+  publishResidentComplete,
+  resetAllResidentRegistry,
+  retentionEvict,
+  retentionEvictMany
+} from './residentRegistry'
 
 const logger = loggerService.withContext('newMessage')
 
@@ -210,6 +216,14 @@ interface RemoveMessagesByAskIdPayload {
 interface RemoveMessagesPayload {
   topicId: string
   messageIds: string[]
+  /**
+   * Projection reclamation (hard-deletion purge only): the subset of
+   * `messageIds` allowed to leave the entity table. Every listed ID leaves the
+   * topic's own listing, but an ID another loaded topic still lists is a shared
+   * stable ID whose entity must survive. Absent = every ID is exclusive
+   * (unchanged default for authoritative message deletion).
+   */
+  exclusiveEntityIds?: string[]
 }
 
 /**
@@ -582,6 +596,48 @@ interface ReorderLoadedMessageIdsForTopicPayload {
 }
 
 // 4. Create the Slice with Refactored Reducers
+/**
+ * Message-side retention reclamation for a victim set (single topic or batch).
+ *
+ * One shared rule: the committed `messageIdsByTopic` minus the victim set is
+ * the surviving listing, so an entity leaves only when no surviving topic lists
+ * its ID. The survivor set is derived once for the whole batch; per-victim
+ * markers and capability are cleared exactly as the single-topic path did.
+ */
+function applyRetentionEvictToMessages(state: any, topicIds: readonly unknown[]): void {
+  const victims = [...new Set((topicIds ?? []).filter((id): id is string => typeof id === 'string' && id.length > 0))]
+  if (victims.length === 0) return
+  const survivingMessageIds = collectSurvivingLoadedMessageIds(state.messageIdsByTopic, victims)
+  for (const topicId of victims) {
+    const messageIds = state.messageIdsByTopic[topicId]
+    if (Array.isArray(messageIds)) {
+      // Cross-topic safety: canonical stable IDs may be shared across topics
+      // (a reference target's read-only foreign prefix reuses the source
+      // topic's message IDs). Never evict an entity another topic still
+      // lists — otherwise the retained projection of that other topic loses
+      // its entities.
+      const exclusive = selectExclusiveMessageIds(messageIds, survivingMessageIds)
+      if (exclusive.length > 0) {
+        messagesAdapter.removeMany(state, exclusive)
+      }
+      delete state.messageIdsByTopic[topicId]
+      // Drop the per-topic projection entry so a later reseed cannot reuse it.
+      invalidateLoadedProjectionCache(topicId)
+    }
+    // Clear generation/fulfilled/read markers for evicted topic; active topic is pinned and never evicted
+    if (state.loadingByTopic[topicId] !== undefined) delete state.loadingByTopic[topicId]
+    if (state.fulfilledByTopic[topicId] !== undefined) delete state.fulfilledByTopic[topicId]
+    if (state.pendingWindowReadsByTopic && state.pendingWindowReadsByTopic[topicId] !== undefined)
+      delete state.pendingWindowReadsByTopic[topicId]
+    if (state.currentTopicId === topicId) state.currentTopicId = null
+    delete state.mutableRouteByTopic[topicId]
+    delete state.mutableMessageIdsByTopic[topicId]
+    if (state.historyReferenceByTopic) {
+      delete state.historyReferenceByTopic[topicId]
+    }
+  }
+}
+
 export const messagesSlice = createSlice({
   name: 'newMessages',
   initialState,
@@ -699,14 +755,13 @@ export const messagesSlice = createSlice({
       // message and memory stays bounded. Stable-ID reuse
       // is preserved: IDs in nextIds are never removed (upserted above).
       // Cross-topic safety: an ID still listed by another topic is kept.
+      // One shared reclamation rule: the committed `messageIdsByTopic` (this
+      // topic already carries `plan.nextIds`) decides survival, one pass.
       if (plan.removedIds.length > 0) {
-        const nextSet = new Set(plan.nextIds)
-        const stillListedElsewhere = new Set<string>()
-        for (const [tid, ids] of Object.entries(state.messageIdsByTopic)) {
-          if (tid === topicId) continue
-          for (const id of ids as string[]) stillListedElsewhere.add(id)
-        }
-        const exclusive = plan.removedIds.filter((id) => !nextSet.has(id) && !stillListedElsewhere.has(id))
+        const exclusive = selectExclusiveMessageIds(
+          plan.removedIds,
+          collectSurvivingLoadedMessageIds(state.messageIdsByTopic)
+        )
         if (exclusive.length > 0) {
           messagesAdapter.removeMany(state, exclusive)
         }
@@ -767,12 +822,10 @@ export const messagesSlice = createSlice({
       if (oldIds.length > 0) {
         const removedIds = oldIds.filter((id) => !nextSet.has(id))
         if (removedIds.length > 0) {
-          const stillListedElsewhere = new Set<string>()
-          for (const [tid, ids] of Object.entries(state.messageIdsByTopic)) {
-            if (tid === topicId) continue
-            for (const id of ids as string[]) stillListedElsewhere.add(id)
-          }
-          const exclusive = removedIds.filter((id) => !nextSet.has(id) && !stillListedElsewhere.has(id))
+          const exclusive = selectExclusiveMessageIds(
+            removedIds,
+            collectSurvivingLoadedMessageIds(state.messageIdsByTopic)
+          )
           if (exclusive.length > 0) {
             messagesAdapter.removeMany(state, exclusive)
           }
@@ -1092,12 +1145,10 @@ export const messagesSlice = createSlice({
       const nextSet = new Set(order)
       const removedIds = oldIds.filter((id) => !nextSet.has(id))
       if (removedIds.length > 0) {
-        const stillListedElsewhere = new Set<string>()
-        for (const [tid, ids] of Object.entries(state.messageIdsByTopic)) {
-          if (tid === topicId) continue
-          for (const id of ids as string[]) stillListedElsewhere.add(id)
-        }
-        const exclusive = removedIds.filter((id) => !nextSet.has(id) && !stillListedElsewhere.has(id))
+        const exclusive = selectExclusiveMessageIds(
+          removedIds,
+          collectSurvivingLoadedMessageIds(state.messageIdsByTopic)
+        )
         if (exclusive.length > 0) {
           messagesAdapter.removeMany(state, exclusive)
         }
@@ -1280,7 +1331,7 @@ export const messagesSlice = createSlice({
       }
     },
     removeMessages(state, action: PayloadAction<RemoveMessagesPayload>) {
-      const { topicId, messageIds } = action.payload
+      const { topicId, messageIds, exclusiveEntityIds } = action.payload
       const currentTopicIds = state.messageIdsByTopic[topicId]
       const idsToRemoveSet = new Set(messageIds)
       if (currentTopicIds) {
@@ -1291,7 +1342,12 @@ export const messagesSlice = createSlice({
           invalidateLoadedProjectionCache(topicId)
         }
       }
-      messagesAdapter.removeMany(state, messageIds)
+      // Default: every listed ID leaves the entity table (authoritative deletion).
+      // Callers passing `exclusiveEntityIds` keep shared stable IDs alive.
+      const entityIdsToRemove = Array.isArray(exclusiveEntityIds)
+        ? exclusiveEntityIds.filter((id) => idsToRemoveSet.has(id))
+        : messageIds
+      messagesAdapter.removeMany(state, entityIdsToRemove)
       const mutable = state.mutableMessageIdsByTopic[topicId]
       if (Array.isArray(mutable)) {
         state.mutableMessageIdsByTopic[topicId] = mutable.filter((id) => !idsToRemoveSet.has(id))
@@ -1378,38 +1434,10 @@ export const messagesSlice = createSlice({
       }
     })
     builder.addCase(retentionEvict, (state, action) => {
-      const topicId = action.payload
-      const messageIds = state.messageIdsByTopic[topicId]
-      if (messageIds) {
-        // Cross-topic safety: canonical stable IDs may be shared across topics
-        // (a reference target's read-only foreign prefix reuses the source
-        // topic's message IDs). Never evict an entity another topic still
-        // lists — otherwise the retained projection of that other topic loses
-        // its entities.
-        const stillListedElsewhere = new Set<string>()
-        for (const [tid, ids] of Object.entries(state.messageIdsByTopic)) {
-          if (tid === topicId) continue
-          for (const id of ids as string[]) stillListedElsewhere.add(id)
-        }
-        const exclusive = [...messageIds].filter((id) => !stillListedElsewhere.has(id))
-        if (exclusive.length > 0) {
-          messagesAdapter.removeMany(state as any, exclusive as any)
-        }
-        delete state.messageIdsByTopic[topicId]
-        // Drop the per-topic projection entry so a later reseed cannot reuse it.
-        invalidateLoadedProjectionCache(topicId)
-      }
-      // Clear generation/fulfilled/read markers for evicted topic; active topic is pinned and never evicted
-      if (state.loadingByTopic[topicId] !== undefined) delete state.loadingByTopic[topicId]
-      if (state.fulfilledByTopic[topicId] !== undefined) delete state.fulfilledByTopic[topicId]
-      if (state.pendingWindowReadsByTopic && state.pendingWindowReadsByTopic[topicId] !== undefined)
-        delete state.pendingWindowReadsByTopic[topicId]
-      if (state.currentTopicId === topicId) state.currentTopicId = null
-      delete state.mutableRouteByTopic[topicId]
-      delete state.mutableMessageIdsByTopic[topicId]
-      if (state.historyReferenceByTopic) {
-        delete state.historyReferenceByTopic[topicId]
-      }
+      applyRetentionEvictToMessages(state, [action.payload])
+    })
+    builder.addCase(retentionEvictMany, (state, action) => {
+      applyRetentionEvictToMessages(state, Array.isArray(action.payload) ? action.payload : [])
     })
     builder.addCase(resetAllResidentRegistry, (_state) => {
       // Residency reset clears every topic: drop all cached projections so a

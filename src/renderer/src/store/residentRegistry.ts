@@ -248,6 +248,7 @@ export const shouldDiscardSegmentCatalogPublish = (state: unknown, payload: unkn
 }
 
 export const RETENTION_EVICT = 'retention/evictTopic'
+export const RETENTION_EVICT_MANY = 'retention/evictTopics'
 /**
  * Dedicated renderer-local retention fencing action.
  *
@@ -258,8 +259,32 @@ export const RETENTION_EVICT = 'retention/evictTopic'
  * removes only renderer projections (messages/blocks/segments/window
  * completeness/context closure) while preserving scroll snapshots and
  * without touching SQLite or terminating streams.
+ *
+ * `retentionEvictMany` is the batched form of the same action: one dispatch
+ * for a whole victim set, with the per-topic generation/window/entry semantics
+ * identical to `retentionEvict` (below). Never StoreSync'ed, renderer-local.
  */
 export const retentionEvict = createAction<string>(RETENTION_EVICT)
+export const retentionEvictMany = createAction<string[]>(RETENTION_EVICT_MANY)
+
+/**
+ * Apply retention eviction semantics to one topic: advance its applicability
+ * generation, drop chat/segment/residency claims and the retained read-window
+ * boundary. Exit is never `clearEntry` — an evicted topic keeps a generation
+ * fence so a stale in-flight publication still discards.
+ */
+function applyRetentionEvictionToEntry(state: ResidentRegistryState, topicId: string): void {
+  const prev = state.entries[topicId]
+  const nextGen = (prev?.applicabilityGeneration ?? 0) + 1
+  // Retention eviction is the other explicit clearing mechanism for the
+  // retained read-window boundary (the projection is reclaimed, not fenced).
+  state.entries[topicId] = {
+    chatData: false,
+    segments: false,
+    residentTopic: false,
+    applicabilityGeneration: nextGen
+  }
+}
 
 const residentRegistrySlice = createSlice({
   name: 'residentRegistry',
@@ -376,16 +401,14 @@ const residentRegistrySlice = createSlice({
       entry.segments = true
     })
     builder.addCase(retentionEvict, (state, action) => {
-      const topicId = action.payload
-      const prev = state.entries[topicId]
-      const nextGen = (prev?.applicabilityGeneration ?? 0) + 1
-      // Retention eviction is the other explicit clearing mechanism for the
-      // retained read-window boundary (the projection is reclaimed, not fenced).
-      state.entries[topicId] = {
-        chatData: false,
-        segments: false,
-        residentTopic: false,
-        applicabilityGeneration: nextGen
+      applyRetentionEvictionToEntry(state, action.payload)
+    })
+    builder.addCase(retentionEvictMany, (state, action) => {
+      const topicIds: unknown = action.payload
+      if (!Array.isArray(topicIds)) return
+      for (const topicId of topicIds) {
+        if (typeof topicId !== 'string' || topicId.length === 0) continue
+        applyRetentionEvictionToEntry(state, topicId)
       }
     })
   }
