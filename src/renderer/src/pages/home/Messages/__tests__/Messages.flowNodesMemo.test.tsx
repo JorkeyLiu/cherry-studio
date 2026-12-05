@@ -16,6 +16,7 @@
  *
  * The spies delegate to the REAL builders, so counts measure production work.
  */
+import type { MessageViewportGroup } from '@renderer/pages/home/Messages/messageGroups'
 import type { Assistant, Topic } from '@renderer/types'
 import type { Message } from '@renderer/types/newMessage'
 import { render, screen } from '@testing-library/react'
@@ -81,6 +82,37 @@ const mocks = vi.hoisted(() => {
   // Deferred-read seam: per-test impl, default void.
   const deferredReadImpl = vi.fn(async (..._args: any[]) => undefined)
 
+  // One store state object per store version, exactly like react-redux handing
+  // the same state to every selector within a version. A fresh object per
+  // selector call would be a harness artifact: it would make every
+  // state-derived selector result churn identity on each render, which
+  // production never does (a Redux update replaces the state object once).
+  const stateHolder: { current: any } = { current: null }
+  const readState = () =>
+    (stateHolder.current ??= {
+      messages: { messageIdsByTopic: {}, entities: {} },
+      editMode: { enabled: false },
+      residentRegistry: { entries: {} }
+    })
+
+  // A real dispatch that writes only an unrelated slice: redux-toolkit +
+  // Immer re-create the root state object and keep every untouched slice by
+  // reference (here: `messages`, `editMode`, `residentRegistry`).
+  const dispatchUnrelated = () => {
+    const current = readState()
+    stateHolder.current = { ...current, ui: { tick: ((current.ui?.tick as number) ?? 0) + 1 } }
+    return stateHolder.current
+  }
+
+  // Renderer-owned value identities that production keeps stable: the edit-mode
+  // light context is memoized (stable callback + selection array), the segment
+  // catalog comes from a createSelector (stable array), and the flow inputs
+  // below arrive as props. Modeling these as fresh values per render would
+  // defeat the memo under test for harness reasons only.
+  const segmentsForTopic: unknown[] = []
+  const selectedGroupIds: string[] = []
+  const handleGroupClick = vi.fn()
+  const handleBlockSelect = vi.fn()
   return {
     getPendingNavigate: vi.fn(() => pendingNavigate),
     deferredReadImpl,
@@ -116,7 +148,6 @@ const mocks = vi.hoisted(() => {
 
     topicMessages: [] as Message[],
     loadedResident: true,
-    pendingWindowReads: {} as Record<string, unknown[]>,
 
     ensureMock: vi.fn(async () => ({ status: 'resident' }) as any),
     dispatchMock: vi.fn(),
@@ -138,6 +169,15 @@ const mocks = vi.hoisted(() => {
 
     resolveContextClosure: vi.fn(async () => ({ resolvedAnchorGroupKey: null }) as any),
     fetchMessagesWindow: vi.fn(async (..._args: unknown[]) => ({ messages: [], blocks: [] }) as any),
+
+    stateHolder,
+    readState,
+    dispatchUnrelated,
+    segmentsForTopic,
+    selectedGroupIds,
+    handleGroupClick,
+    handleBlockSelect,
+
     t: (key: string): string => key
   }
 })
@@ -230,8 +270,8 @@ vi.mock('@renderer/hooks/useTopicSegments', () => ({
     isMessageFirstInSegment: vi.fn(() => false),
     isMessageLastInSegment: vi.fn(() => false),
     isMessageInSegment: vi.fn(() => undefined),
-    segmentsForTopic: [],
-    orderedSegmentsForTopic: []
+    segmentsForTopic: mocks.segmentsForTopic,
+    orderedSegmentsForTopic: mocks.segmentsForTopic
   })
 }))
 
@@ -250,8 +290,9 @@ vi.mock('@renderer/context/EditModeContext', () => ({
   EditModeProvider: ({ children }: { children: React.ReactNode }) => children,
   useEditMode: () => ({
     isEnabled: false,
-    selectedGroupIds: [],
-    handleGroupClick: vi.fn()
+    selectedGroupIds: mocks.selectedGroupIds,
+    handleGroupClick: mocks.handleGroupClick,
+    handleBlockSelect: mocks.handleBlockSelect
   })
 }))
 
@@ -278,26 +319,13 @@ vi.mock('@renderer/services/MessagesService', () => ({
 
 vi.mock('@renderer/store', () => ({
   default: {
-    getState: vi.fn(() => ({
-      messages: { messageIdsByTopic: {}, entities: {}, pendingWindowReadsByTopic: mocks.pendingWindowReads },
-      editMode: { enabled: false },
-      residentRegistry: { entries: {} }
-    })),
+    getState: vi.fn(() => mocks.readState()),
     subscribe: vi.fn(() => vi.fn())
   },
   useAppDispatch: () => (mocks as any).dispatchMock,
-  useAppSelector: (selector: any) =>
-    selector({
-      messages: { messageIdsByTopic: {}, entities: {}, pendingWindowReadsByTopic: mocks.pendingWindowReads },
-      editMode: { enabled: false },
-      residentRegistry: { entries: {} }
-    } as any),
+  useAppSelector: (selector: any) => selector(mocks.readState()),
   useAppStore: () => ({
-    getState: vi.fn(() => ({
-      messages: { messageIdsByTopic: {}, entities: {}, pendingWindowReadsByTopic: mocks.pendingWindowReads },
-      editMode: { enabled: false },
-      residentRegistry: { entries: {} }
-    })),
+    getState: vi.fn(() => mocks.readState()),
     subscribe: vi.fn(() => vi.fn())
   })
 }))
@@ -540,7 +568,9 @@ const makeAssistant = (): Assistant =>
 // ---------------------------------------------------------------------------
 // Import the actual Messages component AFTER mocks are set up.
 // ---------------------------------------------------------------------------
-const Messages = (await import('../Messages')).default
+const messagesModule = await import('../Messages')
+const Messages = messagesModule.default
+const MessagesContent = messagesModule.MessagesContent
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -558,11 +588,13 @@ describe('Messages flow-nodes memo — pure context identity vs real flow change
     mocks.ensureMock.mockReset()
     mocks.ensureMock.mockImplementation(async () => ({ status: 'resident' }) as any)
     mocks.loadedResident = true
-    mocks.pendingWindowReads = {}
     mocks.topicMessages = [] as any
     flowCounts.renderPlan = 0
     flowCounts.flowNodes = 0
     ;(window as any).toast = { error: mocks.toastErrorMock, success: vi.fn(), warning: vi.fn(), loading: vi.fn() }
+    // One store state object per test: the selector cache is keyed by state
+    // identity exactly like production's per-store-version state object.
+    mocks.stateHolder.current = null
   })
 
   it('pure sharedContextInfo identity churn does not rebuild the flow; structure and boundary scalar do', () => {
@@ -630,5 +662,114 @@ describe('Messages flow-nodes memo — pure context identity vs real flow change
       <Messages assistant={assistant} topic={topicA} setActiveTopic={setActiveTopic} sharedContextInfo={infoB} />
     )
     expect(screen.getByTestId('message-context-menu')).toHaveAttribute('data-topic-id', topicA.id)
+  })
+
+  it('viewport/loading prop churn does not rebuild the flow; flow and chrome inputs still do', () => {
+    const topic = makeTopic('topic-viewport')
+    // ONE props identity per value: exactly what production hands this surface
+    // when the parent re-renders without changing the flow's semantics.
+    const noop = () => {}
+    const stableDisplayMessages: Message[] = []
+    const stableDisplayGroups: MessageViewportGroup[] = []
+    const stableExpandedFolds = new Set<string>()
+    const scrollContainerRef: { current: HTMLDivElement | null } = { current: null }
+    const baseProps = {
+      topic,
+      scrollContainerRef,
+      handleScrollPosition: noop,
+      displayMessages: stableDisplayMessages,
+      displayGroups: stableDisplayGroups,
+      viewportRouteKey: `${topic.id}::main`,
+      displayedRouteKey: `${topic.id}::main`,
+      displayedBranchId: null,
+      committedChrome: null,
+      contextBoundaryMessageId: null,
+      isContextBoundaryPending: false,
+      isLoadingMore: false,
+      isLoadingNewer: false,
+      registerMessageElement: noop,
+      onSelectRoute: noop,
+      viewportPhase: 'idle' as const,
+      onScrollToBottom: noop,
+      hasMoreNewer: false,
+      historyHeadLoaded: false,
+      expandedFoldSectionIds: stableExpandedFolds,
+      onToggleExpandFoldSection: noop
+    } as React.ComponentProps<typeof MessagesContent>
+    const content = (overrides: Partial<React.ComponentProps<typeof MessagesContent>>) => (
+      <MessagesContent {...baseProps} {...overrides} />
+    )
+
+    const { rerender } = render(content({}))
+    expect(flowCounts.flowNodes).toBeGreaterThan(0)
+    expect(flowCounts.renderPlan).toBeGreaterThan(0)
+    expect(screen.getByTestId('message-context-menu')).toHaveAttribute('data-topic-id', topic.id)
+    const flowAfterMount = flowCounts.flowNodes
+    const planAfterMount = flowCounts.renderPlan
+
+    // Viewport/loading churn: two loaders, the viewport phase and the
+    // pending-vs-ready context visual all change. The DOM proves the surface
+    // really re-rendered with them, while the flow nodes are not rebuilt.
+    rerender(
+      content({
+        isLoadingMore: true,
+        isLoadingNewer: true,
+        viewportPhase: 'positioning',
+        hasMoreNewer: true,
+        isContextBoundaryPending: true
+      })
+    )
+    expect(screen.getAllByTestId('loading-icon')).toHaveLength(2)
+    expect(document.querySelector('#messages')).toHaveAttribute('data-viewport-phase', 'positioning')
+    expect(document.querySelector('#messages')).toHaveAttribute('data-context-pending', 'true')
+    expect(flowCounts.flowNodes).toBe(flowAfterMount)
+    expect(flowCounts.renderPlan).toBe(planAfterMount)
+
+    // Back to the idle/ready shape: still the same flow.
+    rerender(content({}))
+    expect(screen.queryByTestId('loading-icon')).not.toBeInTheDocument()
+    expect(document.querySelector('#messages')).toHaveAttribute('data-viewport-phase', 'idle')
+    expect(flowCounts.flowNodes).toBe(flowAfterMount)
+    expect(flowCounts.renderPlan).toBe(planAfterMount)
+
+    // A real store version from an unrelated dispatch: a new root state object
+    // with every flow-relevant slice still shared by reference. The surface is
+    // re-rendered through a flow-neutral prop (the only way to enter a memoized
+    // component chain from props), so any rebuild here could only come from the
+    // selector result churning on that throwaway root object.
+    mocks.dispatchUnrelated()
+    rerender(content({ viewportPhase: 'positioning' }))
+    expect(document.querySelector('#messages')).toHaveAttribute('data-viewport-phase', 'positioning')
+    expect(flowCounts.flowNodes).toBe(flowAfterMount)
+    expect(flowCounts.renderPlan).toBe(planAfterMount)
+
+    // Positive control (flow input): the fork-divider input set changes, so the
+    // flow MUST rebuild while the render plan (its own inputs unchanged) stays.
+    const flowBeforeDividerInput = flowCounts.flowNodes
+    rerender(content({ historyHeadLoaded: true }))
+    expect(flowCounts.renderPlan).toBe(planAfterMount)
+    expect(flowCounts.flowNodes).toBeGreaterThan(flowBeforeDividerInput)
+    // Nothing may be fabricated from the input change: the empty window holds
+    // no fork row, so no divider renders.
+    expect(screen.queryByRole('button', { name: /branch/i })).not.toBeInTheDocument()
+
+    // Positive control (chrome/edit context value): a new fold-browse set
+    // reaches `renderEditFlowNodes`, so the flow MUST rebuild.
+    const flowBeforeFoldValue = flowCounts.flowNodes
+    rerender(content({ historyHeadLoaded: true, expandedFoldSectionIds: new Set(['block-1']) }))
+    expect(flowCounts.flowNodes).toBeGreaterThan(flowBeforeFoldValue)
+
+    // Positive control (render callback): a new unfold-capability callback
+    // reaches `renderEditFlowNodes`, so the flow MUST rebuild.
+    const flowBeforeCallback = flowCounts.flowNodes
+    rerender(
+      content({
+        historyHeadLoaded: true,
+        expandedFoldSectionIds: new Set(['block-1']),
+        onToggleExpandFoldSection: () => {}
+      })
+    )
+    expect(flowCounts.flowNodes).toBeGreaterThan(flowBeforeCallback)
+    expect(screen.getByTestId('message-context-menu')).toHaveAttribute('data-topic-id', topic.id)
   })
 })

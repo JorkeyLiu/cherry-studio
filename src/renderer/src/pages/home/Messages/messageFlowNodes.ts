@@ -21,8 +21,8 @@ import {
 import type { MessageViewportProjectedGroup } from './messageViewportProjection'
 
 /**
- * Production mounted message-flow builder (extracted verbatim from
- * `MessagesContent.renderMessageSegments`).
+ * Production mounted message-flow builder (extracted verbatim from the
+ * `MessagesContent` message-flow render unit).
  *
  * The builder owns the exact production mapping — group iteration order
  * (newest→oldest, reversed once at the end so the DOM order is normal-flow

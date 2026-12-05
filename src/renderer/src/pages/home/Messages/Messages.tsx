@@ -1144,7 +1144,24 @@ const MessagesContentInner: React.FC<MessagesContentProps> = ({
     [dispatch, navigationContext]
   )
 
-  const renderMessageSegments = () => {
+  /**
+   * Mounted message flow as ONE memoized element tree.
+   *
+   * `buildMessageFlowNodesFromPlan` and `renderEditFlowNodes` are pure over
+   * their inputs, so identical inputs must yield identical nodes: an unrelated
+   * re-render of this surface — viewport phase, the two loading indicators,
+   * the pending-vs-ready context visual, or parent identity churn — then keeps
+   * the SAME element objects and skips rebuilding every flow node and the
+   * whole group-chrome composition.
+   *
+   * The dependency list is the exact closure: the render plan, the divider
+   * inputs (fork dividers and the displayed branch structure), the topic and
+   * displayed-route identities, every render callback, and all chrome/edit/
+   * context values plus the translation function. Nothing viewport- or
+   * loading-shaped appears: none of it reaches these nodes, so listing it
+   * would only defeat the memo.
+   */
+  const flowContent = useMemo(() => {
     // Mounted message flow in newest→oldest render order: turn bodies and
     // independent boundary nodes as siblings. Turn runs are grouped
     // downstream in renderEditFlowNodes with boundary flush, so a boundary
@@ -1279,7 +1296,29 @@ const MessagesContentInner: React.FC<MessagesContentProps> = ({
         })}
       </SegmentGroupPresentationProvider>
     )
-  }
+  }, [
+    activeBranchId,
+    displayBranchTree.branches,
+    displayBranchTree.path,
+    expandedFoldSectionIds,
+    forkDividers,
+    handleFoldSectionSelect,
+    handleGroupClick,
+    isChromeAuthorityCurrent,
+    isEditMode,
+    isUnfoldAllowedForMessageIds,
+    onNavigateReferenceSource,
+    onSelectRoute,
+    onToggleExpandFoldSection,
+    referenceSourceNames,
+    registerMessageElement,
+    renderPlan,
+    routeSegmentsById,
+    selectedTurnAskIds,
+    t,
+    topic,
+    topicDisplayName
+  ])
 
   return (
     <MessagesWrapper>
@@ -1337,7 +1376,7 @@ const MessagesContentInner: React.FC<MessagesContentProps> = ({
                     <LoadingIcon color="var(--color-text-2)" />
                   </LoaderContainer>
                 )}
-                {renderMessageSegments()}
+                {flowContent}
                 {isLoadingNewer && (
                   <LoaderContainer>
                     <LoadingIcon color="var(--color-text-2)" />
@@ -1362,12 +1401,17 @@ const MessagesContentInner: React.FC<MessagesContentProps> = ({
  * (window lists, route keys, boundary/pending scalars, callbacks), so a
  * parent re-render with unchanged semantics — e.g. a new `sharedContextInfo`
  * identity whose boundary/anchor/pending scalars are identical — bails out
- * before `renderMessageSegments` rebuilds the flow nodes. Flow inputs owned
- * inside (edit mode, branch tree, segments, reference, route capability)
- * re-render from their own subscriptions, never through this memo, so
- * real-time updates and the viewport/Main-authority governance are unaffected.
+ * before the flow memo rebuilds the nodes. Flow inputs owned inside (edit
+ * mode, branch tree, segments, reference, route capability) re-render from
+ * their own subscriptions, never through this memo, so real-time updates and
+ * the viewport/Main-authority governance are unaffected — and a re-render of
+ * that kind still rebuilds nothing while its own inputs are unchanged.
+ *
+ * Exported as a focused test entry: the flow memo is observable only at this
+ * boundary, because a prop the mounted `Messages` shell derives internally
+ * (loading indicators, viewport phase) cannot be driven from outside it.
  */
-const MessagesContent: React.FC<MessagesContentProps> = memo(MessagesContentInner)
+export const MessagesContent: React.FC<MessagesContentProps> = memo(MessagesContentInner)
 
 const Messages = ({
   ref,

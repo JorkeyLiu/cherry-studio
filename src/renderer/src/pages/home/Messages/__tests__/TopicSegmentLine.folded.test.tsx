@@ -1224,7 +1224,12 @@ describe('TopicSegmentLine group boundary', () => {
 
       // Keyboard right-click (the context-menu key / Shift+F10) still opens it.
       for (const keyEvent of [{ key: 'ContextMenu' }, { key: 'F10', shiftKey: true }]) {
-        dropdownState.open = false
+        // Close through the trigger's controlled setter, not the recorded
+        // double: the component rewrites the recorded `open` only when its own
+        // state changes, and a menu gesture made while the menu is already
+        // open is a no-op (it must not be mistaken for "did not open").
+        act(() => dropdownState.onOpenChange?.(false))
+        expect(dropdownState.open).toBe(false)
         fireEvent.keyDown(railTarget, keyEvent)
         expect(dropdownState.open, `key ${keyEvent.key} opens the one group menu`).toBe(true)
       }

@@ -41,7 +41,7 @@ describe('content-wrapper layout contract', () => {
     // wrapper, and the older-paging node (message segments inside) is the
     // first content.
     expect(slice).not.toMatch(/<Prompt/)
-    expect(slice.indexOf('data-older-paging')).toBeLessThan(slice.indexOf('renderMessageSegments'))
+    expect(slice.indexOf('data-older-paging')).toBeLessThan(slice.indexOf('flowContent'))
     // Top-start alignment: no auto block-start margin pushing short content to
     // the end of the scrollport, and no reversed direction either.
     expect(slice).not.toMatch(/marginBlockStart/)
