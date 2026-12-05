@@ -56,6 +56,12 @@ export interface RelaunchSameProfileOptions {
   ownedTmpRoot: string
   /** Mock provider port to (re-)ensure after relaunch (LOCK-002). */
   mockPort: number
+  /**
+   * Focus/expand the composer before returning (default true). A startup
+   * observation must pass false: clicking the textarea would itself establish
+   * focus and prove nothing about startup readiness.
+   */
+  prepareComposer?: boolean
 }
 
 export interface RelaunchedProfileApp {
@@ -197,8 +203,9 @@ export async function relaunchSameProfile(options: RelaunchSameProfileOptions): 
     // Same-profile relaunch may restore a non-empty topic, whose input island
     // starts collapsed (textarea hidden). Expand through the production
     // trigger so the returned page has a usable composer instead of failing
-    // a bare visibility wait.
-    await ensureComposerExpanded(page)
+    // a bare visibility wait. A startup observation passes prepareComposer:
+    // false and reads the untouched startup state itself.
+    if (options.prepareComposer !== false) await ensureComposerExpanded(page)
     return { app, page }
   } catch (error) {
     try {

@@ -67,6 +67,12 @@ function hasOutsideSelection(): boolean {
 export interface UseInputbarIslandOptions {
   expanded?: boolean
   onExpandedChange?: (expanded: boolean) => void
+  /**
+   * The session/island has settled its initial state. Exactly one focus
+   * preparation may run for this readiness edge, and only while the window is
+   * foreground; a background window waits for its real activation.
+   */
+  focusPreparationReady?: boolean
   focusTextarea: (options?: { preventScroll?: boolean }) => void
   resizeTextArea: (force?: boolean) => void
   islandRef: React.RefObject<HTMLDivElement | null>
@@ -76,6 +82,7 @@ export interface UseInputbarIslandOptions {
 export function useInputbarIsland({
   expanded,
   onExpandedChange,
+  focusPreparationReady = false,
   focusTextarea,
   resizeTextArea,
   islandRef,
@@ -137,6 +144,18 @@ export function useInputbarIsland({
     if (active && active !== document.body && !islandRef.current?.contains(active)) return
     focusEditingSurface()
   }, [focusEditingSurface, islandRef])
+
+  // Startup readiness: the settled island prepares its real editing surface
+  // once when the window is already foreground (a focus event that fired
+  // before this listener was mounted leaves no trace). prepareEditingFocus
+  // owns every guard: it only focuses, keeps the expanded/collapsed state,
+  // waits for a real activation in the background, and respects an existing
+  // owner/overlay/selection. No polling and no retry: one evaluation per
+  // readiness edge.
+  useEffect(() => {
+    if (!focusPreparationReady) return
+    prepareEditingFocus()
+  }, [focusPreparationReady, prepareEditingFocus])
 
   // Last island element that owned focus. Collapsing makes the chrome inert,
   // and the browser drops focus to body before any effect can read it; this

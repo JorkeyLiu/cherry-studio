@@ -26,6 +26,9 @@
  */
 import { expect, test } from '../../fixtures/electron.fixture'
 import { ensureComposerExpanded } from '../../utils/composer'
+import { closeElectronWithExactCleanup } from '../../utils/electron-cleanup'
+import { findProcessesByUserDataDir, terminateProcessesByUserDataDir } from '../../utils/process-cleanup'
+import { relaunchSameProfile } from '../../utils/restart-electron-profile'
 
 // Desktop search-in-chat shortcut (macOS-first platform scope; Ctrl elsewhere).
 const SEARCH_IN_CHAT_SHORTCUT = process.platform === 'darwin' ? 'Meta+f' : 'Control+f'
@@ -378,5 +381,137 @@ test.describe('Input island collapsed editing surface', () => {
     await expect(island).not.toHaveClass(/is-collapsed/)
     await expect(textarea).toHaveValue('c')
     await page.evaluate(() => document.getElementById('e2e-temp-button')?.remove())
+  })
+  /**
+   * Startup readiness: restoring a NON-empty topic leaves the island collapsed
+   * and prepares the real textarea without any pointer or keyboard input.
+   * The first native character is kept and expands the plate; collapsed
+   * Space/Enter only summon it. The empty-topic startup keeps its existing
+   * expanded + focused behavior.
+   */
+  test('startup on a non-empty topic focuses the collapsed editor without input', async ({
+    electronApp,
+    mainWindow,
+    mockPort,
+    userDataDir,
+    ownedTmpRoot
+  }) => {
+    const page = mainWindow
+    const island = page.locator(ISLAND_SELECTOR)
+    const textarea = page.locator(TEXTAREA_SELECTOR).first()
+
+    // Empty-topic startup (existing behavior): expanded and ready, no input.
+    await expect(island).not.toHaveClass(/is-collapsed/)
+    await expect(textarea).toBeFocused()
+
+    // Make the initial topic non-empty in the disposable profile's SQLite
+    // authority, then relaunch the SAME disposable profile.
+    const seed = await page.evaluate(() => {
+      const state = (window as any).store.getState()
+      const assistantId = state.assistants.assistants[0].id
+      const topicId = state.messages.currentTopicId ?? state.assistants.assistants[0].topics[0].id
+      return { assistantId, topicId }
+    })
+    expect(seed.topicId).toBeTruthy()
+    const seeded = await page.evaluate(async ({ topicId, assistantId }: { topicId: string; assistantId: string }) => {
+      const at = '2026-01-01T00:00:00.000Z'
+      const entries = [0, 1].map((index) => {
+        const messageId = `${topicId}-startup-msg-${index}`
+        const blockId = `${topicId}-startup-block-${index}`
+        const role = index === 0 ? 'user' : 'assistant'
+        return {
+          message: {
+            id: messageId,
+            topicId,
+            role,
+            assistantId,
+            createdAt: at,
+            updatedAt: at,
+            status: 'success',
+            blocks: [blockId],
+            sortOrder: index,
+            ...(role === 'assistant'
+              ? { model: { id: 'mock-model', provider: 'mock-openai', name: 'Mock Model' }, modelId: 'mock-model' }
+              : {})
+          },
+          blocks: [
+            {
+              id: blockId,
+              messageId,
+              type: 'main_text',
+              content: `startup seed ${index}`,
+              status: 'success',
+              createdAt: at,
+              updatedAt: at
+            }
+          ]
+        }
+      })
+      try {
+        const res = await (window as any).api.chatDb.pasteMessagesToTopic({ topicId, entries })
+        return res?.ok === true ? { ok: true } : { ok: false, err: JSON.stringify(res) }
+      } catch (error) {
+        return { ok: false, err: error instanceof Error ? error.message : String(error) }
+      }
+    }, seed)
+    expect(seeded.ok, `seed failed: ${(seeded as any).err}`).toBe(true)
+
+    let relaunched: Awaited<ReturnType<typeof relaunchSameProfile>> | null = null
+    try {
+      await closeElectronWithExactCleanup(userDataDir, {
+        close: () => electronApp.close(),
+        findExactProcesses: findProcessesByUserDataDir,
+        terminateExactProcesses: (profileDir) => terminateProcessesByUserDataDir(profileDir, null)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+
+      // prepareComposer: false is the whole point: no click, no key, no
+      // expansion helper runs before the startup state is observed.
+      relaunched = await relaunchSameProfile({ userDataDir, ownedTmpRoot, mockPort, prepareComposer: false })
+      const rpage = relaunched.page
+      await rpage.waitForFunction(
+        () => {
+          const s = (window as any).store.getState()
+          const topicId = s.messages?.currentTopicId
+          return (s.messages?.messageIdsByTopic?.[topicId] ?? []).length >= 2
+        },
+        { timeout: 30000 }
+      )
+      const rIsland = rpage.locator(ISLAND_SELECTOR)
+      const rTextarea = rpage.locator(TEXTAREA_SELECTOR).first()
+
+      // Restored non-empty topic settles collapsed, and the real textarea owns
+      // focus with no pointer/keyboard interaction at all.
+      await expect(rIsland).toHaveClass(/is-collapsed/)
+      await expect(rTextarea).toBeFocused()
+      await expect(rTextarea).toHaveValue('')
+
+      // First native character: kept, and only then the plate expands.
+      await rpage.keyboard.type('h')
+      await expect(rIsland).not.toHaveClass(/is-collapsed/)
+      await expect(rTextarea).toHaveValue('h')
+
+      // Collapsed Space/Enter only summon the island; the draft survives.
+      for (const key of [' ', 'Enter'] as const) {
+        await rpage.keyboard.press('Escape')
+        await expect(rIsland).toHaveClass(/is-collapsed/)
+        await rpage.keyboard.press(key)
+        await expect(rIsland).not.toHaveClass(/is-collapsed/)
+        await expect(rTextarea).toHaveValue('h')
+      }
+
+      // Typing continues after a collapse without any re-focus step.
+      await rpage.keyboard.press('Escape')
+      await rpage.keyboard.type('i')
+      await expect(rTextarea).toHaveValue('hi')
+    } finally {
+      if (relaunched) {
+        await closeElectronWithExactCleanup(userDataDir, {
+          close: () => relaunched!.app.close(),
+          findExactProcesses: findProcessesByUserDataDir,
+          terminateExactProcesses: (profileDir) => terminateProcessesByUserDataDir(profileDir, null)
+        })
+      }
+    }
   })
 })

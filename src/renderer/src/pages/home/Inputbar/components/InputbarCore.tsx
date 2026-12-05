@@ -86,6 +86,8 @@ export interface InputbarCoreProps {
   // Dual-mode Dynamic Island state (controlled when provided; defaults to expanded)
   expanded?: boolean
   onExpandedChange?: (expanded: boolean) => void
+  // Session/island readiness: one startup focus preparation may run when true.
+  focusPreparationReady?: boolean
 }
 
 const CAPSULE_HOVER_WIDTH_PX = 136
@@ -119,7 +121,8 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   pinnedContent,
   topRightOverlay,
   expanded,
-  onExpandedChange
+  onExpandedChange,
+  focusPreparationReady
 }) => {
   const config = useMemo(() => getInputbarConfig(scope), [scope])
   const { files } = useInputbarToolsState()
@@ -156,6 +159,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   } = useInputbarIsland({
     expanded,
     onExpandedChange,
+    focusPreparationReady,
     focusTextarea,
     resizeTextArea,
     islandRef,

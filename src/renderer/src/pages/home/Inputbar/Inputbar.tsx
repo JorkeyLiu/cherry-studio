@@ -150,7 +150,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   const generating = useTopicGenerating(topic)
   const loadedTopicMessages = useLoadedTopicMessages(topic.id)
   const [isExpanded, setIsExpanded] = useState(false)
-  const settledTopicIdRef = useRef<string | null>(null)
+  const [settledTopicId, setSettledTopicId] = useState<string | null>(null)
   // Latest topic id for the stale-send collapse guard: render-time sync
   // (same pattern as useInputbarIsland isExpandedRef), so the accepted
   // branch below reads the topic current at settle time, not send time.
@@ -435,20 +435,20 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   }, [addNewTopic])
 
   useEffect(() => {
-    if (settledTopicIdRef.current === topic.id) return
+    if (settledTopicId === topic.id) return
     if (loadedTopicMessages === undefined) {
       // Wait for SQLite load before settling expanded state so non-empty
       // topics do not flash expanded on switch.
       setIsExpanded(false)
       return
     }
-    settledTopicIdRef.current = topic.id
+    setSettledTopicId(topic.id)
     const isEmptyTopic = loadedTopicMessages.length === 0
     setIsExpanded(isEmptyTopic)
     if (isEmptyTopic && !document.querySelector('.topview-fullscreen-container')) {
       requestAnimationFrame(() => focusTextarea())
     }
-  }, [topic.id, loadedTopicMessages, focusTextarea])
+  }, [topic.id, loadedTopicMessages, focusTextarea, settledTopicId])
 
   // TODO: Just use assistant.knowledge_bases as selectedKnowledgeBases. context state is overdesigned.
   useEffect(() => {
@@ -528,6 +528,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
       topContent={topContent}
       expanded={isExpanded}
       onExpandedChange={setIsExpanded}
+      focusPreparationReady={settledTopicId === topic.id}
     />
   )
 }
