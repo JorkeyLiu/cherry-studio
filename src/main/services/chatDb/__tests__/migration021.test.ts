@@ -98,9 +98,9 @@ function appliedKeys(): string[] {
 
 describe('021_topic_segment_single_membership', () => {
   it('is registered last and only adds the unique index (no repair, no rewrite)', () => {
-    expect(MIGRATIONS.length).toBe(21)
-    expect(MIGRATIONS[20].key).toBe(MIGRATION_KEY)
-    const joined = MIGRATIONS[20].sql.join(' ')
+    expect(MIGRATIONS.length).toBe(11)
+    expect(MIGRATIONS[10].key).toBe(MIGRATION_KEY)
+    const joined = MIGRATIONS[10].sql.join(' ')
     expect(joined).toContain(TOPIC_SEGMENT_MESSAGES_MESSAGE_ID_UNIQ_INDEX)
     expect(joined).toContain('CREATE UNIQUE INDEX')
     // No repair: no membership/segment/message row is ever rewritten or removed.
@@ -113,7 +113,7 @@ describe('021_topic_segment_single_membership', () => {
 
   it('fresh DB: unique index exists beside the legacy lookup index; raw double-filing fails at SQL level', () => {
     const db = drizzle(sqlite, { schema })
-    expect(runMigrations(db as never, sqlite)).toBe(21)
+    expect(runMigrations(db as never, sqlite)).toBe(11)
 
     const names = indexNames()
     expect(names).toContain(TOPIC_SEGMENT_MESSAGES_MESSAGE_ID_UNIQ_INDEX)
@@ -147,7 +147,7 @@ describe('021_topic_segment_single_membership', () => {
 
   it('overlap DB: preflight fails closed — unrecorded, untouched, never repaired', () => {
     const db = drizzle(sqlite, { schema })
-    expect(runMigrations(db as never, sqlite)).toBe(21)
+    expect(runMigrations(db as never, sqlite)).toBe(11)
 
     const agg = new ChatDbAggregateService(db as never, sqlite)
     const topicId = 't-m021-overlap'
@@ -197,7 +197,7 @@ describe('021_topic_segment_single_membership', () => {
 
   it('clean DB re-run is a no-op', () => {
     const db = drizzle(sqlite, { schema })
-    expect(runMigrations(db as never, sqlite)).toBe(21)
+    expect(runMigrations(db as never, sqlite)).toBe(11)
     expect(runMigrations(drizzle(sqlite, { schema }) as never, sqlite)).toBe(0)
   })
 })

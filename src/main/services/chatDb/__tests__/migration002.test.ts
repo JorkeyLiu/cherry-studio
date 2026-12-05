@@ -359,7 +359,7 @@ describe('Migration 002', () => {
       const db = wrapDrizzle(sqlite)
 
       const count = runMigrations(db, sqlite)
-      expect(count).toBe(21)
+      expect(count).toBe(11)
 
       const tables = getTableNames(sqlite)
       expect(tables).toContain('migration_state')
@@ -494,11 +494,11 @@ describe('Migration 002', () => {
 
       insert001Data(sqlite)
 
-      // 001 is already baselined in migration_state above, so runMigrations applies the remaining 002–021 (20 migrations).
+      // 001 is already baselined in migration_state above, so runMigrations applies the remaining 002–004 and 015–021 (10 migrations).
       // Apply 002 (+003 … +021 — all pending)
       const db2 = wrapDrizzle(sqlite)
       const count = runMigrations(db2, sqlite)
-      expect(count).toBe(20)
+      expect(count).toBe(10)
 
       // Verify topic data survived
       const topic = sqlite.prepare('SELECT * FROM topics WHERE id = ?').get('topic-1') as Record<string, unknown>
@@ -880,7 +880,7 @@ describe('Migration 002', () => {
       const db = wrapDrizzle(sqlite)
 
       const first = runMigrations(db, sqlite)
-      expect(first).toBe(21)
+      expect(first).toBe(11)
 
       const second = runMigrations(db, sqlite)
       expect(second).toBe(0)
@@ -958,29 +958,19 @@ describe('Migration 002', () => {
   // =========================================================================
 
   describe('Migration registry', () => {
-    it('should have exactly twenty-one migrations', () => {
-      expect(MIGRATIONS).toHaveLength(21)
+    it('should have exactly eleven migrations', () => {
+      expect(MIGRATIONS).toHaveLength(11)
       expect(MIGRATIONS[0].key).toBe('001_initial_schema')
       expect(MIGRATIONS[1].key).toBe('002_corrective_schema')
       expect(MIGRATIONS[2].key).toBe('003_fts5_normalized_search')
       expect(MIGRATIONS[3].key).toBe('004_fts_rowid_identity')
-      expect(MIGRATIONS[4].key).toBe('005_sync_metadata')
-      expect(MIGRATIONS[5].key).toBe('006_sync_field_merge')
-      expect(MIGRATIONS[6].key).toBe('007_sync_pairing_trust')
-      expect(MIGRATIONS[7].key).toBe('008_sync_channel_reset')
-      expect(MIGRATIONS[8].key).toBe('009_sync_membership_clock')
-      expect(MIGRATIONS[9].key).toBe('010_sync_parent_order_frame')
-      expect(MIGRATIONS[10].key).toBe('011_sync_parent_order_frame_parent_id_unbounded')
-      expect(MIGRATIONS[11].key).toBe('012_sync_frame_high_water')
-      expect(MIGRATIONS[12].key).toBe('013_sync_stable_replace_register')
-      expect(MIGRATIONS[13].key).toBe('014_sync_resend_attempt')
-      expect(MIGRATIONS[14].key).toBe('015_thinking_block_order_repair')
-      expect(MIGRATIONS[15].key).toBe('016_topic_branches')
-      expect(MIGRATIONS[16].key).toBe('017_cleanup_route_message_overlay')
-      expect(MIGRATIONS[17].key).toBe('018_topic_references')
-      expect(MIGRATIONS[18].key).toBe('019_retire_segment_fold')
-      expect(MIGRATIONS[19].key).toBe('020_topic_segment_header_identity')
-      expect(MIGRATIONS[20].key).toBe('021_topic_segment_single_membership')
+      expect(MIGRATIONS[4].key).toBe('015_thinking_block_order_repair')
+      expect(MIGRATIONS[5].key).toBe('016_topic_branches')
+      expect(MIGRATIONS[6].key).toBe('017_cleanup_route_message_overlay')
+      expect(MIGRATIONS[7].key).toBe('018_topic_references')
+      expect(MIGRATIONS[8].key).toBe('019_retire_segment_fold')
+      expect(MIGRATIONS[9].key).toBe('020_topic_segment_header_identity')
+      expect(MIGRATIONS[10].key).toBe('021_topic_segment_single_membership')
     })
 
     it('002 should have SQL statements', () => {
@@ -1806,11 +1796,11 @@ describe('Migration 002 — duplicate file_references collapse', () => {
         JSON.stringify({ id: 'file-x', note: 'loser' })
       )
 
-    // 001 is already baselined in migration_state above, so runMigrations applies the remaining 002–021 (20 migrations).
+    // 001 is already baselined in migration_state above, so runMigrations applies the remaining 002–004 and 015–021 (10 migrations).
     // Apply 002 (+003 … +021 — all pending)
     const db = drizzle(sqlite, { schema })
     const count = runMigrations(db, sqlite)
-    expect(count).toBe(20)
+    expect(count).toBe(10)
 
     // Only one row should survive (ref-a has lower id lexicographically)
     const refs = sqlite.prepare('SELECT * FROM file_references').all() as Array<Record<string, unknown>>
@@ -1964,11 +1954,11 @@ describe('Migration 002 — multi-block file reference resolution', () => {
         JSON.stringify({ id: 'file-shared', note: 'high-meta-loses' })
       )
 
-    // 001 is already baselined in migration_state above, so runMigrations applies the remaining 002–021 (20 migrations).
+    // 001 is already baselined in migration_state above, so runMigrations applies the remaining 002–004 and 015–021 (10 migrations).
     // Apply 002 (+003 … +021 — all pending)
     const db = drizzle(sqlite, { schema })
     const count = runMigrations(db, sqlite)
-    expect(count).toBe(20)
+    expect(count).toBe(10)
 
     // Exactly one reference should survive
     const refs = sqlite.prepare('SELECT * FROM file_references').all() as Array<Record<string, unknown>>

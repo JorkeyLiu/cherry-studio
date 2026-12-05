@@ -198,7 +198,7 @@ resolveReferenceServingModel(canonicalId, snapshot, canonicalName?)
 - 不定义 SQLite schema、迁移 mechanics——由 [SQLite migration governance](../archived/sqlite-migration.md) 治理。
 - 不定义上下文锚点的详细有效性/默认/继承/修复策略——由 [Context window governance](./context-window.md) 治理。
 - 不定义投影完备性与权威意图的窗口/集合/闭包语义——由 [Projection Completeness and Authority Intents](./projection-completeness-authority.md) 治理。
-- 不定义同步收敛（基线/操作日志/帧合并/水位）——现状由 [Personal Multi-Device Sync](../work/multi-device-sync.md) 治理，目标由 [Sync Connection & Channel ADR](./sync-connection-channel.md) 与 [Sync Data Convergence ADR](./sync-data-convergence.md) 治理。
+- 不定义同步收敛（基线/操作日志/帧合并/水位）——个人多端同步能力与相应治理文档已整体移除，该域不再有当前或目标治理。
 - 不重复实现位置与调用链细节（见 `AGENTS.md` 与 `docs/architecture/architecture.md`）；不引入性能阈值、基线或容量策略。
 - 不维护模型 ID 清单或家族启发式；不以 dialect 存在性推断模型能力。
 

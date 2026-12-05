@@ -307,7 +307,7 @@ Renderer 门禁（§4.8）：话题内分支创建仅在自有（owned/mutable�
 - 上下文锚点的有效性/默认/继承/修复策略——[Context window governance](./context-window.md)。
 - 投影完备性（`loaded-projection`、窗口三元区分、稳定 ID 导航、调用者本地读取、请求本地覆盖）——[Projection Completeness and Authority Intents](./projection-completeness-authority.md)（PROJ-1…PROJ-12）。
 - 聊天视口定位——[Chat Viewport Position](./chat-viewport-position.md)（VIEWPORT-1…VIEWPORT-16）。
-- 同步收敛（基线/操作日志/帧合并/水位）——现状由 [Personal Multi-Device Sync](../work/multi-device-sync.md) 治理，目标由 [Sync Connection & Channel ADR](./sync-connection-channel.md) 与 [Sync Data Convergence ADR](./sync-data-convergence.md) 治理。
+- 同步收敛（基线/操作日志/帧合并/水位）——个人多端同步能力与相应治理文档已整体移除，该域不再有当前或目标治理。
 - 实现位置与调用链细节（见 `AGENTS.md` 与 `docs/architecture/architecture.md`）；性能阈值、基线与容量策略。
 
 此外：不做 merge/sync（用户已取消，分支与引用维持 local-only）；不做通用 owner 转移 API（仅 §5.3 目的特定迁移）；不为迁移新增 split 策略，不重定义上下文继承/视口语义；不重命名既有复制 API，单话题导出/导入与整库备份语义见 §7 唯一定义，不新增 sync 协议/发布/平台承诺，不建第二个路由/权限子系统，“复制”维持既有 fresh-ID 复制语义。

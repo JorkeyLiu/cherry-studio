@@ -381,22 +381,5 @@ export enum IpcChannel {
   ChatDb_ImportTopicData = 'chatdb:import-topic-data',
 
   // Phase 5 authoritative deletion propagation — Main → all renderers
-  ChatDb_TopicDeleted = 'chatdb:topic-deleted',
-
-  // Sync — explicit service connection + registration + hidden channel pairing (SYNC-CC-*)
-  Sync_GetConfig = 'sync:get-config',
-  Sync_SetConfig = 'sync:set-config',
-  Sync_GetStatus = 'sync:get-status',
-  Sync_Sync = 'sync:sync',
-  Sync_GetDeviceId = 'sync:get-device-id',
-  Sync_Connect = 'sync:connect',
-  Sync_Disconnect = 'sync:disconnect',
-  Sync_GetServiceStatus = 'sync:get-service-status',
-  Sync_GetDeviceCode = 'sync:get-device-code',
-  Sync_GetPairState = 'sync:get-pair-state',
-  Sync_RequestPairing = 'sync:request-pairing',
-  Sync_CancelPairing = 'sync:cancel-pairing',
-  Sync_AcceptPairing = 'sync:accept-pairing',
-  Sync_RejectPairing = 'sync:reject-pairing',
-  Sync_Unpair = 'sync:unpair'
+  ChatDb_TopicDeleted = 'chatdb:topic-deleted'
 }

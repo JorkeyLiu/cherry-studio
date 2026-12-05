@@ -534,24 +534,6 @@ const api = {
     getLogos: (sources: string[]): Promise<Record<string, string>> =>
       ipcRenderer.invoke(IpcChannel.ProviderLogo_GetLogos, sources)
   },
-  sync: {
-    getConfig: () => ipcRenderer.invoke(IpcChannel.Sync_GetConfig),
-    setConfig: (config: { endpoint?: string; token?: string; enabled?: boolean }) =>
-      ipcRenderer.invoke(IpcChannel.Sync_SetConfig, config),
-    getStatus: () => ipcRenderer.invoke(IpcChannel.Sync_GetStatus),
-    sync: () => ipcRenderer.invoke(IpcChannel.Sync_Sync),
-    getDeviceId: () => ipcRenderer.invoke(IpcChannel.Sync_GetDeviceId),
-    connect: () => ipcRenderer.invoke(IpcChannel.Sync_Connect),
-    disconnect: () => ipcRenderer.invoke(IpcChannel.Sync_Disconnect),
-    getServiceStatus: () => ipcRenderer.invoke(IpcChannel.Sync_GetServiceStatus),
-    getDeviceCode: () => ipcRenderer.invoke(IpcChannel.Sync_GetDeviceCode),
-    getPairState: () => ipcRenderer.invoke(IpcChannel.Sync_GetPairState),
-    requestPairing: (args: { targetCode: string }) => ipcRenderer.invoke(IpcChannel.Sync_RequestPairing, args),
-    cancelPairing: (args?: { requestId?: string }) => ipcRenderer.invoke(IpcChannel.Sync_CancelPairing, args),
-    acceptPairing: (requestId: string) => ipcRenderer.invoke(IpcChannel.Sync_AcceptPairing, { requestId }),
-    rejectPairing: (requestId: string) => ipcRenderer.invoke(IpcChannel.Sync_RejectPairing, { requestId }),
-    unpair: () => ipcRenderer.invoke(IpcChannel.Sync_Unpair)
-  },
   chatDb: {
     fetchMessages: (request: FetchMessagesRequest) => ipcRenderer.invoke(IpcChannel.ChatDb_FetchMessages, request),
     fetchMessagesWindow: (request: FetchMessagesWindowRequest) =>

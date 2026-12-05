@@ -42,7 +42,6 @@ vi.mock('../../SpanCacheService', () => ({
   spanCacheService: { cleanTopic: vi.fn().mockResolvedValue(undefined) }
 }))
 
-import { seedRegisteredAttachedSyncService } from '../../sync/__tests__/helpers/syncTestRegistration'
 import { chatDbService } from '..'
 import { ChatDbAggregateService } from '../ChatDbAggregateService'
 import { runMigrations } from '../migration'
@@ -167,7 +166,6 @@ describe('edit-mode undo restores messages and the inheritance boundaries the de
     dir = opened.dir
     ;(chatDbService as unknown as { sqlite: unknown }).sqlite = sqlite
     ;(chatDbService as unknown as { db: unknown }).db = db
-    seedRegisteredAttachedSyncService(configStore as never, db)
     agg = new ChatDbAggregateService(db, sqlite)
   })
   afterEach(() => {
@@ -473,7 +471,6 @@ describe('semantic commands hand over the same-transaction branch catalog', () =
     dir = opened.dir
     ;(chatDbService as unknown as { sqlite: unknown }).sqlite = sqlite
     ;(chatDbService as unknown as { db: unknown }).db = db
-    seedRegisteredAttachedSyncService(configStore as never, db)
     agg = new ChatDbAggregateService(db, sqlite)
   })
   afterEach(() => {

@@ -129,22 +129,12 @@ import {
   withMutationEffects
 } from '@shared/chatDb'
 import { elapsedMs, MAX_APPEND_DIAGNOSTIC_LOGS } from '@shared/diagnostics/sendTiming'
-import { isStableBlockStatus, isStableMessageStatus, isUnsupportedBlockForSync } from '@shared/sync'
-import { applyTopicSyncDefaults } from '@shared/sync'
 import type Database from 'better-sqlite3'
 import { and, eq } from 'drizzle-orm'
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 
 import { logMainDiagnostic } from '../diagnostics'
 import { spanCacheService } from '../SpanCacheService'
-import {
-  clearResendAttemptsForTopicInTx,
-  clearResendAttemptsInTx,
-  getResendAttemptInTx,
-  persistResendAttemptInTx,
-  type StoredResendAttempt
-} from '../sync/syncResendAttempt'
-import { SyncFrameError, syncService, type SyncTxExecutor } from '../sync/SyncService'
 import { OVERFLOW_REMOVE } from './domain/codec'
 import type {
   EntityPatchInput,
@@ -152,7 +142,6 @@ import type {
   MessageBlockData,
   MessageData,
   TopicBranchData,
-  TopicData,
   TopicReferenceData,
   TopicSegmentData
 } from './domain/types'
@@ -619,645 +608,6 @@ export class ChatDbAggregateService {
     return createRepositories(this.db)
   }
 
-  // =========================================================================
-  // Transaction-bound sync capture (LOCK-PERSONAL-005/006/010)
-  //
-  // Supported stable mutations enqueue their sync intent INSIDE the same
-  // aggregate Drizzle transaction via SyncService tx-bound helpers (no nested
-  // BEGIN). A throw rolls back the enclosing mutation — a committed row
-  // without durable outbox intent is impossible. Updates carry only
-  // intentional changed allowlisted fields + identity/immutable relation
-  // fields (never sortOrder); creates carry the full allowlisted set.
-  // After a successful commit the caller wakes automation via notifyEnqueued.
-  // =========================================================================
-
-  // =========================================================================
-  // Publisher-barrier quiescence gate (SYNC-DATA-026)
-  //
-  // While SyncService holds the publish barrier, every public aggregate
-  // mutation fails here — inside wrapResult so callers observe a truthful
-  // failure envelope — before any SQLite transaction opens. Chat rows and
-  // outbox intent therefore cannot commit under the barrier (the enclosing
-  // aggregate transaction never starts; tx-owned capture is never reached).
-  // Remote pull/apply internal writes never enter the aggregate. Supported
-  // tx-owned methods reach this gate through syncCtx(); all other mutating
-  // methods call it explicitly at entry. Reads never call it.
-  // =========================================================================
-
-  /**
-   * Capture context acquired OUTSIDE the aggregate tx (deviceId setup is
-   * idempotent). Fail-closed (LOCK-PERSONAL-006): when capture is enabled, an
-   * infrastructure failure acquiring the context throws (rolls back the
-   * enclosing mutation) instead of silently skipping capture (no silent loss).
-   * Disabled capture returns null (no intent). Callers record a durable
-   * visible capture failure outside the rolled-back tx before propagating.
-   *
-   * Publisher-barrier quiescence (SYNC-DATA-026) is enforced first: a held
-   * barrier throws SyncPublishBarrierError before any transaction opens.
-   */
-  private syncCtx(channel = 'chatDb'): { deviceId: string; ts: number } | null {
-    syncService.throwIfPublishBarrierHeld(channel)
-    let enabled = false
-    try {
-      enabled = syncService.isCaptureEnabled()
-    } catch (e) {
-      // Cannot prove disabled: fail closed with a durable record, then throw.
-      // A capture-error persistence failure (SyncCaptureError) preserves the
-      // original message and propagates instead of being swallowed.
-      try {
-        syncService.recordCaptureFailure(channel, e)
-      } catch (secondary) {
-        throw secondary instanceof Error ? secondary : new Error(String(secondary))
-      }
-      throw e instanceof Error ? e : new Error(String(e))
-    }
-    if (!enabled) return null
-    try {
-      // Fail closed (LOCK-PERSONAL-001/006): getDeviceId throws on any
-      // infrastructure failure (except proven pre-005 compatibility), so an
-      // enabled mutation cannot commit without durable device identity.
-      return { deviceId: syncService.getDeviceId(), ts: Date.now() }
-    } catch (e) {
-      try {
-        syncService.recordCaptureFailure(channel, e)
-      } catch (secondary) {
-        throw secondary instanceof Error ? secondary : new Error(String(secondary))
-      }
-      throw e instanceof Error ? e : new Error(String(e))
-    }
-  }
-
-  /** True for domain rejections that must never become capture failures. */
-  private isDomainRejection(e: unknown): boolean {
-    const name = e instanceof Error ? e.constructor.name : ''
-    return (
-      name === 'ChatDbConflictError' ||
-      name === 'ChatDbNotFoundError' ||
-      name === 'ChatDbValidationError' ||
-      (e instanceof Error && /belongs to topic|cannot reparent|Duplicate block ID/.test(e.message))
-    )
-  }
-
-  // =========================================================================
-  // Local-only resend attempt intent guards (SYNC-DATA-055 intent slice)
-  //
-  // While an intent is active for a message, writes for that message stay
-  // local-only: sync capture (outbox + frame ops) is suppressed in-tx and a
-  // supplied non-matching attempt id fails closed. The optional
-  // `resendAttemptId` carrier is Main-internal only in this slice — the
-  // renderer/preload/IPC contracts are untouched, so legacy callers pass
-  // nothing and proceed locally with suppression (full attempt propagation
-  // is deferred to the issuer unit). Ordinary messages without an intent
-  // are completely unaffected.
-  // =========================================================================
-
-  /**
-   * Normalize the optional Main-internal attempt carrier. Returns the
-   * supplied id when it is a non-empty string, otherwise undefined (legacy
-   * caller without attempt identity — allowed locally, sync-suppressed).
-   */
-  private resendAttemptOf(options?: { resendAttemptId?: string }): string | undefined {
-    const v = options?.resendAttemptId
-    return typeof v === 'string' && v.length > 0 ? v : undefined
-  }
-
-  /**
-   * Fail closed on a stale attempt BEFORE any SQLite write transaction
-   * opens. Reads intent rows with root-bound reads only (no write tx).
-   * Throws ChatDbConflictError when a supplied attempt id does not match
-   * the stored intent for any covered message, and when a supplied attempt
-   * arrives with no intent but a winning stable-replace register proves the
-   * attempt was already consumed (post-issuance duplicate — no second op).
-   * Legacy calls without an attempt id pass here and are sync-suppressed
-   * inside the tx.
-   */
-  private assertResendAttemptPreTx(messageIds: string[], attemptId?: string): void {
-    const ids = [...new Set(messageIds.filter((id) => typeof id === 'string' && id.length > 0))]
-    if (ids.length === 0) return
-    for (const mid of ids) {
-      let stored: StoredResendAttempt | null
-      try {
-        stored = getResendAttemptInTx(this.db as unknown as SyncTxExecutor, mid)
-      } catch {
-        // Intent infrastructure unreadable: fail closed — a write that
-        // cannot prove it is not stale must not commit.
-        throw new ChatDbConflictError(`resend attempt guard unreadable for message ${mid}`)
-      }
-      if (stored) {
-        if (attemptId !== undefined && attemptId !== stored.attemptId) {
-          throw new ChatDbConflictError(`resend attempt mismatch for message ${mid}: stale attempt`)
-        }
-        continue
-      }
-      if (attemptId === undefined) continue
-      // No intent but a supplied attempt: a winning register proves this
-      // attempt was already consumed by the issuer — stale duplicate, fail
-      // closed with no second op. Otherwise tolerate (bogus attempt on a
-      // never-resend message stays an ordinary write).
-      try {
-        const reg = (this.db as unknown as BetterSQLite3Database<typeof schema>)
-          .select()
-          .from(schema.syncStableReplaceRegister)
-          .where(eq(schema.syncStableReplaceRegister.messageId, mid))
-          .get()
-        if (reg) {
-          throw new ChatDbConflictError(`resend attempt consumed for message ${mid}: stale attempt`)
-        }
-      } catch (e) {
-        if (e instanceof ChatDbConflictError) throw e
-        if (e instanceof Error && /no such table/i.test(e.message)) continue
-        throw new ChatDbConflictError(`resend attempt guard unreadable for message ${mid}`)
-      }
-    }
-  }
-
-  /**
-   * Authoritative in-tx attempt check. Throws ChatDbConflictError (rolls
-   * back the enclosing mutation) on a stale supplied attempt — including a
-   * post-issuance duplicate proven by the winning register. Returns true
-   * when an intent covers the message (caller must suppress ordinary sync
-   * capture; the success-final paths may then try the stable_replace
-   * issuer, all other covered paths stay local-only).
-   */
-  private checkResendAttemptInTx(stx: SyncTxExecutor, messageId: string, attemptId?: string): boolean {
-    const stored = getResendAttemptInTx(stx, messageId)
-    if (stored) {
-      if (attemptId !== undefined && attemptId !== stored.attemptId) {
-        throw new ChatDbConflictError(`resend attempt mismatch for message ${messageId}: stale attempt`)
-      }
-      return true
-    }
-    if (attemptId === undefined) return false
-    let reg: unknown = null
-    try {
-      reg = (stx as unknown as BetterSQLite3Database<typeof schema>)
-        .select()
-        .from(schema.syncStableReplaceRegister)
-        .where(eq(schema.syncStableReplaceRegister.messageId, messageId))
-        .get()
-    } catch (e) {
-      if (e instanceof Error && /no such table/i.test(e.message)) return false
-      throw e instanceof Error ? e : new Error(String(e))
-    }
-    if (reg) {
-      throw new ChatDbConflictError(`resend attempt consumed for message ${messageId}: stale attempt`)
-    }
-    return false
-  }
-
-  /**
-   * Best-effort pre-tx parent resolution for block payloads: authoritative
-   * message ids for existing blocks plus wire-declared parents for creates.
-   * In-tx checks remain authoritative; this only enables the fail-closed
-   * guard before the write transaction opens.
-   */
-  private blockParentIdsPreTx(blocksJson: JsonObject[]): string[] {
-    const ids: string[] = []
-    if (blocksJson.length === 0) return ids
-    let repos: ChatDbRepositories | null = null
-    try {
-      repos = this.repos()
-    } catch {
-      return ids
-    }
-    for (const raw of blocksJson) {
-      if (!raw || typeof raw !== 'object') continue
-      const rec = raw as Record<string, unknown>
-      const bid = rec.id
-      const wireParent = rec.messageId
-      if (typeof wireParent === 'string' && wireParent.length > 0) ids.push(wireParent)
-      if (typeof bid !== 'string' || bid.length === 0 || !repos) continue
-      try {
-        const found = repos.blocks.getById(bid)
-        if (found.found) ids.push(found.data.messageId)
-      } catch {
-        // Best effort only — the in-tx check decides authoritatively.
-      }
-    }
-    return ids
-  }
-
-  /**
-   * Durable capture-failure record OUTSIDE a rolled-back aggregate tx
-   * (LOCK-PERSONAL-006/009): the chat mutation is already rolled back (no
-   * chat change committed); the sync_state failure write runs on the live
-   * connection outside that tx so it survives. Never throws. Skips domain
-   * rejections (foreign/no-op validation) which are not capture failures.
-   */
-  private recordSyncTxFailure(channel: string, ctx: { deviceId: string; ts: number } | null, e: unknown): void {
-    if (!ctx) return
-    if (this.isDomainRejection(e)) return
-    // Outside the rolled-back tx so the record survives. A persistence
-    // failure (SyncCaptureError, already carrying the original message) is
-    // logged and propagated — never swallowed — while the caller still throws
-    // so the rolled-back mutation never appears committed.
-    try {
-      syncService.recordCaptureFailure(channel, e)
-    } catch (secondary) {
-      const detail = secondary instanceof Error ? secondary.message : String(secondary)
-      loggerService
-        .withContext('ChatDbAggregate')
-        .error(`[recordSyncTxFailure] ${channel} persistence failed: ${detail}`)
-      throw secondary instanceof Error ? secondary : new Error(String(secondary))
-    }
-  }
-
-  private syncTopicPayload(data: TopicData): Record<string, unknown> {
-    const payload: Record<string, unknown> = {
-      id: data.id,
-      name: data.name,
-      assistantId: data.assistantId,
-      createdAt: data.createdAt,
-      updatedAt: data.updatedAt,
-      deletedAt: data.deletedAt
-    }
-    for (const k of ['pinned', 'prompt', 'isNameManuallyEdited'] as const) {
-      if (Object.prototype.hasOwnProperty.call(data.overflow ?? {}, k)) {
-        const v = data.overflow[k]
-        if (v !== undefined) payload[k] = v
-      }
-    }
-    // Canonical absent defaults (shared helper): pinned=false, prompt=null,
-    // isNameManuallyEdited=false. Explicit values including null preserved.
-    return applyTopicSyncDefaults(payload)
-  }
-
-  private syncMessagePayloadFull(data: MessageData): Record<string, unknown> {
-    return {
-      id: data.id,
-      topicId: data.topicId,
-      role: data.role,
-      content: data.content,
-      status: data.status,
-      askId: data.askId,
-      model: data.model,
-      modelId: data.modelId,
-      assistantId: data.assistantId,
-      createdAt: data.createdAt,
-      updatedAt: data.updatedAt,
-      sortOrder: data.sortOrder
-    }
-  }
-
-  private syncBlockPayloadFull(data: MessageBlockData): Record<string, unknown> {
-    return {
-      id: data.id,
-      messageId: data.messageId,
-      type: data.type,
-      content: data.content,
-      status: data.status,
-      createdAt: data.createdAt,
-      updatedAt: data.updatedAt,
-      sortOrder: data.sortOrder
-    }
-  }
-
-  /** Intentional message patch → sync field patch (allowlisted only, never identity/sortOrder). */
-  private syncMessagePatchPayload(
-    topicId: string,
-    messageId: string,
-    patch: Record<string, unknown>
-  ): Record<string, unknown> | null {
-    const allow = new Set([
-      'role',
-      'content',
-      'status',
-      'askId',
-      'model',
-      'modelId',
-      'assistantId',
-      'createdAt',
-      'updatedAt'
-    ])
-    const out: Record<string, unknown> = { id: messageId, topicId }
-    for (const [k, v] of Object.entries(patch)) {
-      if (k === 'overflow' || k === 'id' || k === 'topicId' || k === 'sortOrder') continue
-      if (!allow.has(k)) continue
-      if (v !== undefined) out[k] = v
-    }
-    return Object.keys(out).length > 2 ? out : null
-  }
-
-  /** Intentional block patch → sync field patch (allowlisted only, never identity/sortOrder). */
-  private syncBlockPatchPayload(
-    messageId: string,
-    blockId: string,
-    patch: Record<string, unknown>
-  ): Record<string, unknown> | null {
-    const allow = new Set(['type', 'content', 'status', 'createdAt', 'updatedAt'])
-    const out: Record<string, unknown> = { id: blockId, messageId }
-    for (const [k, v] of Object.entries(patch)) {
-      if (k === 'overflow' || k === 'id' || k === 'messageId' || k === 'sortOrder') continue
-      if (!allow.has(k)) continue
-      if (v !== undefined) out[k] = v
-    }
-    return Object.keys(out).length > 2 ? out : null
-  }
-
-  /**
-   * Direct parent closure inside the aggregate tx (bounded to the direct
-   * chain block→message→topic). Untracked but locally present parents are
-   * captured first with strictly earlier timestamps. Throws fail-closed when
-   * a required parent row is missing (rolls back the mutation).
-   */
-  private ensureTopicClosureInTx(tx: SyncTxExecutor, topicId: string, childTs: number, deviceId: string): void {
-    if (syncService.isTrackedEntityInTx(tx, 'topic', topicId)) return
-    const repos = createRepositories(tx as unknown as BetterSQLite3Database<typeof schema>)
-    const found = repos.topics.getById(topicId)
-    if (!found.found) throw new Error(`sync closure: topic ${topicId} missing in transaction`)
-    syncService.enqueueUpsertInTx(
-      tx,
-      'topic',
-      topicId,
-      this.syncTopicPayload(found.data),
-      Math.max(0, childTs - 2),
-      deviceId
-    )
-  }
-
-  private ensureMessageClosureInTx(tx: SyncTxExecutor, messageId: string, childTs: number, deviceId: string): void {
-    const repos = createRepositories(tx as unknown as BetterSQLite3Database<typeof schema>)
-    const mrow = repos.messages.getById(messageId)
-    if (!mrow.found) throw new Error(`sync closure: message ${messageId} missing in transaction`)
-    const topicId = mrow.data.topicId
-    if (!topicId) throw new Error(`sync closure: message ${messageId} has no topic`)
-    this.ensureTopicClosureInTx(tx, topicId, childTs, deviceId)
-    if (syncService.isTrackedEntityInTx(tx, 'message', messageId)) return
-    // Stable-checkpoint gate (LOCK-PERSONAL-004): a transient assistant
-    // parent (streaming/pending/processing/searching) must never be emitted
-    // through child closure. Fail closed — the enclosing mutation rolls back
-    // with a durable capture failure and is deferred until the parent reaches
-    // a stable checkpoint; the transient row itself is never synced and the
-    // child emits nothing (no cursor poisoning: no outbox row is written).
-    const full = repos.messages.getById(messageId)
-    if (!full.found) throw new Error(`sync closure: message ${messageId} missing in transaction`)
-    if (!isStableMessageStatus(full.data.status)) {
-      throw new Error(`sync closure: parent message ${messageId} transient (${String(full.data.status)}), defer`)
-    }
-    // Closure emits a snapshot for field-clock sync only; it must never
-    // fabricate a parent-membership clock for a pre-existing untracked parent.
-    // Membership is minted only by a true first creation in the SAME current
-    // transaction (see appendMessage/bulkAddBlocks) or by a transient→stable
-    // promotion's own same-tx stable upsert (see mintPromotionMembershipInTx);
-    // closure snapshots stay entity-only.
-    syncService.enqueueUpsertInTx(
-      tx,
-      'message',
-      messageId,
-      this.syncMessagePayloadFull(full.data),
-      Math.max(0, childTs - 1),
-      deviceId
-    )
-  }
-
-  private ensureBlockParentClosureInTx(tx: SyncTxExecutor, blockId: string, childTs: number, deviceId: string): void {
-    const repos = createRepositories(tx as unknown as BetterSQLite3Database<typeof schema>)
-    const brow = repos.blocks.getById(blockId)
-    if (!brow.found) throw new Error(`sync closure: block ${blockId} missing in transaction`)
-    this.ensureMessageClosureInTx(tx, brow.data.messageId, childTs, deviceId)
-  }
-
-  /**
-   * Unsupported structured/attachment-bearing block gate (LOCK-PERSONAL-004).
-   * A block whose canonical content lives in overflow (or whose type carries
-   * binary/structured canonical payload) is not fully representable in the
-   * allowlisted sync payload and must never emit a partial null-content
-   * shell. Returns true when the block must be skipped for sync (caller
-   * records a durable explicit unsupported outcome; no outbox row is
-   * written). Ordinary text blocks return false and keep syncing.
-   * No-op/foreign rows never reach this predicate (callers handle those as
-   * non-errors first).
-   */
-  private isUnsupportedBlock(data: MessageBlockData): boolean {
-    return isUnsupportedBlockForSync({ type: data.type, overflow: data.overflow })
-  }
-
-  /**
-   * Durable explicit unsupported-block outcome after a successful chat commit
-   * (LOCK-PERSONAL-004/006/009): the chat mutation stays committed; no
-   * partial outbox row was written; the skip is recorded via the existing
-   * capture-error mechanism (sync_state lastCaptureError + lastError) so it
-   * cannot disappear silently. Never throws: a persistence failure is logged
-   * (fail-closed observable) without rewriting the committed chat result.
-   */
-  private recordUnsupportedBlocksAfterCommit(channel: string, blockIds: ReadonlyArray<string>): void {
-    if (blockIds.length === 0) return
-    const ids = [...new Set(blockIds)].slice(0, 5).join(',')
-    try {
-      syncService.recordCaptureFailure(
-        channel,
-        new Error(`unsupported block(s) not representable for sync, skipped without partial payload: ${ids}`)
-      )
-    } catch (e) {
-      const detail = e instanceof Error ? e.message : String(e)
-      loggerService
-        .withContext('ChatDbAggregate')
-        .error(`[unsupportedBlock] ${channel} capture-error persistence failed: ${detail}`)
-    }
-  }
-
-  /**
-   * Promotion-time membership mint (same-tx first stable checkpoint): when a
-   * transient child becomes stable+supported via a trustworthy same-tx stable
-   * upsert, that upsert's real {timestamp, operationId} establishes the first
-   * membership clock. Same-parent re-promotion (stable→transient→stable)
-   * reuses the first tuple without re-minting; different-parent retained
-   * metadata fails closed via the existing conflict path (rolls back).
-   * Never guesses from createdAt/entityClock/fieldClock/current time.
-   */
-  private mintPromotionMembershipInTx(
-    tx: SyncTxExecutor,
-    childEntityType: 'message' | 'message_block',
-    childEntityId: string,
-    parentId: string,
-    timestamp: number,
-    operationId: string
-  ): void {
-    const existing = syncService.getMembershipClockInTx(tx, childEntityType, childEntityId)
-    if (!existing) {
-      syncService.setMembershipClockInTx(tx, childEntityType, childEntityId, parentId, timestamp, operationId)
-      return
-    }
-    if (existing.parentId !== parentId) {
-      // Different-parent retained metadata: fail closed (throws, rolls back).
-      syncService.setMembershipClockInTx(tx, childEntityType, childEntityId, parentId, timestamp, operationId)
-      return
-    }
-    // Same-parent re-promotion: reuse the first membership, no re-mint.
-  }
-
-  /**
-   * Stable-promotion descendant rescan (LOCK-PERSONAL-004): when a transient
-   * parent becomes stable, committed stable block descendants that were
-   * never tracked join the same stable checkpoint as entity-only evidence.
-   * Parent (topic/message) intent is already enqueued by the caller with an
-   * earlier timestamp, so per-block +1 offsets preserve parent-before-child
-   * order. Only stable + untracked + unexcluded + supported rows enqueue;
-   * transient rows never emit; unsupported structured/attachment-bearing rows
-   * never emit a partial shell (collected for a durable unsupported outcome).
-   * No-backfill boundary (009/SYNC-DATA-035): this rescan never mints
-   * parentMembershipClock, except for the narrow promotion-scoped supplement
-   * below. Sibling rows stable before the current tx began have no
-   * trustworthy creation source in this tx — versioning them with the
-   * current rescan op clock would be a guess (not createdAt,
-   * entityClock, fieldClock, or current time either). They stay
-   * entity-only/unversioned; only explicitly requested blocks (true-create
-   * or transient→stable promotion with pre-state evidence, via their own
-   * same-tx stable upsert clock) mint membership. A later single
-   * messageBlock try-refresh in the same tx therefore invalidates with 0 op
-   * while the user mutation succeeds when any included block lacks
-   * trustworthy membership. Throws fail-closed (rolls back the promotion) on
-   * infrastructure failure. Returns true when at least one descendant was
-   * captured.
-   *
-   * Promotion-scoped supplement: when `mintMissingSuccessMembership` is true
-   * (the same atomic tx minted an ordinary transient→success supported block
-   * promotion for this parent), ordinary `success` + supported siblings that
-   * are missing membership are captured AND versioned with their own same-tx
-   * upsert clock via mintPromotionMembershipInTx (existing clocks are never
-   * rewritten — insert-if-absent only; different-parent conflicts fail
-   * closed). Non-success terminals (error/paused), unsupported/compound
-   * rows, and rows that already carry a clock keep the entity-only/skip
-   * behavior above. Clone/reset/full-backfill/startup scans never set this
-   * flag.
-   */
-  private captureUntrackedStableBlocksInTx(
-    tx: SyncTxExecutor,
-    repos: ChatDbRepositories,
-    messageId: string,
-    baseTs: number,
-    deviceId: string,
-    excludeIds: ReadonlySet<string>,
-    unsupportedIds?: string[],
-    mintMissingSuccessMembership = false
-  ): boolean {
-    const siblings = repos.blocks.listByMessage(messageId)
-    let captured = false
-    let offset = 0
-    for (const b of siblings) {
-      if (excludeIds.has(b.id)) continue
-      if (!isStableBlockStatus(b.status)) continue
-      if (this.isUnsupportedBlock(b)) {
-        unsupportedIds?.push(b.id)
-        continue
-      }
-      // Unified promotion supplement: any sibling that already carries a
-      // membership clock is never rewritten and emits no extra outbox.
-      // Tracked-but-unversioned (entity clock/outbox without membership)
-      // stays skipped for ordinary rescan, but joins the supplement when
-      // this tx carries an ordinary transient→success supported promotion
-      // (same success + supported gate as the block-write supplement).
-      if (syncService.getMembershipClockInTx(tx, 'message_block', b.id)) continue
-      if (
-        syncService.isTrackedEntityInTx(tx, 'message_block', b.id) &&
-        (!mintMissingSuccessMembership || b.status !== 'success')
-      )
-        continue
-      // No-backfill: ordinary sibling rescan is entity-only only. Never mint
-      // membership from the rescan op clock for rows stable before this tx,
-      // unless this tx is a promotion-scoped supplement (see above).
-      const ts = Math.max(0, baseTs + offset + 1)
-      const opId = syncService.enqueueUpsertInTx(tx, 'message_block', b.id, this.syncBlockPayloadFull(b), ts, deviceId)
-      if (
-        mintMissingSuccessMembership &&
-        b.status === 'success' &&
-        !syncService.getMembershipClockInTx(tx, 'message_block', b.id)
-      ) {
-        this.mintPromotionMembershipInTx(tx, 'message_block', b.id, b.messageId, ts, opId)
-      }
-      offset += 1
-      captured = true
-    }
-    return captured
-  }
-
-  /**
-   * Promotion-scoped sibling supplement for block-write transactions that
-   * carry no descendant rescan (updateBlocks/updateSingleBlock): when the
-   * same atomic tx minted at least one ordinary transient→success supported
-   * block promotion under `parentMessageId`, every other ordinary `success`
-   * + supported sibling under the same parent that is missing membership is
-   * captured (full payload) AND versioned with its own same-tx upsert clock.
-   * Existing clocks are never rewritten (insert-if-absent only; a retained
-   * different-parent clock fails closed via mintPromotionMembershipInTx and
-   * rolls back the tx). Non-success terminals, transient rows, and
-   * unsupported/compound rows are skipped without any outbox row. Resend-
-   * covered parents stay local-only. Per-sibling +1 offsets off `baseTs`
-   * preserve parent-before-child order. Returns the number of supplemented
-   * siblings (0 when nothing qualified).
-   */
-  private backfillMissingSuccessSiblingMembershipInTx(
-    tx: SyncTxExecutor,
-    repos: ChatDbRepositories,
-    parentMessageId: string,
-    baseTs: number,
-    deviceId: string,
-    excludeIds: ReadonlySet<string>
-  ): number {
-    const siblings = repos.blocks.listByMessage(parentMessageId)
-    let supplemented = 0
-    for (const b of siblings) {
-      if (excludeIds.has(b.id)) continue
-      if (b.status !== 'success') continue
-      if (this.isUnsupportedBlock(b)) continue
-      if (syncService.getMembershipClockInTx(tx, 'message_block', b.id)) continue
-      const ts = Math.max(0, baseTs + supplemented + 1)
-      const opId = syncService.enqueueUpsertInTx(tx, 'message_block', b.id, this.syncBlockPayloadFull(b), ts, deviceId)
-      this.mintPromotionMembershipInTx(tx, 'message_block', b.id, parentMessageId, ts, opId)
-      supplemented += 1
-    }
-    return supplemented
-  }
-
-  /**
-   * Pre/post diff for full-object block writes: only actually changed
-   * allowlisted fields become sync intent (never sortOrder, never identity).
-   * Null (pre absent) means create — caller uses the full payload instead.
-   */
-  private diffBlockPayload(pre: MessageBlockData | null, post: MessageBlockData): Record<string, unknown> | null {
-    if (!pre) return this.syncBlockPayloadFull(post)
-    const out: Record<string, unknown> = { id: post.id, messageId: post.messageId }
-    for (const k of ['type', 'content', 'status', 'createdAt', 'updatedAt'] as const) {
-      const a = pre[k] ?? null
-      const b = post[k] ?? null
-      if (!Object.is(a, b) && JSON.stringify(a) !== JSON.stringify(b)) out[k] = post[k]
-    }
-    return Object.keys(out).length > 2 ? out : null
-  }
-
-  /** Pre/post diff for full-object message writes (same patch-only rule). */
-  private diffMessagePayload(pre: MessageData | null, post: MessageData): Record<string, unknown> | null {
-    if (!pre) return this.syncMessagePayloadFull(post)
-    const out: Record<string, unknown> = { id: post.id, topicId: post.topicId }
-    for (const k of [
-      'role',
-      'content',
-      'status',
-      'askId',
-      'model',
-      'modelId',
-      'assistantId',
-      'createdAt',
-      'updatedAt'
-    ] as const) {
-      const a = pre[k] ?? null
-      const b = post[k] ?? null
-      if (!Object.is(a, b) && JSON.stringify(a) !== JSON.stringify(b)) out[k] = post[k]
-    }
-    return Object.keys(out).length > 2 ? out : null
-  }
-
-  /**
-   * Stable-checkpoint gate for creation paths (LOCK-PERSONAL-004): user
-   * messages and independently stable non-assistant creations capture;
-   * assistant stubs capture only at stable success/error/paused checkpoints.
-   * Transient assistant rows are legitimate skips (no failure, no outbox).
-   */
-  private shouldCaptureMessageCreate(data: MessageData): boolean {
-    if (data.role !== 'assistant') return true
-    return isStableMessageStatus(data.status)
-  }
-
   // -------------------------------------------------------------------------
   // Block order helpers — deterministic thinking/main_text ordering
   //
@@ -1333,9 +683,9 @@ export class ChatDbAggregateService {
    * Rebuilds each message.blocks relationally.
    *
    * Pure read (LOCK-PERSONAL-001/006): a missing topic returns empty
-   * arrays without creating any topic row, so a read can never leave a
-   * hidden local topic without sync intent. Explicit creation stays on
-   * ensureTopic (transactional outbox); appendMessage ensures its parent.
+   * arrays without creating any topic row, so a read can never create a
+   * hidden local topic. Explicit creation stays on ensureTopic;
+   * appendMessage ensures its parent.
    */
   fetchMessages(topicId: string, branchId?: string | null): ChatDbResult<FetchMessagesResult> {
     return wrapResult(() => {
@@ -3049,17 +2399,13 @@ export class ChatDbAggregateService {
       }
       const validated = validateTopicDataImport(request.payload)
       const plan = planTopicDataImport(validated, request.assistantId, new Date().toISOString())
-      const ctx = this.syncCtxForTopic('importTopicData', plan.topic.id)
       // Fresh import recreates no history-reference edges (see NOTE below),
       // so the new topic alone is the affected set.
       importTopicDataStampIds = this.captureAffectedTopicIds([plan.topic.id])
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       let result: ImportTopicDataResponse
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           const writer = createImportWriter(tx as BetterSQLite3Database<typeof schema>)
 
           writer.insertTopics([plan.topic])
@@ -3071,97 +2417,6 @@ export class ChatDbAggregateService {
             writer.insertSegmentMembership(membership.segmentId, membership.messageIds)
           }
           writer.insertFileReferences(plan.fileReferences)
-
-          // NOTE: no history-reference relation is recreated. A referenced
-          // topic's prefix arrives fully materialized as ordinary main-owned
-          // rows in the payload, so the imported topic is independent,
-          // target-owned, and fully writable — with no live relationship and
-          // no foreign read-only permission.
-
-          // Transaction-bound sync intent (same atomic boundary as the
-          // cross-topic clone): fresh main-route messages/blocks enqueue
-          // full-state upserts with true-create-only membership;
-          // branch-owned rows emit nothing (local-only); transient /
-          // unsupported rows emit nothing so frames invalidate truthfully.
-          if (ctx) {
-            let tsOffset = 0
-            const nextTs = (): number => ctx.ts + tsOffset++
-            const created = repos.topics.getById(plan.topic.id)
-            if (!created.found) throw new Error(`importTopicData topic ${plan.topic.id} missing after insert`)
-            syncService.enqueueUpsertInTx(
-              stx,
-              'topic',
-              plan.topic.id,
-              this.syncTopicPayload(created.data),
-              Math.max(0, ctx.ts - 2),
-              ctx.deviceId
-            )
-            syncNotify = true
-            let hasNewInclusion = false
-            for (const m of plan.messages) {
-              if (m.branchId !== null) continue
-              const postRow = repos.messages.getById(m.id)
-              if (!postRow.found) throw new Error(`importTopicData message ${m.id} missing in transaction`)
-              if (!isStableMessageStatus(postRow.data.status)) continue
-              hasNewInclusion = true
-              if (!this.shouldCaptureMessageCreate(postRow.data)) continue
-              const opTs = nextTs()
-              this.ensureTopicClosureInTx(stx, plan.topic.id, opTs, ctx.deviceId)
-              const full = this.syncMessagePayloadFull(postRow.data)
-              delete full.sortOrder
-              const opId = syncService.enqueueUpsertInTx(stx, 'message', m.id, full, opTs, ctx.deviceId)
-              syncService.setMembershipClockInTx(stx, 'message', m.id, postRow.data.topicId, opTs, opId)
-              syncNotify = true
-            }
-            for (const blk of plan.blocks) {
-              const postBlk = repos.blocks.getById(blk.id)
-              if (!postBlk.found) throw new Error(`importTopicData block ${blk.id} missing in transaction`)
-              const parentMsg = repos.messages.getById(postBlk.data.messageId)
-              if (!parentMsg.found || !isStableMessageStatus(parentMsg.data.status)) continue
-              if ((parentMsg.data.branchId ?? null) !== null) continue
-              if (!isStableBlockStatus(postBlk.data.status)) continue
-              if (this.isUnsupportedBlock(postBlk.data)) {
-                unsupportedBlockIds.push(blk.id)
-                continue
-              }
-              const opTs = nextTs()
-              this.ensureBlockParentClosureInTx(stx, blk.id, opTs, ctx.deviceId)
-              const full = this.syncBlockPayloadFull(postBlk.data)
-              delete full.sortOrder
-              const opId = syncService.enqueueUpsertInTx(stx, 'message_block', blk.id, full, opTs, ctx.deviceId)
-              syncService.setMembershipClockInTx(stx, 'message_block', blk.id, postBlk.data.messageId, opTs, opId)
-              syncNotify = true
-            }
-            if (hasNewInclusion) {
-              if (
-                syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, plan.topic.id, ctx.deviceId) === 'refreshed'
-              ) {
-                syncNotify = true
-              }
-            }
-            for (const m of plan.messages) {
-              if (m.branchId !== null) continue
-              const postMsg = repos.messages.getById(m.id)
-              if (!postMsg.found) continue
-              if (!isStableMessageStatus(postMsg.data.status)) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', m.id)
-                continue
-              }
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, m.id, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          } else {
-            // Capture disabled: preserve existing truthful invalidation, no ops.
-            syncService.invalidateParentFrameInTx(stx, 'topicMessage', plan.topic.id)
-            {
-              const mids = new Set<string>()
-              for (const blk of plan.blocks) mids.add(blk.messageId)
-              for (const mid of mids) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-              }
-            }
-          }
 
           const created = repos.topics.getById(plan.topic.id)
           if (!created.found) throw new Error(`importTopicData topic ${plan.topic.id} missing in transaction`)
@@ -3175,11 +2430,8 @@ export class ChatDbAggregateService {
           }
         })
       } catch (e) {
-        this.recordSyncTxFailure('importTopicData', ctx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('importTopicData', unsupportedBlockIds)
       return result
     }, `importTopicData(assistant=${request?.assistantId})`)
     return this.stampMutationEffects(importTopicDataResult, importTopicDataStampIds, [
@@ -4287,17 +3539,10 @@ export class ChatDbAggregateService {
    * Write one remapped tree plan into the target topic inside the caller's
    * transaction, reusing the established creation patterns: per-owner ordered
    * message inserts, block upsert + file-reference sync, segment creation with
-   * remapped membership/header, and existing sync capture/frame refresh for
-   * newly included rows. Branch-owned rows stay local-only because the route
-   * context is null for a branch target, and reference-target topics stay
-   * local-only through `syncCtxForTopic`.
+   * remapped membership/header. Branch-owned rows and reference-target topics
+   * are written as plain local authority rows.
    */
-  private insertClipboardTreePlanInTx(
-    repos: ChatDbRepositories,
-    stx: SyncTxExecutor,
-    ctx: { deviceId: string; ts: number } | null,
-    plan: ClipboardTreeInsertPlan
-  ): { notify: boolean; unsupportedBlockIds: string[] } {
+  private insertClipboardTreePlanInTx(repos: ChatDbRepositories, plan: ClipboardTreeInsertPlan): void {
     // A captured forest is depth-valid only relative to its own source route; the
     // very same tree pasted under a deep target route can still overflow. Reject
     // before the first write of the whole transaction.
@@ -4322,79 +3567,6 @@ export class ChatDbAggregateService {
         repos.segments.setHeaderMessageId(segment.row.id, segment.row.headerMessageId ?? null)
       }
     }
-    const allRows = [...plan.rootRows, ...plan.branches.flatMap((entry) => entry.rows)]
-    const unsupportedBlockIds: string[] = []
-    let notify = false
-    if (ctx) {
-      let tsOffset = 0
-      const nextTs = (): number => ctx.ts + tsOffset++
-      let hasNewInclusion = false
-      for (const row of allRows) {
-        const post = repos.messages.getById(row.id)
-        if (!post.found) throw new Error(`clipboard tree insert message ${row.id} missing in transaction`)
-        // Branch-owned rows are local-only: they live on a generated branch and
-        // never mint message upsert intent or a membership clock. Only the block
-        // frame is marked dirty, mirroring importTopicData's branch skip.
-        if ((post.data.branchId ?? null) !== null) {
-          syncService.invalidateParentFrameInTx(stx, 'messageBlock', row.id)
-          continue
-        }
-        if (!isStableMessageStatus(post.data.status)) continue
-        hasNewInclusion = true
-        if (!this.shouldCaptureMessageCreate(post.data)) continue
-        const opTs = nextTs()
-        this.ensureTopicClosureInTx(stx, plan.targetTopicId, opTs, ctx.deviceId)
-        const full = this.syncMessagePayloadFull(post.data)
-        delete full.sortOrder
-        const opId = syncService.enqueueUpsertInTx(stx, 'message', row.id, full, opTs, ctx.deviceId)
-        syncService.setMembershipClockInTx(stx, 'message', row.id, post.data.topicId, opTs, opId)
-        notify = true
-      }
-      for (const block of plan.blocks) {
-        const postBlock = repos.blocks.getById(block.id)
-        if (!postBlock.found) throw new Error(`clipboard tree insert block ${block.id} missing in transaction`)
-        const parent = repos.messages.getById(postBlock.data.messageId)
-        if (!parent.found || !isStableMessageStatus(parent.data.status)) continue
-        if ((parent.data.branchId ?? null) !== null) {
-          syncService.invalidateParentFrameInTx(stx, 'messageBlock', parent.data.id)
-          continue
-        }
-        if (!isStableBlockStatus(postBlock.data.status)) continue
-        if (this.isUnsupportedBlock(postBlock.data)) {
-          unsupportedBlockIds.push(block.id)
-          continue
-        }
-        const opTs = nextTs()
-        this.ensureBlockParentClosureInTx(stx, block.id, opTs, ctx.deviceId)
-        const full = this.syncBlockPayloadFull(postBlock.data)
-        delete full.sortOrder
-        const opId = syncService.enqueueUpsertInTx(stx, 'message_block', block.id, full, opTs, ctx.deviceId)
-        syncService.setMembershipClockInTx(stx, 'message_block', block.id, postBlock.data.messageId, opTs, opId)
-        notify = true
-      }
-      if (hasNewInclusion) {
-        if (
-          syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, plan.targetTopicId, ctx.deviceId) === 'refreshed'
-        ) {
-          notify = true
-        }
-      }
-      for (const row of allRows) {
-        if ((row.branchId ?? null) !== null) {
-          syncService.invalidateParentFrameInTx(stx, 'messageBlock', row.id)
-          continue
-        }
-        if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, row.id, ctx.deviceId) === 'refreshed') {
-          notify = true
-        }
-      }
-    } else {
-      syncService.invalidateParentFrameInTx(stx, 'topicMessage', plan.targetTopicId)
-      for (const row of allRows) {
-        syncService.invalidateParentFrameInTx(stx, 'messageBlock', row.id)
-      }
-    }
-    return { notify, unsupportedBlockIds }
   }
   /**
    * Capture the complete authority preimage of one cut BEFORE any write.
@@ -4480,7 +3652,7 @@ export class ChatDbAggregateService {
    * Apply one captured cut inside the caller's transaction.
    *
    * Deletion reuses the bulk owned-row core (`deleteOwnedMessagesCoreInTx`:
-   * segment membership, boundary advance, frames, sync deletes), so a cut
+   * segment membership, boundary advance), so a cut
    * removes exactly the captured roots plus the OWNED rows of the included
    * branches — never an unselected dependent, never a cross-route row. The
    * returned removal additionally records the state the delete left behind,
@@ -4489,27 +3661,11 @@ export class ChatDbAggregateService {
   private applyClipboardTreeSourceRemovalInTx(
     repos: ChatDbRepositories,
     tx: unknown,
-    stx: SyncTxExecutor,
-    ctx: { deviceId: string; ts: number } | null,
     removal: ClipboardTreeSourceRemoval
-  ): { removal: ClipboardTreeSourceRemoval; notify: boolean } {
+  ): { removal: ClipboardTreeSourceRemoval } {
     const ownedMessageIds = removal.messages.map((row) => row.id)
-    const notifyRef = { value: false }
     const boundaries: InheritanceBoundarySnapshot[] = []
-    // Captured child-branch suffixes are local-only: their rows never entered
-    // the outbox, so their removal carries no delete intent even when the source
-    // route itself is syncable.
-    this.deleteOwnedMessagesCoreInTx(
-      tx,
-      repos,
-      stx,
-      ctx,
-      removal.topicId,
-      ownedMessageIds,
-      notifyRef,
-      boundaries,
-      removal.messages.filter((row) => (row.branchId ?? null) !== (removal.branchId ?? null)).map((row) => row.id)
-    )
+    this.deleteOwnedMessagesCoreInTx(tx, repos, removal.topicId, ownedMessageIds, boundaries)
     const segmentsAfter = removal.segments.map((segment): BranchHistorySegmentStateRow => {
       const live = repos.segments.getById(segment.id)
       if (!live.found) {
@@ -4527,7 +3683,7 @@ export class ChatDbAggregateService {
     if (removal.branches.length > 0) {
       repos.branches.deleteSubtreeRows(removal.branches.map((row) => row.id))
     }
-    return { removal: { ...removal, boundaries, segmentsAfter }, notify: notifyRef.value }
+    return { removal: { ...removal, boundaries, segmentsAfter } }
   }
 
   /**
@@ -4699,10 +3855,8 @@ export class ChatDbAggregateService {
   private removeClipboardTreeTargetInTx(
     repos: ChatDbRepositories,
     tx: unknown,
-    stx: SyncTxExecutor,
-    ctx: { deviceId: string; ts: number } | null,
     snapshot: ClipboardTreeSnapshot
-  ): { removedMessageIds: string[]; removedBranchIds: string[]; affectedFileIds: string[]; notify: boolean } {
+  ): { removedMessageIds: string[]; removedBranchIds: string[]; affectedFileIds: string[] } {
     const placement = snapshot.placement
     const topicId = placement.topicId
     const route = placement.branchId ?? null
@@ -4826,21 +3980,7 @@ export class ChatDbAggregateService {
       }
     }
     const affectedFileIds = collectAffectedFileIds(repos.fileRefs.listByMessages(recordedMessageIds))
-    const notifyRef = { value: false }
-    this.deleteOwnedMessagesCoreInTx(
-      tx,
-      repos,
-      stx,
-      ctx,
-      topicId,
-      recordedMessageIds,
-      notifyRef,
-      undefined,
-      recordedMessageIds.filter((id) => {
-        const owner = ownerByMessage.get(id) ?? null
-        return owner !== null && owner !== route
-      })
-    )
+    this.deleteOwnedMessagesCoreInTx(tx, repos, topicId, recordedMessageIds)
     if (recordedBranchIds.length > 0) {
       repos.branches.deleteSubtreeRows(recordedBranchIds)
     }
@@ -4851,8 +3991,7 @@ export class ChatDbAggregateService {
     return {
       removedMessageIds: recordedMessageIds,
       removedBranchIds: recordedBranchIds,
-      affectedFileIds,
-      notify: notifyRef.value
+      affectedFileIds
     }
   }
 
@@ -5577,16 +4716,10 @@ export class ChatDbAggregateService {
       pasteClipboardTreeStampIds = this.captureAffectedTopicIds(
         request.mode === 'cut' ? [targetTopicId, sourceTopicId] : [targetTopicId]
       )
-      const targetCtx = this.syncCtxForTopic('pasteClipboardTree', targetTopicId, targetRoute)
-      const sourceCtx =
-        request.mode === 'cut' ? this.syncCtxForTopic('pasteClipboardTree', sourceTopicId, sourceRoute) : null
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       let result: PasteClipboardTreeResponse
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           const targetTopic = repos.topics.getById(targetTopicId)
           if (!targetTopic.found) {
             throw new ChatDbNotFoundError(`Topic ${targetTopicId} does not exist`)
@@ -5651,17 +4784,14 @@ export class ChatDbAggregateService {
             nextOwnerMessageId: ownerStart[ownerIndex]?.id ?? null
           }
           const built = this.buildClipboardTreePlanFromPayload(repos, payload, targetTopicId, targetRoute, placement)
-          const insertedOutcome = this.insertClipboardTreePlanInTx(repos, stx, targetCtx, built.plan)
-          if (insertedOutcome.notify) syncNotify = true
-          unsupportedBlockIds.push(...insertedOutcome.unsupportedBlockIds)
+          this.insertClipboardTreePlanInTx(repos, built.plan)
           const inserted = this.buildClipboardTreeInsertedRowsInTx(repos, built.plan)
           let appliedRemoval: ClipboardTreeSourceRemoval | null = null
           let sourceFileIds: string[] = []
           if (capturedSource) {
-            const applied = this.applyClipboardTreeSourceRemovalInTx(repos, tx, stx, sourceCtx, capturedSource.removal)
+            const applied = this.applyClipboardTreeSourceRemovalInTx(repos, tx, capturedSource.removal)
             appliedRemoval = applied.removal
             sourceFileIds = capturedSource.affectedFileIds
-            if (applied.notify) syncNotify = true
           }
           // Target route delta: the root run this transaction placed. The wires
           // are the canonical rows of the same commit; ownership decides the
@@ -5712,11 +4842,8 @@ export class ChatDbAggregateService {
           }
         })
       } catch (e) {
-        this.recordSyncTxFailure('pasteClipboardTree', targetCtx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('pasteClipboardTree', unsupportedBlockIds)
       return result
     }, `pasteClipboardTree(${request.target.topicId}, ${request.payload.roots.length} roots, ${request.mode})`)
     return this.stampMutationEffects(pasteClipboardTreeResult, pasteClipboardTreeStampIds, [
@@ -5744,13 +4871,10 @@ export class ChatDbAggregateService {
       deleteClipboardTreeStampIds = this.captureAffectedTopicIds([request.topicId])
       const topicId = request.topicId
       const route = this.normalizeBranchId(request.branchId)
-      const sourceCtx = this.syncCtxForTopic('deleteClipboardTree', topicId, route)
-      let syncNotify = false
       let result: DeleteClipboardTreeResponse
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           const topic = repos.topics.getById(topicId)
           if (!topic.found) {
             throw new ChatDbNotFoundError(`Topic ${topicId} does not exist`)
@@ -5824,8 +4948,7 @@ export class ChatDbAggregateService {
             prevOwnerMessageId,
             nextOwnerMessageId
           }
-          const applied = this.applyClipboardTreeSourceRemovalInTx(repos, tx, stx, sourceCtx, capturedSource.removal)
-          if (applied.notify) syncNotify = true
+          const applied = this.applyClipboardTreeSourceRemovalInTx(repos, tx, capturedSource.removal)
           const deletedMessageIds = applied.removal.messages.map((row) => row.id)
           const deletedBranchIds = applied.removal.branches.map((row) => row.id)
           const snapshot: ClipboardTreeSnapshot = {
@@ -5849,10 +4972,8 @@ export class ChatDbAggregateService {
           }
         })
       } catch (e) {
-        this.recordSyncTxFailure('deleteClipboardTree', sourceCtx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
       return result
     }, `deleteClipboardTree(${request.topicId}, ${request.groupIds.length} groups)`)
     return this.stampMutationEffects(deleteClipboardTreeResult, deleteClipboardTreeStampIds, [
@@ -5885,24 +5006,16 @@ export class ChatDbAggregateService {
       replayClipboardTreeStampIds = this.captureAffectedTopicIds(
         sourceTopicId !== null ? [targetTopicId, sourceTopicId] : [targetTopicId]
       )
-      const sourceRoute = snapshot.sourceRemoved ? this.normalizeBranchId(snapshot.sourceRemoved.branchId) : null
-      const targetCtx = this.syncCtxForTopic('replayClipboardTree', targetTopicId, targetRoute)
-      const sourceCtx =
-        sourceTopicId !== null ? this.syncCtxForTopic('replayClipboardTree', sourceTopicId, sourceRoute) : null
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       let result: ReplayClipboardTreeResponse
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           const targetTopic = repos.topics.getById(targetTopicId)
           if (!targetTopic.found) {
             throw new ChatDbNotFoundError(`Topic ${targetTopicId} does not exist`)
           }
           if (request.direction === 'undo') {
-            const removed = this.removeClipboardTreeTargetInTx(repos, tx, stx, targetCtx, snapshot)
-            if (removed.notify) syncNotify = true
+            const removed = this.removeClipboardTreeTargetInTx(repos, tx, snapshot)
             let restored: { restoredMessageIds: string[]; restoredBranchIds: string[]; affectedFileIds: string[] } = {
               restoredMessageIds: [],
               restoredBranchIds: [],
@@ -5976,9 +5089,7 @@ export class ChatDbAggregateService {
           }
           const plan = this.buildClipboardTreePlanFromSnapshot(snapshot)
           plan.placement = { ...plan.placement, ownerIndex }
-          const insertedOutcome = this.insertClipboardTreePlanInTx(repos, stx, targetCtx, plan)
-          if (insertedOutcome.notify) syncNotify = true
-          unsupportedBlockIds.push(...insertedOutcome.unsupportedBlockIds)
+          this.insertClipboardTreePlanInTx(repos, plan)
           let sourceFileIds: string[] = []
           if (snapshot.sourceRemoved) {
             const sourceTopic = repos.topics.getById(snapshot.sourceRemoved.topicId)
@@ -5988,8 +5099,7 @@ export class ChatDbAggregateService {
             sourceFileIds = collectAffectedFileIds(
               repos.fileRefs.listByMessages(snapshot.sourceRemoved.messages.map((row) => row.id))
             )
-            const applied = this.applyClipboardTreeSourceRemovalInTx(repos, tx, stx, sourceCtx, snapshot.sourceRemoved)
-            if (applied.notify) syncNotify = true
+            this.applyClipboardTreeSourceRemovalInTx(repos, tx, snapshot.sourceRemoved)
           }
           // Projection deltas of THIS transaction: the target route's placed
           // root run (rows read back from the same commit) plus every route the
@@ -6030,11 +5140,8 @@ export class ChatDbAggregateService {
           }
         })
       } catch (e) {
-        this.recordSyncTxFailure('replayClipboardTree', targetCtx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('replayClipboardTree', unsupportedBlockIds)
       return result
     }, `replayClipboardTree(${request.direction} ${request.snapshot.mode})`)
     return this.stampMutationEffects(replayClipboardTreeResult, replayClipboardTreeStampIds, [
@@ -6409,14 +5516,10 @@ export class ChatDbAggregateService {
     const insertMessagesAfterAnchorResult = wrapResult(() => {
       insertMessagesAfterAnchorStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('insertMessagesAfterAnchor', topicId, route)
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       let result: InsertMessagesAfterAnchorResponse
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           // Validate topic exists
           const topic = repos.topics.getById(topicId)
@@ -6483,27 +5586,6 @@ export class ChatDbAggregateService {
           const existingPlans: Array<{ id: string; patch: Record<string, unknown> }> = []
           const phase4Plans: Array<{ blocks: MessageBlockData[]; harvest: boolean }> = []
           const allAffectedFileIds: string[] = []
-          // Pre-state snapshots for sync diffing (taken before any mutation in this tx).
-          const preMessageRows = new Map<string, MessageData>()
-          const preBlockRows = new Map<string, MessageBlockData>()
-          if (ctx) {
-            const seenMsg = new Set<string>()
-            for (const entry of entries) {
-              const mid = (entry.message as Record<string, unknown>).id as string
-              if (typeof mid === 'string' && mid.length > 0 && !seenMsg.has(mid)) {
-                seenMsg.add(mid)
-                const pre = repos.messages.getById(mid)
-                if (pre.found) preMessageRows.set(mid, { ...pre.data, overflow: { ...pre.data.overflow } })
-              }
-              for (const b of entry.blocks) {
-                const bid = (b as Record<string, unknown>).id as string
-                if (typeof bid === 'string' && bid.length > 0 && !preBlockRows.has(bid)) {
-                  const pre = repos.blocks.getById(bid)
-                  if (pre.found) preBlockRows.set(bid, { ...pre.data, overflow: { ...pre.data.overflow } })
-                }
-              }
-            }
-          }
 
           for (const entry of entries) {
             const messageData = wireToMessage(entry.message)
@@ -6620,198 +5702,6 @@ export class ChatDbAggregateService {
             this.syncFileReferences(repos, plan.blocks)
           }
 
-          // Transaction-bound sync intent (same atomic boundary). True-new
-          // stable messages/blocks enqueue full-state upserts with membership;
-          // existing rows enqueue allowlisted field diffs only with membership
-          // preserved (never backfilled); transient/unsupported emit nothing.
-          if (ctx) {
-            let tsOffset = 0
-            const nextTs = (): number => ctx.ts + tsOffset++
-            // Distinct message order (first occurrence) for deterministic parent-first timestamps.
-            const distinctMids: string[] = []
-            const seenMids = new Set<string>()
-            for (const entry of entries) {
-              const mid = (entry.message as Record<string, unknown>).id as string
-              if (typeof mid === 'string' && !seenMids.has(mid)) {
-                seenMids.add(mid)
-                distinctMids.push(mid)
-              }
-            }
-            let hasNewInclusion = false
-            let hasDemotion = false
-            for (const mid of distinctMids) {
-              const postRow = repos.messages.getById(mid)
-              if (!postRow.found) throw new Error(`insertMessagesAfterAnchor message ${mid} missing in transaction`)
-              const pre = preMessageRows.get(mid) ?? null
-              const isTrueCreate = !pre
-              const postStable = isStableMessageStatus(postRow.data.status)
-              const preStable = pre ? isStableMessageStatus(pre.status) : false
-              if (pre && preStable && !postStable) hasDemotion = true
-              if ((isTrueCreate && postStable) || (pre && !preStable && postStable)) hasNewInclusion = true
-              if (!postStable) continue
-              if (isTrueCreate) {
-                if (!this.shouldCaptureMessageCreate(postRow.data)) continue
-                const opTs = nextTs()
-                this.ensureTopicClosureInTx(stx, topicId, opTs, ctx.deviceId)
-                const full = this.syncMessagePayloadFull(postRow.data)
-                delete full.sortOrder
-                const opId = syncService.enqueueUpsertInTx(stx, 'message', mid, full, opTs, ctx.deviceId)
-                syncService.setMembershipClockInTx(stx, 'message', mid, postRow.data.topicId, opTs, opId)
-                syncNotify = true
-              } else {
-                const diff = this.diffMessagePayload(pre, postRow.data)
-                if (!diff) continue
-                delete diff.sortOrder
-                // Diff carries only allowlisted fields; empty diff means no op.
-                if (Object.keys(diff).length <= 2) continue
-                const opTs = nextTs()
-                this.ensureTopicClosureInTx(stx, topicId, opTs, ctx.deviceId)
-                syncService.enqueueUpsertInTx(stx, 'message', mid, diff, opTs, ctx.deviceId)
-                syncNotify = true
-              }
-            }
-            // Distinct blocks in original entry order for parent-first timestamps.
-            const distinctBids: string[] = []
-            const seenBids = new Set<string>()
-            for (const plan of phase4Plans) {
-              for (const blk of plan.blocks) {
-                if (!seenBids.has(blk.id)) {
-                  seenBids.add(blk.id)
-                  distinctBids.push(blk.id)
-                }
-              }
-            }
-            for (const bid of distinctBids) {
-              const postBlk = repos.blocks.getById(bid)
-              if (!postBlk.found) throw new Error(`insertMessagesAfterAnchor block ${bid} missing in transaction`)
-              // Blocks under a transient parent never ride the wire: skip
-              // without closure (closure would fail closed). The per-parent
-              // frame decision below invalidates the transient parent.
-              const parentMsg = repos.messages.getById(postBlk.data.messageId)
-              if (!parentMsg.found || !isStableMessageStatus(parentMsg.data.status)) continue
-              if (!isStableBlockStatus(postBlk.data.status)) continue
-              if (this.isUnsupportedBlock(postBlk.data)) {
-                unsupportedBlockIds.push(bid)
-                continue
-              }
-              const pre = preBlockRows.get(bid) ?? null
-              if (!pre) {
-                const opTs = nextTs()
-                this.ensureBlockParentClosureInTx(stx, bid, opTs, ctx.deviceId)
-                const full = this.syncBlockPayloadFull(postBlk.data)
-                delete full.sortOrder
-                const opId = syncService.enqueueUpsertInTx(stx, 'message_block', bid, full, opTs, ctx.deviceId)
-                syncService.setMembershipClockInTx(stx, 'message_block', bid, postBlk.data.messageId, opTs, opId)
-                syncNotify = true
-              } else {
-                if (postBlk.data.messageId !== pre.messageId) continue
-                const diff = this.diffBlockPayload(pre, postBlk.data)
-                if (!diff) continue
-                delete diff.sortOrder
-                if (Object.keys(diff).length <= 2) continue
-                const opTs = nextTs()
-                this.ensureBlockParentClosureInTx(stx, bid, opTs, ctx.deviceId)
-                syncService.enqueueUpsertInTx(stx, 'message_block', bid, diff, opTs, ctx.deviceId)
-                syncNotify = true
-              }
-            }
-            // Local parent order frames — exactly one topicMessage attempt
-            // when semantically required plus one per affected block parent
-            // where required. Pure stable→stable content patches advance
-            // nothing; inclusion/order changes use the existing try helpers
-            // (missing/excluded invalidates with 0 op, malformed rolls back).
-            if (hasDemotion) {
-              syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-              for (const mid of distinctMids) {
-                const pre = preMessageRows.get(mid)
-                const postRow = repos.messages.getById(mid)
-                const preStable = pre ? isStableMessageStatus(pre.status) : false
-                const postStable = postRow.found ? isStableMessageStatus(postRow.data.status) : false
-                if (pre && preStable && !postStable) {
-                  syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-                }
-              }
-            } else if (hasNewInclusion) {
-              if (syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, topicId, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-            // Per-parent block frames: newly included parents (even empty)
-            // plus any true-create or inclusion-transition block change.
-            const affectedParents = new Set<string>()
-            for (const mid of distinctMids) affectedParents.add(mid)
-            for (const bid of distinctBids) {
-              const pre = preBlockRows.get(bid)
-              const postBlk = repos.blocks.getById(bid)
-              if (pre) affectedParents.add(pre.messageId)
-              if (postBlk.found) affectedParents.add(postBlk.data.messageId)
-            }
-            for (const mid of affectedParents) {
-              const postMsg = repos.messages.getById(mid)
-              if (!postMsg.found) continue
-              const postStable = isStableMessageStatus(postMsg.data.status)
-              const pre = preMessageRows.get(mid) ?? null
-              const preStable = pre ? isStableMessageStatus(pre.status) : false
-              if (pre && preStable && !postStable) continue // already invalidated above
-              if (!postStable) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-                continue
-              }
-              const isNewlyIncludedParent = (!pre && postStable) || (!!pre && !preStable && postStable)
-              let needsBlockFrame = isNewlyIncludedParent
-              if (!needsBlockFrame) {
-                for (const bid of distinctBids) {
-                  const bPre = preBlockRows.get(bid)
-                  const bPost = repos.blocks.getById(bid)
-                  if (!bPost.found) continue
-                  // Scope to blocks currently under this parent.
-                  if (bPost.data.messageId !== mid && (!bPre || bPre.messageId !== mid)) continue
-                  if (!bPre) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  // Only blocks that belong to this parent transitionally.
-                  if (bPre.messageId !== mid && bPost.data.messageId !== mid) continue
-                  const preIncluded = isStableBlockStatus(bPre.status) && !this.isUnsupportedBlock(bPre)
-                  const postIncluded = isStableBlockStatus(bPost.data.status) && !this.isUnsupportedBlock(bPost.data)
-                  if (bPre.messageId !== bPost.data.messageId) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  if (preIncluded !== postIncluded) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  // Excluded true-create under this parent must invalidate.
-                  if (!postIncluded) {
-                    needsBlockFrame = true
-                    break
-                  }
-                }
-                // A true-create message with no blocks still needs its empty frame.
-                // Covered by isNewlyIncludedParent above.
-              }
-              if (!needsBlockFrame) continue
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, mid, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          } else {
-            // Capture disabled: preserve existing truthful invalidation, no ops.
-            syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-            {
-              const affectedMids = new Set<string>()
-              for (const plan of phase4Plans) {
-                for (const blk of plan.blocks) {
-                  affectedMids.add(blk.messageId)
-                }
-              }
-              for (const mid of affectedMids) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-              }
-            }
-          }
-
           const uniqueAffectedIds = [...new Set(allAffectedFileIds)].sort()
           const cleanup = buildFileCleanupResult(repos, uniqueAffectedIds)
           // Canonical authoritative insert payload: truly inserted rows only.
@@ -6860,11 +5750,8 @@ export class ChatDbAggregateService {
           }
         })
       } catch (e) {
-        this.recordSyncTxFailure('insertMessagesAfterAnchor', ctx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('insertMessagesAfterAnchor', unsupportedBlockIds)
       return result
     }, `insertMessagesAfterAnchor(${topicId}, ${afterMessageId}, ${entries.length} entries)`)
     return this.stampMutationEffects(insertMessagesAfterAnchorResult, insertMessagesAfterAnchorStampIds, [
@@ -6921,8 +5808,8 @@ export class ChatDbAggregateService {
    * end), then inserts groups sequentially in request order with drift-free
    * offsets so multi-group restores preserve their pre-delete relation.
    * New message/block IDs must be truly new: any same-topic or cross-topic
-   * collision fails the whole transaction (no silent patch). Blocks upsert +
-   * file-ref sync + sync/frame capture reuse the established paste patterns.
+   * collision fails the whole transaction (no silent patch). Block upsert +
+   * file-reference sync reuse the established paste patterns.
    * Returns the typed batch insertion acknowledgment with exact final
    * committed canonical wires, flat ids, per-group stable placement, and the
    * Main-produced mutability delta (subset of actual inserted IDs).
@@ -6937,14 +5824,10 @@ export class ChatDbAggregateService {
     const insertMessageGroupsResult = wrapResult(() => {
       insertMessageGroupsStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('insertMessageGroups', topicId, route)
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       let result: InsertMessageGroupsResponse
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           const topic = repos.topics.getById(topicId)
           if (!topic.found) {
@@ -7106,19 +5989,6 @@ export class ChatDbAggregateService {
             planned.push({ messages, blocksPerMessage, flatBlocks, baseIndex })
           }
 
-          const preMessageRows = new Map<string, MessageData>()
-          const preBlockRows = new Map<string, MessageBlockData>()
-          if (ctx) {
-            for (const mid of seenNewIds) {
-              const pre = repos.messages.getById(mid)
-              if (pre.found) preMessageRows.set(mid, { ...pre.data, overflow: { ...pre.data.overflow } })
-            }
-            for (const bid of seenBlockIds) {
-              const pre = repos.blocks.getById(bid)
-              if (pre.found) preBlockRows.set(bid, { ...pre.data, overflow: { ...pre.data.overflow } })
-            }
-          }
-
           const flatEntriesInOrder: Array<{ message: JsonObject; blocks: JsonObject[] }> = []
           for (const g of groups) {
             const gg = g as unknown as { entries: Array<{ message: JsonObject; blocks: JsonObject[] }> }
@@ -7142,175 +6012,6 @@ export class ChatDbAggregateService {
             if (plan.flatBlocks.length === 0) continue
             repos.blocks.upsertMany(plan.flatBlocks)
             this.syncFileReferences(repos, plan.flatBlocks)
-          }
-
-          if (ctx) {
-            let tsOffset = 0
-            const nextTs = (): number => ctx.ts + tsOffset++
-            const distinctMids: string[] = []
-            const seenMids = new Set<string>()
-            for (const entry of flatEntriesInOrder) {
-              const mid = (entry.message as Record<string, unknown>).id as string
-              if (typeof mid === 'string' && !seenMids.has(mid)) {
-                seenMids.add(mid)
-                distinctMids.push(mid)
-              }
-            }
-            let hasNewInclusion = false
-            let hasDemotion = false
-            for (const mid of distinctMids) {
-              const postRow = repos.messages.getById(mid)
-              if (!postRow.found) throw new Error(`insertMessageGroups message ${mid} missing in transaction`)
-              const pre = preMessageRows.get(mid) ?? null
-              const isTrueCreate = !pre
-              const postStable = isStableMessageStatus(postRow.data.status)
-              const preStable = pre ? isStableMessageStatus(pre.status) : false
-              if (pre && preStable && !postStable) hasDemotion = true
-              if ((isTrueCreate && postStable) || (pre && !preStable && postStable)) hasNewInclusion = true
-              if (!postStable) continue
-              if (isTrueCreate) {
-                if (!this.shouldCaptureMessageCreate(postRow.data)) continue
-                const opTs = nextTs()
-                this.ensureTopicClosureInTx(stx, topicId, opTs, ctx.deviceId)
-                const full = this.syncMessagePayloadFull(postRow.data)
-                delete full.sortOrder
-                const opId = syncService.enqueueUpsertInTx(stx, 'message', mid, full, opTs, ctx.deviceId)
-                syncService.setMembershipClockInTx(stx, 'message', mid, postRow.data.topicId, opTs, opId)
-                syncNotify = true
-              } else {
-                const diff = this.diffMessagePayload(pre, postRow.data)
-                if (!diff) continue
-                delete diff.sortOrder
-                if (Object.keys(diff).length <= 2) continue
-                const opTs = nextTs()
-                this.ensureTopicClosureInTx(stx, topicId, opTs, ctx.deviceId)
-                syncService.enqueueUpsertInTx(stx, 'message', mid, diff, opTs, ctx.deviceId)
-                syncNotify = true
-              }
-            }
-            const distinctBids: string[] = []
-            const seenBids = new Set<string>()
-            for (const plan of planned) {
-              for (const blk of plan.flatBlocks) {
-                if (!seenBids.has(blk.id)) {
-                  seenBids.add(blk.id)
-                  distinctBids.push(blk.id)
-                }
-              }
-            }
-            for (const bid of distinctBids) {
-              const postBlk = repos.blocks.getById(bid)
-              if (!postBlk.found) throw new Error(`insertMessageGroups block ${bid} missing in transaction`)
-              const parentMsg = repos.messages.getById(postBlk.data.messageId)
-              if (!parentMsg.found || !isStableMessageStatus(parentMsg.data.status)) continue
-              if (!isStableBlockStatus(postBlk.data.status)) continue
-              if (this.isUnsupportedBlock(postBlk.data)) {
-                unsupportedBlockIds.push(bid)
-                continue
-              }
-              const pre = preBlockRows.get(bid) ?? null
-              if (!pre) {
-                const opTs = nextTs()
-                this.ensureBlockParentClosureInTx(stx, bid, opTs, ctx.deviceId)
-                const full = this.syncBlockPayloadFull(postBlk.data)
-                delete full.sortOrder
-                const opId = syncService.enqueueUpsertInTx(stx, 'message_block', bid, full, opTs, ctx.deviceId)
-                syncService.setMembershipClockInTx(stx, 'message_block', bid, postBlk.data.messageId, opTs, opId)
-                syncNotify = true
-              } else {
-                if (postBlk.data.messageId !== pre.messageId) continue
-                const diff = this.diffBlockPayload(pre, postBlk.data)
-                if (!diff) continue
-                delete diff.sortOrder
-                if (Object.keys(diff).length <= 2) continue
-                const opTs = nextTs()
-                this.ensureBlockParentClosureInTx(stx, bid, opTs, ctx.deviceId)
-                syncService.enqueueUpsertInTx(stx, 'message_block', bid, diff, opTs, ctx.deviceId)
-                syncNotify = true
-              }
-            }
-            if (hasDemotion) {
-              syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-              for (const mid of distinctMids) {
-                const pre = preMessageRows.get(mid)
-                const postRow = repos.messages.getById(mid)
-                const preStable = pre ? isStableMessageStatus(pre.status) : false
-                const postStable = postRow.found ? isStableMessageStatus(postRow.data.status) : false
-                if (pre && preStable && !postStable) {
-                  syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-                }
-              }
-            } else if (hasNewInclusion) {
-              if (syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, topicId, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-            const affectedParents = new Set<string>()
-            for (const mid of distinctMids) affectedParents.add(mid)
-            for (const bid of distinctBids) {
-              const pre = preBlockRows.get(bid)
-              const postBlk = repos.blocks.getById(bid)
-              if (pre) affectedParents.add(pre.messageId)
-              if (postBlk.found) affectedParents.add(postBlk.data.messageId)
-            }
-            for (const mid of affectedParents) {
-              const postMsg = repos.messages.getById(mid)
-              if (!postMsg.found) continue
-              const postStable = isStableMessageStatus(postMsg.data.status)
-              const pre = preMessageRows.get(mid) ?? null
-              const preStable = pre ? isStableMessageStatus(pre.status) : false
-              if (pre && preStable && !postStable) continue
-              if (!postStable) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-                continue
-              }
-              const isNewlyIncludedParent = (!pre && postStable) || (!!pre && !preStable && postStable)
-              let needsBlockFrame = isNewlyIncludedParent
-              if (!needsBlockFrame) {
-                for (const bid of distinctBids) {
-                  const bPre = preBlockRows.get(bid)
-                  const bPost = repos.blocks.getById(bid)
-                  if (!bPost.found) continue
-                  if (bPost.data.messageId !== mid && (!bPre || bPre.messageId !== mid)) continue
-                  if (!bPre) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  if (bPre.messageId !== mid && bPost.data.messageId !== mid) continue
-                  const preIncluded = isStableBlockStatus(bPre.status) && !this.isUnsupportedBlock(bPre)
-                  const postIncluded = isStableBlockStatus(bPost.data.status) && !this.isUnsupportedBlock(bPost.data)
-                  if (bPre.messageId !== bPost.data.messageId) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  if (preIncluded !== postIncluded) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  if (!postIncluded) {
-                    needsBlockFrame = true
-                    break
-                  }
-                }
-              }
-              if (!needsBlockFrame) continue
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, mid, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          } else {
-            syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-            {
-              const affectedMids = new Set<string>()
-              for (const plan of planned) {
-                for (const blk of plan.flatBlocks) {
-                  affectedMids.add(blk.messageId)
-                }
-              }
-              for (const mid of affectedMids) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-              }
-            }
           }
 
           const cleanup = buildFileCleanupResult(repos, [])
@@ -7375,11 +6076,8 @@ export class ChatDbAggregateService {
           }
         })
       } catch (e) {
-        this.recordSyncTxFailure('insertMessageGroups', ctx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('insertMessageGroups', unsupportedBlockIds)
       return result
     }, `insertMessageGroups(${topicId}, ${groups.length} groups)`)
     return this.stampMutationEffects(insertMessageGroupsResult, insertMessageGroupsStampIds, [
@@ -7446,44 +6144,16 @@ export class ChatDbAggregateService {
    */
   ensureTopic(topicId: string, assistantId?: string, name?: string | null): ChatDbResult<null> {
     return wrapResult(() => {
-      const ctx = this.syncCtx('ensureTopic')
-      let notify = false
       let result: null
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          // Create-only gate (LOCK-PERSONAL-005): capture depends on actual
-          // pre-mutation row existence, not trackedness. An existing row —
-          // even untracked (pre-sync legacy data) — is a no-op: it emits no
-          // fresh full snapshot so a stale ensure can never overwrite newer
-          // remote field values. Only a row absent before this command is a
-          // true creation and emits the create-union payload.
-          const existedBefore = repos.topics.getById(topicId).found
           repos.topics.ensure(topicId, assistantId, name)
-          if (ctx && !existedBefore) {
-            const created = repos.topics.getById(topicId)
-            if (!created.found) throw new Error(`ensureTopic ${topicId} missing after ensure`)
-            syncService.enqueueUpsertInTx(
-              tx as unknown as SyncTxExecutor,
-              'topic',
-              topicId,
-              this.syncTopicPayload(created.data),
-              ctx.ts,
-              ctx.deviceId
-            )
-            notify = true
-            // New trustworthy topic creation: persist empty topicMessage frame with dedicated truthful clock
-            // and enqueue the matching order_frame op reusing that clock (SYNC-DATA-048, same tx).
-            // Existing/pre-010 observations must not be backfilled — only when actually newly created/captured here.
-            syncService.refreshTopicMessageFrameAndEnqueueInTx(tx as unknown as SyncTxExecutor, topicId, ctx.deviceId)
-          }
           return null
         })
       } catch (e) {
-        this.recordSyncTxFailure('ensureTopic', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `ensureTopic(${topicId})`)
   }
@@ -7545,27 +6215,13 @@ export class ChatDbAggregateService {
         convertDurationMs = elapsedMs(tConvert)
 
         const tTx = performance.now()
-        const resendAttemptId = this.resendAttemptOf(options)
-        // Stale-attempt fail-closed before any SQLite write transaction
-        // opens (existing-id overwrites of a resend message).
-        this.assertResendAttemptPreTx([messageData.id, ...this.blockParentIdsPreTx(blocksJson)], resendAttemptId)
-        const syncCtx = this.syncCtxForTopic('appendMessage', topicId, route)
         // appendMessage never mutates topic_references, so the post-commit
         // affected-topic union (stamped below) equals any pre-commit
         // snapshot. It is published only on success.
-        let syncNotify = false
-        const unsupportedBlockIds: string[] = []
         let txResult: { created: boolean }
         try {
           txResult = this.db.transaction((tx) => {
             const repos = createRepositories(tx)
-            const stx = tx as unknown as SyncTxExecutor
-
-            // Resend intent (SYNC-DATA-055): authoritative stale check —
-            // mismatch rolls back; a covered message stays local-only below.
-            const appendCovered = this.checkResendAttemptInTx(stx, messageData.id, resendAttemptId)
-
-            const trackedTopicBefore = syncCtx ? syncService.isTrackedEntityInTx(stx, 'topic', topicId) : true
             // Ensure topic exists
             repos.topics.ensure(topicId)
             // Natural creation authority guard: the addressed route must be
@@ -7575,8 +6231,7 @@ export class ChatDbAggregateService {
             // whose fork boundary is missing still resolves (shortened or
             // empty inherited history) so its owned suffix stays writable.
             // Main-route appends
-            // preserve existing success semantics on soft-deleted topics
-            // (frame maintenance covered by syncParentOrderFrame).
+            // preserve existing success semantics on soft-deleted topics.
             {
               const topicRow = repos.topics.getById(topicId)
               if (!topicRow.found) {
@@ -7594,9 +6249,6 @@ export class ChatDbAggregateService {
             // Check if message already exists
             const existing = repos.messages.getById(messageData.id)
             const messageExistedBefore = existing.found
-            const messagePre = existing.found
-              ? ({ ...existing.data, overflow: { ...existing.data.overflow } } as MessageData)
-              : null
             // Turn-level fold inheritance: a NEW row that joins an already
             // folded turn (a regenerated/added variant) is born folded, inside
             // this same transaction, so the turn never becomes half-folded.
@@ -7607,12 +6259,10 @@ export class ChatDbAggregateService {
             }
 
             if (existing.found) {
-              // Authoritative ownership guard (sync F1): an existing message ID
-              // owned by another topic or another route must not be mutated
-              // and must not emit sync capture. Reject before any
-              // message/block processing so the transaction aborts with zero
-              // entity mutation; the IPC hook only captures on success, so no
-              // outbox capture is emitted.
+              // Authoritative ownership guard: an existing message ID owned by
+              // another topic or another route must not be mutated. Reject
+              // before any message/block processing so the transaction aborts
+              // with zero entity mutation.
               if (existing.data.topicId !== topicId) {
                 throw new ChatDbConflictError(
                   `Message ${messageData.id} belongs to topic ${existing.data.topicId}, cannot reparent to ${topicId}`
@@ -7641,14 +6291,6 @@ export class ChatDbAggregateService {
               }
             }
 
-            // Pre-state snapshot for existing blocks (field-patch diffing).
-            const preBlockRows = new Map<string, MessageBlockData>()
-            if (syncCtx && blockDataList.length > 0) {
-              for (const block of blockDataList) {
-                const pre = repos.blocks.getById(block.id)
-                if (pre.found) preBlockRows.set(block.id, { ...pre.data, overflow: { ...pre.data.overflow } })
-              }
-            }
             // Upsert blocks (preserves existing order for existing blocks)
             if (blockDataList.length > 0) {
               repos.blocks.upsertMany(blockDataList)
@@ -7657,212 +6299,18 @@ export class ChatDbAggregateService {
               this.syncFileReferences(repos, blockDataList)
             }
 
-            // Transaction-bound sync intent (same atomic boundary). Stable
-            // checkpoint gate (LOCK-PERSONAL-004): transient assistant stubs
-            // (pending/processing/searching/streaming) are legitimate skips —
-            // no outbox, no failure. Unsupported structured/attachment blocks
+            // Stable checkpoint gate (LOCK-PERSONAL-004): transient assistant
+            // stubs (pending/processing/searching/streaming) are legitimate
+            // skips — no failure. Unsupported structured/attachment blocks
             // skip without a partial null-content shell (durable unsupported
             // outcome recorded after commit). User messages and stable
-            // creations capture; existing IDs emit intentional patches only
-            // (LOCK-PERSONAL-005). A throw rolls back the whole append; the
-            // outer catch records a durable capture failure outside the tx.
-            // Resend intent (SYNC-DATA-055): a covered message stays
-            // local-only — the row mutation above commits, no sync intent
-            // or frame op is minted here.
-            if (appendCovered) return { created: !messageExistedBefore }
-            if (syncCtx) {
-              const mrow = repos.messages.getById(messageData.id)
-              if (!mrow.found) throw new Error(`appendMessage message ${messageData.id} missing in transaction`)
-              const messageStable = this.shouldCaptureMessageCreate(mrow.data)
-              const postStableForFrameEarly = isStableMessageStatus(mrow.data.status)
-              const preStableForFrameEarly =
-                messageExistedBefore && messagePre ? isStableMessageStatus(messagePre.status) : false
-              if (!messageStable) {
-                if (preStableForFrameEarly && !postStableForFrameEarly) {
-                  // Stable→transient overwrite exclusion (SYNC-DATA-048
-                  // errata): transient status never rides the wire, so the
-                  // frame has no member-exclusion authority — invalidate
-                  // locally in the same tx with 0 frame op; the user
-                  // overwrite still succeeds and the candidate stays
-                  // truthful partial.
-                  syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-                  syncService.invalidateParentFrameInTx(stx, 'messageBlock', messageData.id)
-                }
-                return { created: !messageExistedBefore }
-              }
-              if (!trackedTopicBefore) {
-                const trow = repos.topics.getById(topicId)
-                if (!trow.found) throw new Error(`appendMessage topic ${topicId} missing in transaction`)
-                syncService.enqueueUpsertInTx(
-                  stx,
-                  'topic',
-                  topicId,
-                  this.syncTopicPayload(trow.data),
-                  Math.max(0, syncCtx.ts - 2),
-                  syncCtx.deviceId
-                )
-                syncNotify = true
-              }
-              if (!messageExistedBefore) {
-                const opId = syncService.enqueueUpsertInTx(
-                  stx,
-                  'message',
-                  messageData.id,
-                  this.syncMessagePayloadFull(mrow.data),
-                  syncCtx.ts,
-                  syncCtx.deviceId
-                )
-                syncService.setMembershipClockInTx(stx, 'message', messageData.id, mrow.data.topicId, syncCtx.ts, opId)
-                syncNotify = true
-              } else {
-                const patchPayload = this.diffMessagePayload(messagePre, mrow.data)
-                if (patchPayload) {
-                  syncService.enqueueUpsertInTx(
-                    stx,
-                    'message',
-                    messageData.id,
-                    patchPayload,
-                    syncCtx.ts,
-                    syncCtx.deviceId
-                  )
-                  syncNotify = true
-                }
-              }
-              for (let i = 0; i < blockDataList.length; i++) {
-                const bid = blockDataList[i].id
-                const brow = repos.blocks.getById(bid)
-                if (!brow.found) throw new Error(`appendMessage block ${bid} missing in transaction`)
-                if (!isStableBlockStatus(brow.data.status)) continue
-                if (this.isUnsupportedBlock(brow.data)) {
-                  unsupportedBlockIds.push(bid)
-                  continue
-                }
-                const pre = preBlockRows.get(bid) ?? null
-                if (!pre) {
-                  this.ensureBlockParentClosureInTx(stx, bid, syncCtx.ts + i + 1, syncCtx.deviceId)
-                  const opTs = syncCtx.ts + i + 1
-                  const opId = syncService.enqueueUpsertInTx(
-                    stx,
-                    'message_block',
-                    bid,
-                    this.syncBlockPayloadFull(brow.data),
-                    opTs,
-                    syncCtx.deviceId
-                  )
-                  syncService.setMembershipClockInTx(stx, 'message_block', bid, brow.data.messageId, opTs, opId)
-                  syncNotify = true
-                } else {
-                  if (brow.data.messageId !== pre.messageId) continue
-                  const blockPatch = this.diffBlockPayload(pre, brow.data)
-                  if (!blockPatch) continue
-                  this.ensureBlockParentClosureInTx(stx, bid, syncCtx.ts + i + 1, syncCtx.deviceId)
-                  syncService.enqueueUpsertInTx(
-                    stx,
-                    'message_block',
-                    bid,
-                    blockPatch,
-                    syncCtx.ts + i + 1,
-                    syncCtx.deviceId
-                  )
-                  syncNotify = true
-                }
-              }
-              // Local parent order frame (010) — inventory-inclusion gated (task 1).
-              // Refresh topicMessage only when message is newly included (true newly created stable message,
-              // or actual pre/post excluded→included transition). Existing stable→stable content edits must
-              // not advance topic frame and must not strictly require membership. New/included block changes
-              // still update only messageBlock as appropriate.
-              {
-                const postStableForFrame = isStableMessageStatus(mrow.data.status)
-                const preStableForFrame =
-                  messageExistedBefore && messagePre ? isStableMessageStatus(messagePre.status) : false
-                const isNewlyIncludedMsg =
-                  (!messageExistedBefore && postStableForFrame) ||
-                  (messageExistedBefore && !preStableForFrame && postStableForFrame)
-                const isStableToStableMsg = messageExistedBefore && preStableForFrame && postStableForFrame
-                if (isNewlyIncludedMsg) {
-                  const topicRow = repos.topics.getById(topicId)
-                  if (topicRow.found) {
-                    if (!messageExistedBefore) {
-                      if (syncService.refreshTopicMessageFrameAndEnqueueInTx(stx, topicId, syncCtx.deviceId)) {
-                        syncNotify = true
-                      }
-                    } else {
-                      if (
-                        syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, topicId, syncCtx.deviceId) ===
-                        'refreshed'
-                      ) {
-                        syncNotify = true
-                      }
-                    }
-                  }
-                  const parentMsg = repos.messages.getById(messageData.id)
-                  if (parentMsg.found && isStableMessageStatus(parentMsg.data.status)) {
-                    if (
-                      syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, messageData.id, syncCtx.deviceId) ===
-                      'refreshed'
-                    ) {
-                      syncNotify = true
-                    }
-                  } else if (parentMsg.found) {
-                    syncService.invalidateParentFrameInTx(stx, 'messageBlock', messageData.id)
-                  }
-                } else if (isStableToStableMsg) {
-                  // Stable→stable: do NOT advance topic frame; handle messageBlock only for new/included block changes
-                  let hasTrueCreateIncluded = false
-                  let hasBlockInclusionTransition = false
-                  for (const b of blockDataList) {
-                    const pre = preBlockRows.get(b.id) ?? null
-                    const postRow = repos.blocks.getById(b.id)
-                    if (!postRow.found) continue
-                    const postIncluded =
-                      isStableBlockStatus(postRow.data.status) && !this.isUnsupportedBlock(postRow.data)
-                    if (!pre) {
-                      if (postIncluded) hasTrueCreateIncluded = true
-                    } else {
-                      const preIncluded = isStableBlockStatus(pre.status) && !this.isUnsupportedBlock(pre)
-                      if (preIncluded !== postIncluded) hasBlockInclusionTransition = true
-                    }
-                  }
-                  if (hasTrueCreateIncluded && !hasBlockInclusionTransition) {
-                    const parentMsg = repos.messages.getById(messageData.id)
-                    if (parentMsg.found && isStableMessageStatus(parentMsg.data.status)) {
-                      if (
-                        syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, messageData.id, syncCtx.deviceId) ===
-                        'refreshed'
-                      ) {
-                        syncNotify = true
-                      }
-                    } else if (parentMsg.found) {
-                      syncService.invalidateParentFrameInTx(stx, 'messageBlock', messageData.id)
-                    }
-                  } else if (hasBlockInclusionTransition) {
-                    if (
-                      syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, messageData.id, syncCtx.deviceId) ===
-                      'refreshed'
-                    ) {
-                      syncNotify = true
-                    }
-                  }
-                } else if (messageExistedBefore && preStableForFrame && !postStableForFrame) {
-                  // Stable→transient overwrite exclusion via appendMessage
-                  // (SYNC-DATA-048 errata): transient status never rides the
-                  // wire, so no frame op is minted — invalidate locally in
-                  // the same tx; the overwrite still succeeds and the
-                  // candidate stays truthful partial.
-                  syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-                  syncService.invalidateParentFrameInTx(stx, 'messageBlock', messageData.id)
-                }
-              }
-            }
+            // creations are written; existing IDs take intentional patches
+            // only (LOCK-PERSONAL-005). A throw rolls back the whole append.
             return { created: !messageExistedBefore }
           })
         } catch (e) {
-          this.recordSyncTxFailure('appendMessage', syncCtx, e)
           throw e
         }
-        if (syncNotify) syncService.notifyEnqueued()
-        this.recordUnsupportedBlocksAfterCommit('appendMessage', unsupportedBlockIds)
         txDurationMs = elapsedMs(tTx)
         outcomeOk = true
         // Main-issued creation acknowledgment. The created flag is derived
@@ -7913,8 +6361,8 @@ export class ChatDbAggregateService {
    * Update a message by ID.
    * Missing target: no-op (returns success).
    * Identity/reparenting fields rejected at contract level.
-   * Supported stable field patches enqueue sync intent atomically in the
-   * same tx (field patch only; transient statuses skip capture, no failure).
+   * Supported stable field patches are applied atomically in the same tx
+   * (field patch only; transient statuses are skipped, no failure).
    *
    * Optional conditional usage mode (`options.usageCondition`, from the optional
    * user-prompt token estimate): the patch must be exactly `{usage}` and Main
@@ -7923,9 +6371,9 @@ export class ChatDbAggregateService {
    * yet, and its estimate source (MAIN_TEXT contents + FILE/IMAGE IDs) still
    * equals the renderer snapshot. Everything else is a successful no-op carrying
    * a rejection code, so an estimate that lost the race to an edit/resend/delete
-   * can never overwrite newer metadata. `usage` is not a synced field (not in the
-   * sync patch allowlist), so the conditional path skips the sync frame/rescan
-   * work entirely and emits nothing on rejection or apply.
+   * can never overwrite newer metadata. `usage` is display metadata, so the
+   * conditional path bypasses the plain patch path entirely and writes nothing
+   * on rejection or apply.
    */
   updateMessage(
     topicId: string,
@@ -7952,16 +6400,10 @@ export class ChatDbAggregateService {
       delete patch.branchId
       delete patch.sortOrder
 
-      const resendAttemptId = this.resendAttemptOf(options)
-      // Stale-attempt fail-closed before any SQLite write transaction opens.
-      this.assertResendAttemptPreTx([messageId], resendAttemptId)
-
       if (options?.usageCondition) {
         updateMessageKinds = null
         return this.applyConditionalUsageEstimate(topicId, messageId, patch, route, options.usageCondition)
       }
-
-      const ctx = this.syncCtxForTopic('updateMessage', topicId, route)
       // Empty patch (no mutable keys): no mutation intent; keep read-only.
       if (Object.keys(patch).filter((k) => k !== 'overflow').length === 0 && !patch.overflow) {
         updateMessageKinds = null
@@ -7969,13 +6411,10 @@ export class ChatDbAggregateService {
         messages.update(topicId, messageId, patch)
         return null
       }
-      let notify = false
       let result: null
-      const unsupportedBlockIds: string[] = []
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           // BRANCH-4 owner equality only (missing rows keep existing no-op
           // semantics): a row owned by another topic/route is a read-only
           // reference and rejects; owned rows stay mutable even when
@@ -7987,171 +6426,12 @@ export class ChatDbAggregateService {
             route,
             messageId
           )
-          // Resend intent (SYNC-DATA-055): authoritative stale check first —
-          // a mismatch (including post-issuance duplicates proven by the
-          // register) rolls back before any mutation commits; a covered
-          // message stays local-only below unless this success-final write
-          // consumes the intent via the stable_replace issuer.
-          const resendCovered = this.checkResendAttemptInTx(stx, messageId, resendAttemptId)
-          // Pre-state for the final-transition rule: only a transient→stable
-          // promotion of a never-tracked row creates full initial state.
-          // Pre-sync stable rows keep patch-only semantics (established).
-          const preRow = ctx ? repos.messages.getInTopic(messageId, topicId) : null
-          const preStable = preRow && preRow.found ? isStableMessageStatus(preRow.data.status) : true
           repos.messages.update(topicId, messageId, patch)
-          if (resendCovered) {
-            // Normal stable_replace issuer (SYNC-DATA-055 consume): only a
-            // success/error/paused-final write with a matching attempt and
-            // complete stable-supported post-state emits exactly one op in
-            // this tx and clears the intent. Transient/sent/legacy/
-            // unsupported/incomplete post-state stays local-only with the
-            // intent retained (0 op); any validator/membership/frame/clock
-            // error throws and rolls back with the intent retained and no op.
-            if (ctx && resendAttemptId !== undefined) {
-              const issue = syncService.tryIssueStableReplaceInTx(stx, {
-                messageId,
-                attemptId: resendAttemptId,
-                deviceId: ctx.deviceId
-              })
-              if (issue.issued) notify = true
-            }
-            return null
-          }
-          if (ctx) {
-            // Post-state proof inside the same tx: missing/foreign targets are
-            // repository no-ops or throws — only capture when the owned row
-            // survives with the requested topic. Frame inclusion transitions
-            // are evaluated regardless of stable capture outcome.
-            const row = repos.messages.getInTopic(messageId, topicId)
-            if (!row.found) {
-              // Message deleted/missing after patch: no frame maintenance (topic frame handled by delete path)
-              return null
-            }
-            const postStable = isStableMessageStatus(row.data.status)
-            // Inclusion transition handling (stable↔transient) with truthful membership gating.
-            // Entity-first order (F2): the messageBlock frame decision runs
-            // once per parent AFTER message/block entity upsert (entity-only
-            // rescan, never membership backfill per 009), so a pre-existing
-            // stable block lacking membership try-invalidates with 0 op while
-            // the user mutation succeeds (candidate truthful partial).
-            if (preStable && !postStable) {
-              // Stable→transient exclusion (SYNC-DATA-048 errata): transient
-              // status never rides the wire, so the frame has no
-              // member-exclusion authority — invalidate locally in the same
-              // tx with 0 frame op; the user edit still succeeds and the
-              // candidate stays truthful partial. Invalidate messageBlock
-              // because the parent is excluded.
-              syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-              syncService.invalidateParentFrameInTx(stx, 'messageBlock', messageId)
-              return null
-            }
-            const isPromotion = !preStable && postStable
-            if (!isPromotion) {
-              if (preStable && postStable) {
-                // Ordinary stable→stable content edits do not advance frames — skip frame maintenance
-              } else {
-                // Transient→transient: no frame
-                return null
-              }
-            }
-            if (!postStable) return null
-            this.ensureTopicClosureInTx(stx, topicId, ctx.ts, ctx.deviceId)
-            // Final-transition full state (LOCK-PERSONAL-004/005): a
-            // never-tracked row promoted from a transient stub by this very
-            // update creates its full initial state; all other cases stay
-            // patch-only.
-            const tracked = syncService.isTrackedEntityInTx(stx, 'message', messageId)
-            if (!tracked && !preStable) {
-              // Transient->stable promotion of a never-tracked row: this
-              // same-tx stable upsert is the first trustworthy sync operation
-              // for the child, so its real clock mints the first membership
-              // (same-parent re-promotion reuses, different-parent fails
-              // closed; never createdAt/entityClock/fieldClock/current time).
-              const msgOpId = syncService.enqueueUpsertInTx(
-                stx,
-                'message',
-                messageId,
-                this.syncMessagePayloadFull(row.data),
-                ctx.ts,
-                ctx.deviceId
-              )
-              this.mintPromotionMembershipInTx(stx, 'message', messageId, row.data.topicId, ctx.ts, msgOpId)
-              notify = true
-              // Promotion rescan: stable blocks committed with the transient
-              // stub (appendMessage skips all intent while transient) join this
-              // stable checkpoint parent-first as entity-only evidence (no
-              // membership backfill — pre-existing stable siblings stay
-              // unversioned/partial). Explicitly requested blocks mint via
-              // their own same-tx upsert clock in updateMessageAndBlocks.
-              // Fail closed on error.
-              // Unsupported structured/attachment descendants skip without a
-              // partial shell (durable outcome recorded after commit).
-              if (
-                this.captureUntrackedStableBlocksInTx(
-                  stx,
-                  repos,
-                  messageId,
-                  ctx.ts,
-                  ctx.deviceId,
-                  new Set<string>(),
-                  unsupportedBlockIds
-                )
-              ) {
-                notify = true
-              }
-            } else {
-              const payload = this.syncMessagePatchPayload(
-                topicId,
-                messageId,
-                patch as unknown as Record<string, unknown>
-              )
-              if (payload) {
-                syncService.enqueueUpsertInTx(stx, 'message', messageId, payload, ctx.ts, ctx.deviceId)
-                notify = true
-              }
-              // Deterministic rescan (LOCK-PERSONAL-004): every stable message
-              // capture re-checks all committed stable descendants against
-              // tracked/outbox state, even when the parent is already tracked.
-              // A prior partial backfill (fallback child failure) can never be
-              // silently abandoned — the next stable promotion retries the
-              // remainder. Fail closed on infrastructure error.
-              if (
-                this.captureUntrackedStableBlocksInTx(
-                  stx,
-                  repos,
-                  messageId,
-                  ctx.ts,
-                  ctx.deviceId,
-                  new Set<string>(),
-                  unsupportedBlockIds
-                )
-              ) {
-                notify = true
-              }
-            }
-            // Single per-parent frame decision AFTER all entity
-            // work (F2): promotion mints at most one topic frame and one
-            // messageBlock try-refresh; only complete trustworthy membership
-            // yields exactly 1 op, otherwise truthful invalidate with 0 op
-            // (ordinary rescan stays entity-only without membership backfill).
-            // Stable→stable edits mint nothing.
-            if (isPromotion) {
-              if (syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, topicId, ctx.deviceId) === 'refreshed') {
-                notify = true
-              }
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, messageId, ctx.deviceId) === 'refreshed') {
-                notify = true
-              }
-            }
-          }
           return null
         })
       } catch (e) {
-        this.recordSyncTxFailure('updateMessage', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('updateMessage', unsupportedBlockIds)
       return result
     }, `updateMessage(${topicId}, ${messageId})`)
     return this.stampMutationEffects(updateMessageResult, updateMessageStampIds, updateMessageKinds ?? [])
@@ -8167,10 +6447,8 @@ export class ChatDbAggregateService {
    * a rejection code without mutating anything; it never throws and never emits.
    *
    * The patch is exactly `{usage}`: the conditional mode is a display-metadata
-   * mode, not a general compare-and-swap. `usage` is not in the sync field
-   * allowlist, so this path deliberately bypasses the sync capture machinery —
-   * an applied usage write enqueues no operation (identical outcome to the
-   * ordinary path for a usage-only patch) and a rejected one can emit nothing.
+   * mode, not a general compare-and-swap. An applied usage write is an ordinary
+   * metadata write and a rejected one writes nothing at all.
    */
   private applyConditionalUsageEstimate(
     topicId: string,
@@ -8252,7 +6530,6 @@ export class ChatDbAggregateService {
       // authoritative message.blocks order before repository normalization;
       // writes without authoritative ordered list retain behavior.
       this.assignAuthoritativeBlockOrder(messageUpdatesJson, blockDataList)
-      const resendAttemptId = this.resendAttemptOf(options)
       // Stale-attempt fail-closed before any SQLite write transaction opens
       // (best-effort delete-parent resolution; authoritative check is in-tx).
       const deleteParentsPreTx: string[] = []
@@ -8264,27 +6541,14 @@ export class ChatDbAggregateService {
           // Best effort only.
         }
       }
-      this.assertResendAttemptPreTx(
-        [messageId, ...this.blockParentIdsPreTx(blocksToUpdateJson), ...deleteParentsPreTx],
-        resendAttemptId
-      )
-      const syncCtx = this.syncCtxForTopic('updateMessageAndBlocks', topicId, route)
       // updateMessageAndBlocks never mutates topic_references, so the
       // post-commit affected-topic union (stamped below) equals any
       // pre-commit snapshot. Both normal success and missing-row no-op
       // stamp the same union.
       let txResult: UpdateMessageAndBlocksResponse
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       try {
         txResult = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
-
-          // Resend intent (SYNC-DATA-055): authoritative stale check first —
-          // a mismatch rolls back before any mutation commits; a covered
-          // message stays local-only (mutations commit, sync suppressed).
-          const messageCovered = this.checkResendAttemptInTx(stx, messageId, resendAttemptId)
           // Route immutability: inherited/shared messages and their
           // blocks reject; missing rows keep existing no-op semantics.
           {
@@ -8311,7 +6575,6 @@ export class ChatDbAggregateService {
           // Missing blocks follow delete no-op semantics. Existing blocks must belong
           // to the message being updated, not merely to the requested topic.
           let affectedFileIds: string[] = []
-          const deletedPreIncluded = new Set<string>()
           if (blockIdsToDelete.length > 0) {
             const ownedBlockIds: string[] = []
             for (const blockId of blockIdsToDelete) {
@@ -8335,39 +6598,6 @@ export class ChatDbAggregateService {
               ownedBlockIds.push(blockId)
             }
 
-            // BEFORE deletion: capture each deletion candidate's actual pre-state inventory inclusion
-            // (isStableBlockStatus && !isUnsupportedBlockForSync using parsed overflow fail-closed).
-            // Only previously included deletions count as frame membership transitions.
-            // Malformed overflow fails closed and rolls back.
-            for (const bid of ownedBlockIds) {
-              const raw = (tx as unknown as BetterSQLite3Database<typeof schema>)
-                .select()
-                .from(schema.messageBlocks)
-                .where(eq(schema.messageBlocks.id, bid))
-                .get() as unknown as
-                | { id: string; status: string | null; type: string | null; extra: string | null }
-                | undefined
-              if (!raw) continue
-              let overflow: Record<string, unknown> = {}
-              if (raw.extra) {
-                try {
-                  const parsed = JSON.parse(raw.extra)
-                  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                    throw new SyncFrameError(`malformed block extra JSON for ${bid}: not an object`)
-                  }
-                  overflow = parsed as Record<string, unknown>
-                } catch (e) {
-                  if (e instanceof SyncFrameError) throw e
-                  throw new SyncFrameError(
-                    `malformed block extra JSON for ${bid}: ${e instanceof Error ? e.message : String(e)}`
-                  )
-                }
-              }
-              const included =
-                isStableBlockStatus(raw.status) && !isUnsupportedBlockForSync({ type: raw.type, overflow })
-              if (included) deletedPreIncluded.add(bid)
-            }
-
             // Collect affected file IDs from owned blocks only
             if (ownedBlockIds.length > 0) {
               const allRefs: FileReferenceData[] = []
@@ -8387,14 +6617,7 @@ export class ChatDbAggregateService {
             repos.messages.update(topicId, messageId, messagePatch)
           }
 
-          // Upsert blocks (snapshot pre-state for field-patch diffing)
-          const preBlockRows = new Map<string, MessageBlockData>()
-          if (syncCtx && blockDataList.length > 0) {
-            for (const block of blockDataList) {
-              const pre = repos.blocks.getById(block.id)
-              if (pre.found) preBlockRows.set(block.id, { ...pre.data, overflow: { ...pre.data.overflow } })
-            }
-          }
+          // Upsert blocks
           if (blockDataList.length > 0) {
             repos.blocks.upsertMany(blockDataList)
 
@@ -8413,283 +6636,13 @@ export class ChatDbAggregateService {
               this.updateSurvivingBlockOrdersInTx(tx, messageId, authoritativeIds, upsertedIds, deletedIds)
             }
           }
-
-          // Transaction-bound sync intent (same atomic boundary).
-          // Resend intent (SYNC-DATA-055): a covered message stays
-          // local-only — no entity intent, no deletes, no frames.
-          if (syncCtx && !messageCovered) {
-            const deletedOwned: string[] = []
-            // Re-resolve owned deletes post-state: surviving rows are no-ops.
-            for (const blockId of blockIdsToDelete) {
-              if (typeof blockId !== 'string' || blockId.length === 0) continue
-              const gone = !repos.blocks.getById(blockId).found
-              if (gone && syncService.isKnownEntityInTx(stx, 'message_block', blockId)) deletedOwned.push(blockId)
-            }
-            const mrow = repos.messages.getInTopic(messageId, topicId)
-            if (mrow.found) {
-              // Final-transition full state: only a transient→stable promotion
-              // of a never-tracked message creates full state; pre-sync stable
-              // rows keep patch/diff semantics.
-              const messageTracked = syncService.isTrackedEntityInTx(stx, 'message', messageId)
-              const preMessageStable = isStableMessageStatus(existing.data.status)
-              const isPromotion = !messageTracked && !preMessageStable
-              const msgPayload = isPromotion
-                ? this.syncMessagePayloadFull(mrow.data)
-                : this.diffMessagePayload(existing.data, mrow.data)
-              if (msgPayload && isStableMessageStatus(mrow.data.status)) {
-                this.ensureTopicClosureInTx(stx, topicId, syncCtx.ts, syncCtx.deviceId)
-                // Promotion of a never-tracked transient row mints its first
-                // membership from this same-tx stable upsert clock
-                // (same-parent re-promotion reuses, different-parent fails
-                // closed); ordinary stable rows keep patch semantics without
-                // backfill.
-                const msgOpId = syncService.enqueueUpsertInTx(
-                  stx,
-                  'message',
-                  messageId,
-                  msgPayload,
-                  syncCtx.ts,
-                  syncCtx.deviceId
-                )
-                if (isPromotion) {
-                  this.mintPromotionMembershipInTx(stx, 'message', messageId, mrow.data.topicId, syncCtx.ts, msgOpId)
-                }
-                syncNotify = true
-                // Promotion rescan + deterministic rescan (LOCK-PERSONAL-004):
-                // committed stable descendants created with the transient stub
-                // (outside this request's block list) join the stable
-                // checkpoint parent-first as entity-only evidence, except
-                // inside a promotion-scoped supplement: when this same tx
-                // carries an ordinary transient→success supported block
-                // promotion, ordinary success + supported siblings missing
-                // membership are versioned with their own same-tx upsert
-                // clock (existing clocks never rewritten). Only explicitly
-                // requested blocks (true-create or promotion with pre-state
-                // evidence, each via its own same-tx upsert clock below)
-                // otherwise mint membership. Every stable message capture
-                // rescans all stable descendants against tracked/outbox
-                // state, even when the parent is already tracked, so a prior
-                // partial rescan is retried instead of silently abandoned.
-                // Fail closed on error.
-                if (isStableMessageStatus(mrow.data.status)) {
-                  const requestedIds = new Set(blockDataList.map((b) => b.id))
-                  let ordinaryBlockPromotionInTx = false
-                  for (const block of blockDataList) {
-                    const preForTrigger = preBlockRows.get(block.id) ?? null
-                    if (!preForTrigger || isStableBlockStatus(preForTrigger.status)) continue
-                    const postForTrigger = repos.blocks.getById(block.id)
-                    if (!postForTrigger.found || postForTrigger.data.messageId !== messageId) continue
-                    if (postForTrigger.data.status !== 'success') continue
-                    if (this.isUnsupportedBlock(postForTrigger.data)) continue
-                    ordinaryBlockPromotionInTx = true
-                    break
-                  }
-                  if (
-                    this.captureUntrackedStableBlocksInTx(
-                      stx,
-                      repos,
-                      messageId,
-                      syncCtx.ts,
-                      syncCtx.deviceId,
-                      requestedIds,
-                      unsupportedBlockIds,
-                      ordinaryBlockPromotionInTx
-                    )
-                  ) {
-                    syncNotify = true
-                  }
-                }
-              }
-              for (const block of blockDataList) {
-                const brow = repos.blocks.getById(block.id)
-                if (!brow.found) continue
-                if (brow.data.messageId !== messageId) continue
-                if (!isStableBlockStatus(brow.data.status)) continue
-                if (this.isUnsupportedBlock(brow.data)) {
-                  unsupportedBlockIds.push(block.id)
-                  continue
-                }
-                // Field patch via pre/post diff; a true insert (pre == null) or
-                // a transient→stable promotion of a never-tracked row mints
-                // its first membership from this same-tx stable upsert clock
-                // (same-parent reuse, different-parent fail-closed).
-                const pre = preBlockRows.get(block.id) ?? null
-                const blockTracked = syncService.isTrackedEntityInTx(stx, 'message_block', block.id)
-                const preBlockStable = pre ? isStableBlockStatus(pre.status) : true
-                const isTrueCreate = !pre
-                const isPromotion = !isTrueCreate && !blockTracked && !preBlockStable
-                const patchPayload =
-                  isTrueCreate || isPromotion
-                    ? this.syncBlockPayloadFull(brow.data)
-                    : this.diffBlockPayload(pre, brow.data)
-                if (!patchPayload) continue
-                this.ensureBlockParentClosureInTx(stx, block.id, syncCtx.ts, syncCtx.deviceId)
-                const blkOpId = syncService.enqueueUpsertInTx(
-                  stx,
-                  'message_block',
-                  block.id,
-                  patchPayload,
-                  syncCtx.ts,
-                  syncCtx.deviceId
-                )
-                if (isTrueCreate) {
-                  syncService.setMembershipClockInTx(
-                    stx,
-                    'message_block',
-                    block.id,
-                    brow.data.messageId,
-                    syncCtx.ts,
-                    blkOpId
-                  )
-                } else if (isPromotion) {
-                  this.mintPromotionMembershipInTx(
-                    stx,
-                    'message_block',
-                    block.id,
-                    brow.data.messageId,
-                    syncCtx.ts,
-                    blkOpId
-                  )
-                }
-                syncNotify = true
-              }
-            }
-            for (const bid of deletedOwned) {
-              syncService.enqueueDeleteInTx(stx, 'message_block', bid, syncCtx.ts, syncCtx.deviceId)
-              syncNotify = true
-            }
-            // Local parent order frame (010) — single per-parent decision (F1):
-            // all message/block entity upsert (explicit true-create plus
-            // explicit promotion-time membership mint; sibling rescan stays
-            // entity-only except inside a promotion-scoped supplement where
-            // missing ordinary success siblings were versioned above) and
-            // delete/transition handling above complete first; then at most
-            // one messageBlock tryRefresh+enqueue attempt per tx for this
-            // parent. Exclusion (stable→transient parent) only invalidates
-            // with 0 op and is never overridden by a tail refresh; a
-            // non-stable parent never mints. Resend-covered parents
-            // (SYNC-DATA-055) stay local-only: no frame work here.
-            if (syncCtx && !messageCovered) {
-              // Message inclusion transition (stable ↔ transient) handling for topicMessage and messageBlock
-              const preMsgStable = isStableMessageStatus(existing.data.status)
-              const mrowForFrame = repos.messages.getInTopic(messageId, topicId)
-              const postMsgStable = mrowForFrame.found ? isStableMessageStatus(mrowForFrame.data.status) : false
-              let messageTransitionHandled = false
-              let promotionNeedsBlockFrame = false
-              if (preMsgStable && !postMsgStable) {
-                // Stable→transient exclusion (SYNC-DATA-048 errata): transient
-                // status never rides the wire, so no frame op is minted —
-                // invalidate the topic frame locally in the same tx;
-                // invalidate messageBlock because the parent is excluded.
-                syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', messageId)
-                messageTransitionHandled = true
-              } else if (!preMsgStable && postMsgStable) {
-                // Transient→stable inclusion (SYNC-DATA-048 extension):
-                // topic frame now; messageBlock defers to the single unified
-                // decision below so promotion + true-create/inclusion share
-                // exactly one attempt (message op precedes frame).
-                if (
-                  syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, topicId, syncCtx.deviceId) === 'refreshed'
-                ) {
-                  syncNotify = true
-                }
-                promotionNeedsBlockFrame = true
-                messageTransitionHandled = true
-              } else if (preMsgStable && postMsgStable) {
-                // Stable→stable: ordinary content edits do not advance topic frame
-              } else {
-                // Transient→transient: no frame
-                messageTransitionHandled = true
-              }
-
-              // Block inclusion transitions (stable && supported) — collected
-              // here, minted once below. Pure included→included content edits
-              // mint nothing. Deletion handling uses pre-state inclusion
-              // captured before delete (fail-closed on malformed overflow).
-              // Only previously included deletions count;
-              // transient/unsupported deletes never mint.
-              let hasBlockInclusionChange = false
-              if (!messageTransitionHandled) {
-                if (deletedPreIncluded.size > 0) {
-                  hasBlockInclusionChange = true
-                }
-              } else if (promotionNeedsBlockFrame && deletedPreIncluded.size > 0) {
-                // Promotion tx that also deletes previously included blocks:
-                // covered by the single promotion frame below (final order).
-                promotionNeedsBlockFrame = true
-              }
-              // Check block upserts for inclusion changes (existing blocks)
-              let hasTrueCreateStrict = false
-              for (const b of blockDataList) {
-                const pre = preBlockRows.get(b.id) ?? null
-                if (!pre) {
-                  // True create: if post included, candidate for the single refresh below
-                  const brow = repos.blocks.getById(b.id)
-                  if (brow.found && isStableBlockStatus(brow.data.status) && !this.isUnsupportedBlock(brow.data)) {
-                    hasTrueCreateStrict = true
-                  }
-                  continue
-                }
-                const preIncluded = isStableBlockStatus(pre.status) && !this.isUnsupportedBlock(pre)
-                const postRow = repos.blocks.getById(b.id)
-                const postIncluded = postRow.found
-                  ? isStableBlockStatus(postRow.data.status) && !this.isUnsupportedBlock(postRow.data)
-                  : false
-                if (preIncluded !== postIncluded) {
-                  hasBlockInclusionChange = true
-                }
-              }
-              // Unified single messageBlock attempt: promotion, true-create,
-              // or inclusion transition share exactly one tryRefresh+enqueue.
-              // Exclusion paths (transient/unsupported present) invalidate
-              // with 0 op via the try helper since transient/unsupported
-              // never rides the wire and frames carry no exclusion authority.
-              // Stable→transient parent exclusion above never reaches here.
-              const needsBlockFrame = promotionNeedsBlockFrame || hasTrueCreateStrict || hasBlockInclusionChange
-              if (needsBlockFrame && !messageTransitionHandled) {
-                if (
-                  syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, messageId, syncCtx.deviceId) ===
-                  'refreshed'
-                ) {
-                  syncNotify = true
-                }
-              } else if (needsBlockFrame && promotionNeedsBlockFrame) {
-                if (
-                  syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, messageId, syncCtx.deviceId) ===
-                  'refreshed'
-                ) {
-                  syncNotify = true
-                }
-              }
-              // Ordinary included→included content edits: no frame advance (do nothing)
-            }
-          }
-          // Normal stable_replace issuer (SYNC-DATA-055 consume) for the
-          // atomic message+blocks finalization shape: same success/error/
-          // paused gate as updateMessage — only a matching attempt with
-          // complete stable-supported post-state emits exactly one op and
-          // clears the intent; transient/sent/legacy/unsupported/incomplete
-          // stays local-only with the intent retained; any validator/
-          // membership/frame/clock error throws and rolls back with no op.
-          if (syncCtx && messageCovered && resendAttemptId !== undefined) {
-            const issue = syncService.tryIssueStableReplaceInTx(stx, {
-              messageId,
-              attemptId: resendAttemptId,
-              deviceId: syncCtx.deviceId
-            })
-            if (issue.issued) syncNotify = true
-          }
           // The topic-scoped notification moved to envelope `effects`
           // (stamped below): the value carries only file-cleanup facts.
           return buildFileCleanupResult(repos, affectedFileIds)
         })
       } catch (e) {
-        this.recordSyncTxFailure('updateMessageAndBlocks', syncCtx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('updateMessageAndBlocks', unsupportedBlockIds)
       return txResult
     }, `updateMessageAndBlocks(${topicId}, ${messageUpdatesJson.id})`)
     // Message+blocks finalization rewrites closure contents and user-preview
@@ -8713,11 +6666,9 @@ export class ChatDbAggregateService {
    *    group member atomically; return the authoritative response.
    *
    * No timestamps/content/order changes: `foldSelected` is an existing
-   * persisted UI overflow field and the only field touched. It is
-   * wire-excluded and changes neither order, membership, nor synced fields:
-   * local-only and frame-preserving — any existing `topicMessage` frame and
-   * high-water are preserved with zero sync ops, and no missing frame is
-   * synthesized.
+   * persisted UI overflow field and the only field touched. It changes
+   * neither order, membership, nor other row state: local-only and
+   * order-preserving.
    */
   selectAnswerMessage(
     topicId: string,
@@ -8727,7 +6678,6 @@ export class ChatDbAggregateService {
     let selectAnswerMessageStampIds: string[] = []
     const selectAnswerMessageResult = wrapResult(() => {
       selectAnswerMessageStampIds = this.captureAffectedTopicIds([topicId])
-      syncService.throwIfPublishBarrierHeld('selectAnswerMessage')
       const route = this.normalizeBranchId(branchId)
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
@@ -8801,7 +6751,6 @@ export class ChatDbAggregateService {
     let selectUsefulAnswerStampIds: string[] = []
     const selectUsefulAnswerResult = wrapResult(() => {
       selectUsefulAnswerStampIds = this.captureAffectedTopicIds([topicId])
-      syncService.throwIfPublishBarrierHeld('selectUsefulAnswer')
       const route = this.normalizeBranchId(branchId)
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
@@ -8884,8 +6833,8 @@ export class ChatDbAggregateService {
    * are one mechanism, so "some rows folded" can never be observed as a
    * Main-side exclusion that disagrees with the renderer's row display.
    *
-   * Fold is local-only presentation: membership, order, anchors, boundaries
-   * and sync frames are untouched (no sync op is emitted).
+   * Fold is local-only presentation: membership, order, anchors and
+   * boundaries are untouched.
    */
   setTurnFolds(
     topicId: string,
@@ -8896,7 +6845,6 @@ export class ChatDbAggregateService {
     let setTurnFoldsStampIds: string[] = []
     const setTurnFoldsResult = wrapResult(() => {
       setTurnFoldsStampIds = this.captureAffectedTopicIds([topicId])
-      syncService.throwIfPublishBarrierHeld('setTurnFolds')
       const route = this.normalizeBranchId(branchId)
       if (!Array.isArray(selectedGroupIds) || selectedGroupIds.length === 0) {
         throw new ChatDbValidationError('setTurnFolds requires a non-empty selectedGroupIds list')
@@ -8975,13 +6923,10 @@ export class ChatDbAggregateService {
     const deleteMessageResult = wrapResult(() => {
       deleteMessageStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('deleteMessage', topicId, route)
-      let notify = false
       let result: null
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           // BRANCH-4 owner equality only: deleting a read-only ancestor
           // reference through another route rejects. Missing rows keep
           // no-op semantics.
@@ -8994,38 +6939,16 @@ export class ChatDbAggregateService {
           )
           // Verify ownership before delete
           const existing = repos.messages.getInTopic(messageId, topicId)
-          if (!existing.found) return null // no-op for missing/foreign IDs
-          const known = ctx ? syncService.isKnownEntityInTx(stx, 'message', messageId) : false
+          if (!existing.found) return null
           // Branch/reference boundaries move off the deleted row before it is
           // gone (pre-delete ordering supplies the predecessor).
           this.advanceInheritanceBoundariesInTx(repos, topicId, [messageId])
           repos.messages.delete(messageId)
-          // Resend intent (SYNC-DATA-055): a deleted message carries no
-          // unfinished attempt — clear in the same transaction.
-          clearResendAttemptsInTx(stx, [messageId])
-          if (ctx && known) {
-            syncService.enqueueDeleteInTx(stx, 'message', messageId, ctx.ts, ctx.deviceId)
-            notify = true
-          }
-          // Local parent order frame (SYNC-DATA-048) — strict refresh plus
-          // matching order_frame op reusing the winning frameClock (same tx).
-          // Soft-deleted topic still requires its topicMessage frame; only absent/hard-deleted has no frame.
-          if (ctx) {
-            syncService.invalidateParentFrameInTx(stx, 'messageBlock', messageId)
-            const topicRow = repos.topics.getById(topicId)
-            if (topicRow.found) {
-              if (syncService.refreshTopicMessageFrameAndEnqueueInTx(stx, topicId, ctx.deviceId)) {
-                notify = true
-              }
-            }
-          }
           return null
         })
       } catch (e) {
-        this.recordSyncTxFailure('deleteMessage', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `deleteMessage(${topicId}, ${messageId})`)
     return this.stampMutationEffects(deleteMessageResult, deleteMessageStampIds, ['closure', 'navigation', 'structure'])
@@ -9040,13 +6963,10 @@ export class ChatDbAggregateService {
     const deleteMessagesResult = wrapResult(() => {
       deleteMessagesStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('deleteMessages', topicId, route)
-      let notify = false
       let result: null
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           // BRANCH-4 owner equality only: non-owned IDs reject instead of
           // being silently skipped; missing IDs keep existing skip semantics.
           {
@@ -9061,7 +6981,6 @@ export class ChatDbAggregateService {
             const existing = repos.messages.getInTopic(id, topicId)
             if (existing.found && (existing.data.branchId ?? null) === route) ownedIds.push(id)
           }
-          const knownIds = ctx ? ownedIds.filter((id) => syncService.isKnownEntityInTx(stx, 'message', id)) : []
           if (ownedIds.length > 0) {
             // Same boundary maintenance as the single-message path (the whole
             // batch leaves together, so predecessors skip every deleted id).
@@ -9072,37 +6991,12 @@ export class ChatDbAggregateService {
             // deleted message (same tx, authority rows only). Segments are
             // never dissolved here — that stays with membership writes.
             repos.segments.repairHeadersForDeletedMessages(ownedIds)
-            // Resend intent (SYNC-DATA-055): deleted messages carry no
-            // unfinished attempt — clear in the same transaction.
-            clearResendAttemptsInTx(stx, ownedIds)
-          }
-          if (ctx) {
-            for (const id of knownIds) {
-              syncService.enqueueDeleteInTx(stx, 'message', id, ctx.ts, ctx.deviceId)
-              notify = true
-            }
-          }
-          // Local parent order frame (SYNC-DATA-048) — strict refresh plus
-          // matching order_frame op reusing the winning frameClock (same tx).
-          // Soft-deleted topic still requires its topicMessage frame; only absent/hard-deleted has no frame.
-          if (ctx && ownedIds.length > 0) {
-            for (const did of ownedIds) {
-              syncService.invalidateParentFrameInTx(stx, 'messageBlock', did)
-            }
-            const topicRow = repos.topics.getById(topicId)
-            if (topicRow.found) {
-              if (syncService.refreshTopicMessageFrameAndEnqueueInTx(stx, topicId, ctx.deviceId)) {
-                notify = true
-              }
-            }
           }
           return null
         })
       } catch (e) {
-        this.recordSyncTxFailure('deleteMessages', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `deleteMessages(${topicId}, ${messageIds.length} ids)`)
     return this.stampMutationEffects(deleteMessagesResult, deleteMessagesStampIds, [
@@ -9148,10 +7042,6 @@ export class ChatDbAggregateService {
     let updateBlocksStampIds: string[] = []
     const result = wrapResult(() => {
       const blockDataList = blocksJson.map(wireToBlock)
-
-      const resendAttemptId = this.resendAttemptOf(options)
-      // Stale-attempt fail-closed before any SQLite write transaction opens.
-      this.assertResendAttemptPreTx(this.blockParentIdsPreTx(blocksJson), resendAttemptId)
       const guardCtx = this.blockGuardContext(options)
       const blockOwnerRoute = this.resolveBlockOwnerRoute(blocksJson)
       // Trusted content-mirror marker: only `true` may exempt the write from
@@ -9164,18 +7054,9 @@ export class ChatDbAggregateService {
         updateBlocksMirror || updateBlocksTopicId.length === 0
           ? []
           : this.captureAffectedTopicIds([updateBlocksTopicId])
-      const syncCtx = this.syncCtxForTopic(
-        'updateBlocks',
-        guardCtx.topicId ?? blockOwnerRoute?.topicId ?? '',
-        guardCtx.topicId !== null ? guardCtx.branchId : (blockOwnerRoute?.branchId ?? null)
-      )
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
-      const ordinaryPromotionParents = new Set<string>()
       try {
         this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           // Route immutability: blocks under inherited/shared parents
           // reject (no copy-on-write); missing rows keep existing semantics.
           {
@@ -9192,7 +7073,7 @@ export class ChatDbAggregateService {
             }
           }
           // Pre-state snapshot for field-patch diffing and projection effect
-          // adjudication (same tx, pre-write; sync-independent).
+          // adjudication (same tx, pre-write).
           const preRows = new Map<string, MessageBlockData>()
           for (const block of blockDataList) {
             const pre = repos.blocks.getById(block.id)
@@ -9200,7 +7081,7 @@ export class ChatDbAggregateService {
           }
           repos.blocks.upsertMany(blockDataList)
 
-          // Trusted content-mirror gate (same tx, sync-independent):
+          // Trusted content-mirror gate (same tx):
           // content-only, non-terminal, non-attachment verified against
           // pre-state; anything else fails closed with zero writes.
           if (updateBlocksMirror) {
@@ -9214,7 +7095,7 @@ export class ChatDbAggregateService {
             }
           }
 
-          // Projection navigation adjudication (sync-independent): the user
+          // Projection navigation adjudication: the user
           // preview moves only when file/image attachment state moves on
           // either side of the write.
           for (const block of blockDataList) {
@@ -9232,192 +7113,10 @@ export class ChatDbAggregateService {
 
           // Sync file references within the same transaction
           this.syncFileReferences(repos, blockDataList)
-
-          // Transaction-bound sync intent: creates → full union payload;
-          // existing → diff field patch at stable checkpoints only. Only a
-          // transient→stable promotion of a never-tracked row creates full
-          // state; pre-sync stable rows keep patch semantics. Unsupported
-          // structured/attachment rows skip without a partial shell.
-          if (syncCtx) {
-            for (const block of blockDataList) {
-              const post = repos.blocks.getById(block.id)
-              if (!post.found) continue
-              // F3 fail-closed: branch-owned or owner-unknown blocks never
-              // emit sync intent (outbox/membership/frames); the upsert above
-              // still commits.
-              if (
-                this.isBlockSyncSuppressedInTx(
-                  repos,
-                  tx as unknown as BetterSQLite3Database<typeof schema>,
-                  block.id,
-                  block.messageId
-                )
-              ) {
-                continue
-              }
-              if (!isStableBlockStatus(post.data.status)) continue
-              if (this.isUnsupportedBlock(post.data)) {
-                unsupportedBlockIds.push(block.id)
-                continue
-              }
-              // Resend intent (SYNC-DATA-055): stale attempt throws (rolls
-              // back); a covered parent stays local-only. Placed before the
-              // parent closure so no covered intent can leak via closure.
-              if (this.checkResendAttemptInTx(stx, post.data.messageId, resendAttemptId)) continue
-              const pre = preRows.get(block.id) ?? null
-              const tracked = syncService.isTrackedEntityInTx(stx, 'message_block', block.id)
-              const preStable = pre ? isStableBlockStatus(pre.status) : true
-              if (!pre) {
-                // True insertion by same tx: trustworthy creation -> membership
-                this.ensureBlockParentClosureInTx(stx, block.id, syncCtx.ts, syncCtx.deviceId)
-                const opId = syncService.enqueueUpsertInTx(
-                  stx,
-                  'message_block',
-                  block.id,
-                  this.syncBlockPayloadFull(post.data),
-                  syncCtx.ts,
-                  syncCtx.deviceId
-                )
-                syncService.setMembershipClockInTx(
-                  stx,
-                  'message_block',
-                  block.id,
-                  post.data.messageId,
-                  syncCtx.ts,
-                  opId
-                )
-                syncNotify = true
-                continue
-              }
-              if (!tracked && !preStable) {
-                // Transient->stable promotion of a never-tracked row: this
-                // same-tx stable upsert is the first trustworthy sync
-                // operation, so its real clock mints the first membership
-                // (same-parent reuse, different-parent fail-closed).
-                this.ensureBlockParentClosureInTx(stx, block.id, syncCtx.ts, syncCtx.deviceId)
-                const promoOpId = syncService.enqueueUpsertInTx(
-                  stx,
-                  'message_block',
-                  block.id,
-                  this.syncBlockPayloadFull(post.data),
-                  syncCtx.ts,
-                  syncCtx.deviceId
-                )
-                this.mintPromotionMembershipInTx(
-                  stx,
-                  'message_block',
-                  block.id,
-                  post.data.messageId,
-                  syncCtx.ts,
-                  promoOpId
-                )
-                syncNotify = true
-                // Ordinary promotion trigger for the same-tx sibling
-                // supplement below (only success + supported qualify).
-                if (post.data.status === 'success') {
-                  ordinaryPromotionParents.add(post.data.messageId)
-                }
-                continue
-              }
-              // Tracked transient→stable re-promotion to ordinary success is
-              // also a promotion checkpoint for sibling supplement purposes
-              // (own membership is retained/reused); it never mints here.
-              if (pre && !preStable && post.data.status === 'success') {
-                ordinaryPromotionParents.add(post.data.messageId)
-              }
-              if (post.data.messageId !== pre.messageId) continue
-              const patchPayload = this.diffBlockPayload(pre, post.data)
-              if (!patchPayload) continue
-              this.ensureBlockParentClosureInTx(stx, block.id, syncCtx.ts, syncCtx.deviceId)
-              syncService.enqueueUpsertInTx(stx, 'message_block', block.id, patchPayload, syncCtx.ts, syncCtx.deviceId)
-              syncNotify = true
-            }
-            // Promotion-scoped sibling supplement (same atomic tx): each
-            // ordinary promotion parent versions its missing ordinary
-            // success + supported siblings so the single frame decision below
-            // can complete. Resend-covered parents stay local-only; any
-            // conflict/malformed failure rolls back the whole tx.
-            if (ordinaryPromotionParents.size > 0) {
-              const requestedIds = new Set(blockDataList.map((b) => b.id))
-              for (const pid of ordinaryPromotionParents) {
-                if (getResendAttemptInTx(stx, pid)) continue
-                if (
-                  this.backfillMissingSuccessSiblingMembershipInTx(
-                    stx,
-                    repos,
-                    pid,
-                    syncCtx.ts,
-                    syncCtx.deviceId,
-                    requestedIds
-                  ) > 0
-                ) {
-                  syncNotify = true
-                }
-              }
-            }
-          }
-          // Ordinary messageBlock inclusion paths issue exactly one frame
-          // via the try helper (missing membership invalidates with 0 op
-          // while the user mutation succeeds; malformed/MAX_SAFE rolls
-          // back). Pure included→included content edits mint nothing.
-          // Exclusion (stable→transient/supported→unsupported) never mints:
-          // transient/unsupported never rides the wire and frames carry no
-          // exclusion authority — invalidate only.
-          if (syncCtx) {
-            const affectedParentsStrict = new Set<string>()
-            const affectedParentsHelper = new Set<string>()
-            for (const b of blockDataList) {
-              const pre = preRows.get(b.id) ?? null
-              const postRow = repos.blocks.getById(b.id)
-              if (!postRow.found) continue
-              // F3 fail-closed: suppressed (branch-owned/unknown) blocks mint
-              // no frame intent either.
-              if (
-                this.isBlockSyncSuppressedInTx(
-                  repos,
-                  tx as unknown as BetterSQLite3Database<typeof schema>,
-                  b.id,
-                  b.messageId
-                )
-              ) {
-                continue
-              }
-              if (!pre) {
-                if (isStableBlockStatus(postRow.data.status) && !this.isUnsupportedBlock(postRow.data)) {
-                  affectedParentsStrict.add(postRow.data.messageId)
-                }
-              } else {
-                const preIncluded = isStableBlockStatus(pre.status) && !this.isUnsupportedBlock(pre)
-                const postIncluded = isStableBlockStatus(postRow.data.status) && !this.isUnsupportedBlock(postRow.data)
-                if (preIncluded !== postIncluded) {
-                  affectedParentsHelper.add(postRow.data.messageId)
-                }
-                // Ordinary included→included content edits do not advance — no frame change
-              }
-            }
-            for (const pid of affectedParentsStrict) {
-              if (affectedParentsHelper.has(pid)) continue // helper will handle (transition takes precedence)
-              // Resend-covered parents (SYNC-DATA-055) stay local-only.
-              if (getResendAttemptInTx(stx, pid)) continue
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, pid, syncCtx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-            for (const pid of affectedParentsHelper) {
-              // Resend-covered parents (SYNC-DATA-055) stay local-only.
-              if (getResendAttemptInTx(stx, pid)) continue
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, pid, syncCtx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          }
         })
       } catch (e) {
-        this.recordSyncTxFailure('updateBlocks', syncCtx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('updateBlocks', unsupportedBlockIds)
       return null
     }, `updateBlocks(${blocksJson.length} blocks)`)
 
@@ -9461,11 +7160,6 @@ export class ChatDbAggregateService {
       delete patch.id
       delete patch.messageId
       delete patch.sortOrder
-
-      const resendAttemptId = this.resendAttemptOf(options)
-      // Stale-attempt fail-closed before any SQLite write transaction opens
-      // (best-effort parent resolution; authoritative check is in-tx).
-      this.assertResendAttemptPreTx(this.blockParentIdsPreTx([{ id: blockId } as JsonObject]), resendAttemptId)
       const guardCtx = this.blockGuardContext(options)
       const singleOwnerRoute = this.resolveBlockOwnerRouteByIds([blockId])
       updateSingleBlockMirror = options?.contentMirror === true
@@ -9476,18 +7170,9 @@ export class ChatDbAggregateService {
         updateSingleBlockMirror || updateSingleBlockTopicId.length === 0
           ? []
           : this.captureAffectedTopicIds([updateSingleBlockTopicId])
-      const syncCtx = this.syncCtxForTopic(
-        'updateSingleBlock',
-        guardCtx.topicId ?? singleOwnerRoute?.topicId ?? '',
-        guardCtx.topicId !== null ? guardCtx.branchId : (singleOwnerRoute?.branchId ?? null)
-      )
-      let syncNotify = false
-      let singlePromotionTriggered = false
-      const unsupportedBlockIds: string[] = []
       try {
         this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           const existing = repos.blocks.getById(blockId)
           if (!existing.found) return // no-op for missing
@@ -9539,145 +7224,10 @@ export class ChatDbAggregateService {
           if (newRefs.length > 0) {
             repos.fileRefs.createMany(newRefs)
           }
-
-          // Transaction-bound sync intent: only a transient→stable promotion
-          // of a never-tracked block creates full state; otherwise intentional
-          // patch keys. Transient skips, never a failure. Unsupported
-          // structured/attachment rows skip without a partial shell.
-          // Resend intent (SYNC-DATA-055): stale attempt throws (rolls back);
-          // a covered parent stays local-only (before parent closure).
-          // F3 fail-closed: a branch-owned or owner-unknown block emits no
-          // sync intent at all (the patch above still commits).
-          const singleSuppressed = syncCtx
-            ? this.isBlockSyncSuppressedInTx(
-                repos,
-                tx as unknown as BetterSQLite3Database<typeof schema>,
-                blockId,
-                existing.data.messageId
-              )
-            : false
-          if (syncCtx && !singleSuppressed) {
-            const post = repos.blocks.getById(blockId)
-            if (post.found && !this.checkResendAttemptInTx(stx, post.data.messageId, resendAttemptId)) {
-              if (isStableBlockStatus(post.data.status)) {
-                if (this.isUnsupportedBlock(post.data)) {
-                  unsupportedBlockIds.push(blockId)
-                } else {
-                  this.ensureBlockParentClosureInTx(stx, blockId, syncCtx.ts, syncCtx.deviceId)
-                  const tracked = syncService.isTrackedEntityInTx(stx, 'message_block', blockId)
-                  const preStable = isStableBlockStatus(existing.data.status)
-                  if (!tracked && !preStable) {
-                    // Transient->stable promotion of a never-tracked row: this
-                    // same-tx stable upsert mints the first membership from
-                    // its real clock (same-parent reuse, different-parent
-                    // fail-closed).
-                    const promoOpId = syncService.enqueueUpsertInTx(
-                      stx,
-                      'message_block',
-                      blockId,
-                      this.syncBlockPayloadFull(post.data),
-                      syncCtx.ts,
-                      syncCtx.deviceId
-                    )
-                    this.mintPromotionMembershipInTx(
-                      stx,
-                      'message_block',
-                      blockId,
-                      post.data.messageId,
-                      syncCtx.ts,
-                      promoOpId
-                    )
-                    syncNotify = true
-                    // Ordinary promotion trigger for the same-tx sibling
-                    // supplement below (only success + supported qualify).
-                    if (post.data.status === 'success') {
-                      singlePromotionTriggered = true
-                    }
-                  } else {
-                    // Tracked transient→success re-promotion is also a
-                    // promotion checkpoint for sibling supplement purposes.
-                    if (!preStable && post.data.status === 'success') {
-                      singlePromotionTriggered = true
-                    }
-                    const payload = this.syncBlockPatchPayload(
-                      post.data.messageId,
-                      blockId,
-                      patch as unknown as Record<string, unknown>
-                    )
-                    if (payload) {
-                      syncService.enqueueUpsertInTx(
-                        stx,
-                        'message_block',
-                        blockId,
-                        payload,
-                        syncCtx.ts,
-                        syncCtx.deviceId
-                      )
-                      syncNotify = true
-                    }
-                  }
-                }
-              }
-            }
-            // Promotion-scoped sibling supplement (same atomic tx): an
-            // ordinary transient→success supported promotion versions the
-            // missing ordinary success + supported siblings so the single
-            // frame decision below can complete. Resend-covered parents stay
-            // local-only; any conflict/malformed failure rolls back the tx.
-            if (syncCtx && singlePromotionTriggered) {
-              const postForSiblings = repos.blocks.getById(blockId)
-              if (postForSiblings.found && !getResendAttemptInTx(stx, postForSiblings.data.messageId)) {
-                if (
-                  this.backfillMissingSuccessSiblingMembershipInTx(
-                    stx,
-                    repos,
-                    postForSiblings.data.messageId,
-                    syncCtx.ts,
-                    syncCtx.deviceId,
-                    new Set([blockId])
-                  ) > 0
-                ) {
-                  syncNotify = true
-                }
-              }
-            }
-          }
-          // Ordinary messageBlock inclusion transition issues exactly one
-          // frame via the try helper (missing membership invalidates with 0
-          // op; exclusion invalidates since transient/unsupported never rides
-          // the wire). Ordinary included→included content edits mint nothing.
-          // Resend-covered parents (SYNC-DATA-055) stay local-only: no frame
-          // work here (a stale attempt would already have thrown above).
-          // F3 fail-closed: suppressed blocks mint no frame intent either.
-          if (syncCtx && !singleSuppressed && !getResendAttemptInTx(stx, existing.data.messageId)) {
-            const postRow2 = repos.blocks.getById(blockId)
-            if (postRow2.found) {
-              const preIncluded = isStableBlockStatus(existing.data.status) && !this.isUnsupportedBlock(existing.data)
-              const postIncluded = isStableBlockStatus(postRow2.data.status) && !this.isUnsupportedBlock(postRow2.data)
-              if (preIncluded !== postIncluded) {
-                if (
-                  syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(
-                    stx,
-                    postRow2.data.messageId,
-                    syncCtx.deviceId
-                  ) === 'refreshed'
-                ) {
-                  syncNotify = true
-                }
-              }
-            } else {
-              // block deleted via update? treat as invalidation
-              const parentId = existing.data.messageId
-              syncService.invalidateParentFrameInTx(stx, 'messageBlock', parentId)
-            }
-          }
         })
       } catch (e) {
-        this.recordSyncTxFailure('updateSingleBlock', syncCtx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('updateSingleBlock', unsupportedBlockIds)
       return null
     }, `updateSingleBlock(${blockId})`)
 
@@ -9706,9 +7256,6 @@ export class ChatDbAggregateService {
     let bulkAddBlocksStampIds: string[] = []
     const bulkAddBlocksResult = wrapResult(() => {
       const blockDataList = blocksJson.map(wireToBlock)
-      const resendAttemptId = this.resendAttemptOf(options)
-      // Stale-attempt fail-closed before any SQLite write transaction opens.
-      this.assertResendAttemptPreTx(this.blockParentIdsPreTx(blocksJson), resendAttemptId)
       const guardCtx = this.blockGuardContext(options)
       const bulkOwnerRoute = this.resolveBlockOwnerRoute(blocksJson)
       const bulkAddBlocksTopicId = guardCtx.topicId ?? bulkOwnerRoute?.topicId ?? ''
@@ -9717,18 +7264,10 @@ export class ChatDbAggregateService {
       // Insert-only creations move closure; navigation only when a created
       // file/image preview appears.
       bulkAddBlocksNav = blockDataList.some((b) => b.type !== null && PREVIEW_BLOCK_TYPES.has(b.type))
-      const syncCtx = this.syncCtxForTopic(
-        'bulkAddBlocks',
-        guardCtx.topicId ?? bulkOwnerRoute?.topicId ?? '',
-        guardCtx.topicId !== null ? guardCtx.branchId : (bulkOwnerRoute?.branchId ?? null)
-      )
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
 
       try {
         this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           // Check for duplicate IDs in the batch
           const seenIds = new Set<string>()
@@ -9760,91 +7299,10 @@ export class ChatDbAggregateService {
 
           // Sync file references
           this.syncFileReferences(repos, blockDataList)
-
-          // Transaction-bound sync intent: stable creations only
-          // (LOCK-PERSONAL-004) with per-block ordering offsets. Transient
-          // blocks are legitimate skips; unsupported structured/attachment
-          // blocks skip without a partial shell; their stable update later
-          // records the same durable unsupported outcome with parent closure.
-          if (syncCtx) {
-            for (let i = 0; i < blockDataList.length; i++) {
-              const bid = blockDataList[i].id
-              const childTs = syncCtx.ts + i
-              const brow = repos.blocks.getById(bid)
-              if (!brow.found) throw new Error(`bulkAddBlocks block ${bid} missing in transaction`)
-              // F3 fail-closed: branch-owned or owner-unknown blocks never
-              // emit sync intent (outbox/membership/frames); the insert above
-              // still commits.
-              if (
-                this.isBlockSyncSuppressedInTx(
-                  repos,
-                  tx as unknown as BetterSQLite3Database<typeof schema>,
-                  bid,
-                  blockDataList[i].messageId
-                )
-              ) {
-                continue
-              }
-              if (!isStableBlockStatus(brow.data.status)) continue
-              if (this.isUnsupportedBlock(brow.data)) {
-                unsupportedBlockIds.push(bid)
-                continue
-              }
-              // Resend intent (SYNC-DATA-055): stale attempt throws (rolls
-              // back); a covered parent stays local-only (before closure).
-              if (this.checkResendAttemptInTx(stx, brow.data.messageId, resendAttemptId)) continue
-              this.ensureBlockParentClosureInTx(stx, bid, childTs, syncCtx.deviceId)
-              const opId = syncService.enqueueUpsertInTx(
-                stx,
-                'message_block',
-                bid,
-                this.syncBlockPayloadFull(brow.data),
-                childTs,
-                syncCtx.deviceId
-              )
-              syncService.setMembershipClockInTx(stx, 'message_block', bid, brow.data.messageId, childTs, opId)
-              syncNotify = true
-            }
-          }
-          // Ordinary bulk stable-supported creates issue exactly one
-          // messageBlock frame per affected stable parent via the try helper
-          // (missing membership invalidates with 0 op while the user mutation
-          // succeeds; malformed/MAX_SAFE rolls back). Resend-covered parents
-          // (SYNC-DATA-055) stay local-only.
-          if (syncCtx) {
-            const affectedParents = new Set<string>()
-            for (const b of blockDataList) {
-              const brow = repos.blocks.getById(b.id)
-              // F3 fail-closed: suppressed (branch-owned/unknown) blocks mint
-              // no frame intent either.
-              if (
-                this.isBlockSyncSuppressedInTx(
-                  repos,
-                  tx as unknown as BetterSQLite3Database<typeof schema>,
-                  b.id,
-                  b.messageId
-                )
-              ) {
-                continue
-              }
-              if (brow.found && isStableBlockStatus(brow.data.status) && !this.isUnsupportedBlock(brow.data)) {
-                affectedParents.add(brow.data.messageId)
-              }
-            }
-            for (const pid of affectedParents) {
-              if (getResendAttemptInTx(stx, pid)) continue
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, pid, syncCtx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          }
         })
       } catch (e) {
-        this.recordSyncTxFailure('bulkAddBlocks', syncCtx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('bulkAddBlocks', unsupportedBlockIds)
 
       return null
     }, `bulkAddBlocks(${blocksJson.length} blocks)`)
@@ -9873,44 +7331,15 @@ export class ChatDbAggregateService {
       const deleteOwnerRoute = this.resolveBlockOwnerRouteByIds(blockIds)
       const deleteBlocksTopicId = guardCtx.topicId ?? deleteOwnerRoute?.topicId ?? ''
       deleteBlocksStampIds = deleteBlocksTopicId.length > 0 ? this.captureAffectedTopicIds([deleteBlocksTopicId]) : []
-      const syncCtx = this.syncCtxForTopic(
-        'deleteBlocks',
-        guardCtx.topicId ?? deleteOwnerRoute?.topicId ?? '',
-        guardCtx.topicId !== null ? guardCtx.branchId : (deleteOwnerRoute?.branchId ?? null)
-      )
-      let syncNotify = false
       let result: FileCleanupResult
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
-          const knownIds = syncCtx
-            ? blockIds.filter(
-                (bid) =>
-                  typeof bid === 'string' && bid.length > 0 && syncService.isKnownEntityInTx(stx, 'message_block', bid)
-              )
-            : []
           // F3 fail-closed: branch-owned (or owner-unprovable) blocks present
           // pre-delete never emit a remote delete and mint no frame intent.
           // Row-missing ids keep the existing known-entity gate (nothing to
           // prove an owner from).
           const suppressedDeleteIds = new Set<string>()
-          if (syncCtx) {
-            const dbForDeleteGate = tx as unknown as BetterSQLite3Database<typeof schema>
-            for (const bid of blockIds) {
-              if (typeof bid !== 'string' || bid.length === 0) continue
-              const blk = repos.blocks.getById(bid)
-              if (!blk.found) continue
-              if (this.isBlockSyncSuppressedInTx(repos, dbForDeleteGate, bid, blk.data.messageId)) {
-                suppressedDeleteIds.add(bid)
-              }
-            }
-          }
-          // Collect affected parent messageIds before deletion, but only when
-          // the deleted row was previously inventory-included
-          // (stable + supported). Transient/unsupported deletes never mint:
-          // they only invalidate via the try helper's excluded check.
-          const affectedParentIds = new Set<string>()
           // Route immutability: deleting blocks under shared parents
           // rejects; missing rows keep existing no-op semantics.
           {
@@ -9925,9 +7354,6 @@ export class ChatDbAggregateService {
             if (!blk.found) continue
             deleteBlocksWrote = true
             if (blk.data.type !== null && PREVIEW_BLOCK_TYPES.has(blk.data.type)) deleteBlocksNav = true
-            if (isStableBlockStatus(blk.data.status) && !this.isUnsupportedBlock(blk.data)) {
-              affectedParentIds.add(blk.data.messageId)
-            }
           }
           const affectedFileIds = collectAffectedFileIds(
             blockIds.flatMap((blockId) => repos.fileRefs.listByBlock(blockId))
@@ -9935,32 +7361,11 @@ export class ChatDbAggregateService {
           // blocks.deleteMany handles order normalization within its own
           // savepoint transaction. FK cascade removes file_references.
           repos.blocks.deleteMany(blockIds)
-          if (syncCtx) {
-            for (const bid of knownIds) {
-              if (suppressedDeleteIds.has(bid)) continue
-              if (repos.blocks.getById(bid).found) continue // surviving row = no-op, never a remote delete
-              syncService.enqueueDeleteInTx(stx, 'message_block', bid, syncCtx.ts, syncCtx.deviceId)
-              syncNotify = true
-            }
-          }
-          // Ordinary block deletes issue exactly one messageBlock frame per
-          // surviving stable parent via the try helper (missing membership
-          // invalidates with 0 op; malformed/MAX_SAFE rolls back). Deleted
-          // parent or transient parent only invalidates.
-          if (syncCtx && affectedParentIds.size > 0) {
-            for (const pid of affectedParentIds) {
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, pid, syncCtx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          }
           return buildFileCleanupResult(repos, affectedFileIds)
         })
       } catch (e) {
-        this.recordSyncTxFailure('deleteBlocks', syncCtx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
       return result
     }, `deleteBlocks(${blockIds.length} blocks)`)
     return this.stampMutationEffects(
@@ -10310,7 +7715,6 @@ export class ChatDbAggregateService {
   upsertSegment(request: UpsertSegmentRequest): ChatDbResult<SegmentWire> {
     const { segmentId, topicId, name, messageIds, color, folded } = request
     const upsertSegmentResult = wrapResult(() => {
-      syncService.throwIfPublishBarrierHeld('upsertSegment')
       const route = request.branchId
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
@@ -10485,7 +7889,6 @@ export class ChatDbAggregateService {
     const { segmentId, name, color, folded, branchId } = request
     let updateSegmentMetadataStampTopic: string | null = null
     const updateSegmentMetadataResult = wrapResult(() => {
-      syncService.throwIfPublishBarrierHeld('updateSegmentMetadata')
       // Affected route is advisory-only (read-only pre-tx probe for the
       // effect stamp): the in-tx owner check below stays authoritative.
       // Missing rows are no-ops and carry no effects (optional-sets).
@@ -10545,7 +7948,6 @@ export class ChatDbAggregateService {
     const { segmentId, branchId } = request
     let deleteSegmentStampTopic: string | null = null
     const deleteSegmentResult = wrapResult(() => {
-      syncService.throwIfPublishBarrierHeld('deleteSegment')
       // Affected route is advisory-only (read-only pre-tx probe for the
       // effect stamp): the in-tx owner check below stays authoritative.
       // Missing rows are no-ops and carry no effects (optional-sets).
@@ -10581,7 +7983,6 @@ export class ChatDbAggregateService {
     const { segmentId, messageIds, branchId } = request
     let replaceSegmentMembershipStampTopic: string | null = null
     const replaceSegmentMembershipResult = wrapResult(() => {
-      syncService.throwIfPublishBarrierHeld('replaceSegmentMembership')
       // Affected route is advisory-only (read-only pre-tx probe for the
       // effect stamp): the in-tx owner check below stays authoritative.
       // Missing rows are no-ops and carry no effects (optional-sets).
@@ -10635,8 +8036,6 @@ export class ChatDbAggregateService {
     const reorderMessagesResult = wrapResult(() => {
       reorderMessagesStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('reorderMessages', topicId, route)
-      let notify = false
       let result: null
       try {
         result = this.db.transaction((tx) => {
@@ -10651,28 +8050,11 @@ export class ChatDbAggregateService {
             }
           }
           repos.messages.replaceOrder(topicId, messageIds, route)
-          // Incremental order_frame issuance (SYNC-DATA-048): with complete
-          // stored membership, mint/persist the winning frame and enqueue the
-          // matching order_frame reusing that clock (same tx). With missing
-          // membership, truthfully invalidate without any op and keep the
-          // user reorder successful (existing tryRefreshOrInvalidate semantics).
-          if (ctx) {
-            const outcome = syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(
-              tx as unknown as SyncTxExecutor,
-              topicId,
-              ctx.deviceId
-            )
-            if (outcome === 'refreshed') notify = true
-          } else {
-            syncService.invalidateParentFrameInTx(tx as unknown as SyncTxExecutor, 'topicMessage', topicId)
-          }
           return null
         })
       } catch (e) {
-        this.recordSyncTxFailure('reorderMessages', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `reorderMessages(${topicId})`)
     return this.stampMutationEffects(reorderMessagesResult, reorderMessagesStampIds, [
@@ -10713,8 +8095,6 @@ export class ChatDbAggregateService {
     const reorderAnswerGroupResult = wrapResult(() => {
       reorderAnswerGroupStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('reorderAnswerGroup', topicId, route)
-      let notify = false
       let result: ReorderAnswerGroupResponse
       try {
         result = this.db.transaction((tx) => {
@@ -10800,16 +8180,6 @@ export class ChatDbAggregateService {
             nextOwnerOrder[groupPositions[i]] = orderedMessageIds[i]
           }
           repos.messages.replaceOrder(topicId, nextOwnerOrder, route)
-          if (ctx) {
-            const outcome = syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(
-              tx as unknown as SyncTxExecutor,
-              topicId,
-              ctx.deviceId
-            )
-            if (outcome === 'refreshed') notify = true
-          } else {
-            syncService.invalidateParentFrameInTx(tx as unknown as SyncTxExecutor, 'topicMessage', topicId)
-          }
           return {
             topicId,
             askId,
@@ -10818,10 +8188,8 @@ export class ChatDbAggregateService {
           }
         })
       } catch (e) {
-        this.recordSyncTxFailure('reorderAnswerGroup', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `reorderAnswerGroup(${topicId})`)
     return this.stampMutationEffects(reorderAnswerGroupResult, reorderAnswerGroupStampIds, [
@@ -10881,7 +8249,7 @@ export class ChatDbAggregateService {
    * expectedName / expectedIsNameManuallyEdited are defined, the current
    * authority values are compared inside the same transaction; on mismatch
    * the current wire is returned unchanged (graceful no-op, no write, no
-   * sync intent, no updatedAt bump). Missing topic still throws NOT_FOUND.
+   * write, no updatedAt bump). Missing topic still throws NOT_FOUND.
    *
    * Returns ERR_NOT_FOUND if topic does not exist.
    */
@@ -10895,13 +8263,10 @@ export class ChatDbAggregateService {
     expectedIsNameManuallyEdited?: boolean | null
   ): ChatDbResult<JsonObject> {
     return wrapResult(() => {
-      const ctx = this.syncCtxForTopic('updateTopicMetadata', topicId)
-      let notify = false
       let result: JsonObject
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           const existing = repos.topics.getById(topicId)
           if (!existing.found) {
@@ -10970,31 +8335,11 @@ export class ChatDbAggregateService {
           if (!updated.found) {
             throw new ChatDbNotFoundError(`Topic ${topicId} was deleted during update`)
           }
-          // Transaction-bound sync intent: intentional patch keys only.
-          if (ctx) {
-            const payload: Record<string, unknown> = { id: topicId }
-            for (const k of Object.keys(patch)) {
-              if (
-                k === 'name' ||
-                k === 'pinned' ||
-                k === 'prompt' ||
-                k === 'isNameManuallyEdited' ||
-                k === 'updatedAt'
-              ) {
-                const v = patch[k]
-                if (v !== undefined) payload[k] = v
-              }
-            }
-            syncService.enqueueUpsertInTx(stx, 'topic', topicId, payload, ctx.ts, ctx.deviceId)
-            notify = true
-          }
           return topicToWireFull(updated.data)
         })
       } catch (e) {
-        this.recordSyncTxFailure('updateTopicMetadata', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `updateTopicMetadata(${topicId})`)
   }
@@ -11009,31 +8354,16 @@ export class ChatDbAggregateService {
     let softDeleteTopicStampIds: string[] = []
     const softDeleteTopicResult = wrapResult(() => {
       softDeleteTopicStampIds = this.captureAffectedTopicIds([topicId])
-      const ctx = this.syncCtxForTopic('softDeleteTopic', topicId)
-      let notify = false
       let result: null
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
-          const before = repos.topics.getById(topicId)
           repos.topics.softDelete(topicId, name)
-          if (ctx && before.found) {
-            const after = repos.topics.getById(topicId)
-            if (after.found && after.data.deletedAt != null) {
-              const payload: Record<string, unknown> = { id: topicId, deletedAt: after.data.deletedAt }
-              if (name !== undefined) payload.name = after.data.name
-              syncService.enqueueUpsertInTx(stx, 'topic', topicId, payload, ctx.ts, ctx.deviceId)
-              notify = true
-            }
-          }
           return null
         })
       } catch (e) {
-        this.recordSyncTxFailure('softDeleteTopic', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `softDeleteTopic(${topicId})`)
     return this.stampMutationEffects(softDeleteTopicResult, softDeleteTopicStampIds, [
@@ -11056,13 +8386,10 @@ export class ChatDbAggregateService {
     let restoreTopicStampIds: string[] = []
     const restoreTopicResult = wrapResult(() => {
       restoreTopicStampIds = this.captureAffectedTopicIds([topicId])
-      const ctx = this.syncCtxForTopic('restoreTopic', topicId)
-      let notify = false
       let result: JsonObject | null
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           const existing = repos.topics.getById(topicId)
           if (!existing.found || existing.data.deletedAt == null) {
@@ -11076,18 +8403,11 @@ export class ChatDbAggregateService {
           if (!restored.found) {
             throw new ChatDbNotFoundError(`Topic ${topicId} disappeared during restore`)
           }
-          if (ctx) {
-            // Explicit null deletedAt is intent to clear (payload-key semantics).
-            syncService.enqueueUpsertInTx(stx, 'topic', topicId, { id: topicId, deletedAt: null }, ctx.ts, ctx.deviceId)
-            notify = true
-          }
           return topicToWireFull(restored.data)
         })
       } catch (e) {
-        this.recordSyncTxFailure('restoreTopic', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `restoreTopic(${topicId})`)
     return this.stampMutationEffects(restoreTopicResult, restoreTopicStampIds, ['closure', 'navigation', 'structure'])
@@ -11136,20 +8456,16 @@ export class ChatDbAggregateService {
     return wrapResult(() => {
       // LOCK-004: exact deleted topic IDs are collected inside the transaction.
       const deletedTopicIds: string[] = []
-      const ctx = this.syncCtxForTopic('hardDeleteTopic', topicId)
-      let syncNotify = false
       let cleanup: { affectedFileIds: string[]; remainingReferenceCounts: Record<string, number> }
       try {
         cleanup = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           // Check topic exists
           const existing = repos.topics.getById(topicId)
           if (!existing.found) {
             return { affectedFileIds: [], remainingReferenceCounts: {}, deletedTopicIds: [] }
           }
-          const known = ctx ? syncService.isKnownEntityInTx(stx, 'topic', topicId) : false
           deletedTopicIds.push(topicId)
 
           // Collect affected file IDs and message IDs before cascade for
@@ -11159,36 +8475,17 @@ export class ChatDbAggregateService {
           const refsBeforeDelete = repos.fileRefs.listByMessages(messageIds)
           const allAffectedFileIds = collectAffectedFileIds(refsBeforeDelete)
 
-          // Local parent order frame (010): atomically invalidate topicMessage frame plus every messageBlock frame before cascade.
-          // Collect message IDs before cascade and invalidate frames inside same transaction, no clock mint.
-          for (const mid of messageIds) {
-            syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-          }
-          syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-
           // FK cascade: topic → messages → blocks → file_references;
           // topic → topic_segments → topic_segment_messages;
           // topic → topic_branches → owned messages (branch_id CASCADE).
           repos.topics.hardDelete(topicId)
-          // Resend intent (SYNC-DATA-055): the wiped topic carries no
-          // unfinished attempt — clear in the same transaction.
-          clearResendAttemptsForTopicInTx(stx, topicId)
-
-          // Transaction-bound sync intent: hard-delete tombstone in the same
-          // atomic boundary (known entities only — unknown ids never emit).
-          if (ctx && known) {
-            syncService.enqueueDeleteInTx(stx, 'topic', topicId, ctx.ts, ctx.deviceId)
-            syncNotify = true
-          }
 
           // Compute remaining counts after cascade
           return buildFileCleanupResult(repos, allAffectedFileIds)
         })
       } catch (e) {
-        this.recordSyncTxFailure('hardDeleteTopic', ctx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
 
       // LOCK-004: clean ordinary-chat traces after the DB commit, using the
       // exact deleted topic IDs. Cleanup failure is logged and non-fatal; it
@@ -11232,7 +8529,6 @@ export class ChatDbAggregateService {
    */
   purgeExpiredTopics(cutoffTimestamp: string): ChatDbResult<PurgeExpiredTopicsResponse> {
     return wrapResult(() => {
-      syncService.throwIfPublishBarrierHeld('purgeExpiredTopics')
       // LOCK-TRASH-10/13: the cutoff is caller-generated and shared-validated
       // at the IPC boundary; a fail-safe strict parse here rejects an invalid
       // cutoff with the existing typed validation semantics. LOCK-TRASH-13:
@@ -11296,19 +8592,8 @@ export class ChatDbAggregateService {
 
             deletedTopicIds.push(topic.id)
 
-            // Local frame invalidation (010): atomically invalidate topicMessage and every descendant messageBlock frame, no clock mint.
-            // Sync-unaware hard-delete lifecycle path — no outbox.
-            const stx = tx as unknown as SyncTxExecutor
-            for (const mid of messageIds) {
-              syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-            }
-            syncService.invalidateParentFrameInTx(stx, 'topicMessage', topic.id)
-
             // FK cascade: hard delete
             repos.topics.hardDelete(topic.id)
-            // Resend intent (SYNC-DATA-055): the wiped topic carries no
-            // unfinished attempt — clear in the same transaction.
-            clearResendAttemptsForTopicInTx(stx, topic.id)
           }
 
           cursor = page.nextCursor
@@ -11353,7 +8638,6 @@ export class ChatDbAggregateService {
    */
   emptyTrashTopics(assistantId: string): ChatDbResult<EmptyTrashTopicsResponse> {
     return wrapResult(() => {
-      syncService.throwIfPublishBarrierHeld('emptyTrashTopics')
       // LOCK-004: exact deleted topic IDs collected inside the transaction.
       const deletedTopicIds: string[] = []
 
@@ -11380,18 +8664,8 @@ export class ChatDbAggregateService {
 
             deletedTopicIds.push(topic.id)
 
-            // Local frame invalidation (010): atomically invalidate topicMessage and every descendant messageBlock frame, no clock mint.
-            const stx = tx as unknown as SyncTxExecutor
-            for (const mid of messageIds) {
-              syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-            }
-            syncService.invalidateParentFrameInTx(stx, 'topicMessage', topic.id)
-
             // FK cascade: hard delete
             repos.topics.hardDelete(topic.id)
-            // Resend intent (SYNC-DATA-055): the wiped topic carries no
-            // unfinished attempt — clear in the same transaction.
-            clearResendAttemptsForTopicInTx(stx, topic.id)
           }
 
           cursor = page.nextCursor
@@ -11415,7 +8689,6 @@ export class ChatDbAggregateService {
 
   transferTopicOwnership(topicId: string, assistantId: string): ChatDbResult<null> {
     return wrapResult(() => {
-      syncService.throwIfPublishBarrierHeld('transferTopicOwnership')
       this.db.transaction((tx) => {
         const repos = createRepositories(tx)
         const topic = repos.topics.getById(topicId)
@@ -11431,7 +8704,6 @@ export class ChatDbAggregateService {
 
   resetAssistantTopics(assistantId: string, replacementTopicId: string): ChatDbResult<ResetAssistantTopicsResponse> {
     return wrapResult(() => {
-      syncService.throwIfPublishBarrierHeld('resetAssistantTopics')
       // LOCK-004: exact hard-deleted topic IDs are collected inside the
       // transaction; the replacement topic is excluded from both deletion
       // and trace cleanup.
@@ -11455,16 +8727,7 @@ export class ChatDbAggregateService {
             const messageIds = repos.messages.listAllByTopic(topic.id).map((message) => message.id)
             affectedFileIds.push(...collectAffectedFileIds(repos.fileRefs.listByMessages(messageIds)))
             deletedTopicIds.push(topic.id)
-            // Local frame invalidation (010): atomically invalidate topicMessage and every descendant messageBlock frame, no clock mint.
-            const stx2 = tx as unknown as SyncTxExecutor
-            for (const mid of messageIds) {
-              syncService.invalidateParentFrameInTx(stx2, 'messageBlock', mid)
-            }
-            syncService.invalidateParentFrameInTx(stx2, 'topicMessage', topic.id)
             repos.topics.hardDelete(topic.id)
-            // Resend intent (SYNC-DATA-055): the wiped topic carries no
-            // unfinished attempt — clear in the same transaction.
-            clearResendAttemptsForTopicInTx(stx2, topic.id)
           }
           activeCursor = activePage.nextCursor
           trashCursor = trashPage.nextCursor
@@ -11505,9 +8768,8 @@ export class ChatDbAggregateService {
   // Stable message IDs are shared; no prefix cloning.
   //
   // Local-only: branch rows, branch-owned messages/blocks, and branch
-  // operations never enter the sync outbox, membership/frame clocks, or the
-  // baseline candidate (suppressed within existing sync boundaries — no wire
-  // contract change). Main-route rows remain syncable.
+  // operations are local authority rows only — they never leave this
+  // device's database.
   //
   // True-branch authority (BRANCH-1…BRANCH-12, see docs/adr/topic-branches.md):
   // every message has exactly one permanent owner (branch_id, null = main);
@@ -11860,40 +9122,6 @@ export class ChatDbAggregateService {
     return found.data!
   }
 
-  /**
-   * Per-route sync context: enforces the publish barrier identically to
-   * syncCtx(), then suppresses capture for branch routes (local-only) by
-   * returning null. Reference-target topics are likewise local-only: their
-   * LIVE foreign prefix is not representable on the wire, so the target topic
-   * and its own suffix capture no sync intent (the source topic keeps its
-   * normal sync). Ordinary main routes keep the real context.
-   */
-  private syncCtxForTopic(
-    channel: string,
-    topicId: string,
-    branchId?: string | null
-  ): { deviceId: string; ts: number } | null {
-    const ctx = this.syncCtx(channel)
-    if (!ctx) return null
-    if (this.normalizeBranchId(branchId) !== null) return null
-    if (topicId && this.topicHasReference(topicId)) return null
-    return ctx
-  }
-
-  /**
-   * Best-effort reference-target probe for pre-tx capture gating (root db).
-   * Tolerates a pre-018 database and any infrastructure uncertainty by NOT
-   * suppressing (existing capture behavior preserved); the in-tx guard is the
-   * authority.
-   */
-  private topicHasReference(topicId: string): boolean {
-    try {
-      return this.repos().topicReferences.exists(topicId)
-    } catch {
-      return false
-    }
-  }
-
   /** True when the topic owns at least one branch node (tolerates pre-016). */
   private topicHasBranchesInTx(db: BetterSQLite3Database<typeof schema>, topicId: string): boolean {
     try {
@@ -11914,8 +9142,9 @@ export class ChatDbAggregateService {
    * Best-effort pre-tx owner-route resolution for block payloads: the single
    * owning (topicId, branchId) route when every resolvable parent agrees,
    * otherwise null (preserve existing capture behavior — the in-tx
-   * fail-closed gate decides per block). Used only to suppress sync capture
-   * for branch-owned streaming writes; never an authority decision.
+   * fail-closed gate decides per block). Used only to distinguish
+   * branch-owned streaming writes from main-route ones; never an authority
+   * decision.
    */
   private resolveBlockOwnerRoute(blocksJson: JsonObject[]): { topicId: string; branchId: string | null } | null {
     let repos: ChatDbRepositories | null = null
@@ -11994,61 +9223,6 @@ export class ChatDbAggregateService {
     return winner
   }
 
-  /**
-   * Authoritative in-transaction owner-route resolution for a single block
-   * (fail-closed sync gate): the committed block row's parent wins, the
-   * wire parent is the fallback for not-yet-written rows. Returns null when
-   * the owner cannot be proven in-transaction (pre-first-chunk unknown).
-   * Never throws: infrastructure uncertainty resolves to null (suppressed).
-   */
-  private blockOwnerRouteInTx(
-    repos: ChatDbRepositories,
-    blockId: string,
-    wireMessageId?: string | null
-  ): { topicId: string; branchId: string | null } | null {
-    let messageId: string | null = null
-    try {
-      const brow = repos.blocks.getById(blockId)
-      if (brow.found) messageId = brow.data.messageId
-    } catch {
-      return null
-    }
-    if (!messageId && typeof wireMessageId === 'string' && wireMessageId.length > 0) {
-      messageId = wireMessageId
-    }
-    if (!messageId) return null
-    try {
-      const mrow = repos.messages.getById(messageId)
-      if (!mrow.found) return null
-      return { topicId: mrow.data.topicId, branchId: mrow.data.branchId ?? null }
-    } catch {
-      return null
-    }
-  }
-
-  /**
-   * Fail-closed branch suppression for block sync intent: true when the
-   * block's parent message is branch-owned (local-only) or its owner cannot
-   * be proven in-transaction (pre-first-chunk unknown). Callers skip sync
-   * intent (outbox, membership, frames) for suppressed blocks while the chat
-   * mutation itself still commits. Ordinary main-route writes still capture.
-   */
-  private isBlockSyncSuppressedInTx(
-    repos: ChatDbRepositories,
-    _db: BetterSQLite3Database<typeof schema>,
-    blockId: string,
-    wireMessageId?: string | null
-  ): boolean {
-    const owner = this.blockOwnerRouteInTx(repos, blockId, wireMessageId)
-    if (!owner) return true
-    return owner.branchId !== null
-  }
-
-  /**
-   * Direct child branches of one parent route in deterministic order
-   * (createdAt ASC, id ASC). `parentBranchId = null` addresses the level-1
-   * branches forked from the main route. Tolerates pre-016 databases.
-   */
   /**
    * Breadcrumb path for a route: root-first branch nodes from the level-1
    * ancestor down to the addressed branch. [] for the main route.
@@ -13147,14 +10321,10 @@ export class ChatDbAggregateService {
     const branchMessagesToTopicResult = wrapResult(() => {
       branchMessagesToTopicStampIds = this.captureAffectedTopicIds([sourceTopicId], [targetTopicId])
       const sourceRoute = this.normalizeBranchId(sourceBranchId)
-      const ctx = this.syncCtxForTopic('branchMessagesToTopic', targetTopicId)
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       let result: { messages: JsonObject[]; blocks: JsonObject[] }
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           // Validate source exists
           const srcTopic = repos.topics.getById(sourceTopicId)
@@ -13162,12 +10332,6 @@ export class ChatDbAggregateService {
             throw new ChatDbNotFoundError(`Topic ${sourceTopicId} does not exist`)
           }
 
-          // Ensure target (create-only). A missing target topic is
-          // represented only via the existing topic upsert semantics (same
-          // payload as ensureTopic/appendMessage closure, same tx, no new
-          // semantics): true creation emits the topic upsert parent-first;
-          // an existing target emits no topic op.
-          const topicExistedBefore = repos.topics.getById(targetTopicId).found
           repos.topics.ensure(targetTopicId, assistantId)
 
           // Validate anchor belongs to the source ROUTE (sidebar Copy Topic
@@ -13250,100 +10414,6 @@ export class ChatDbAggregateService {
             this.syncFileReferences(repos, allNewBlocks)
           }
 
-          // Transaction-bound sync intent (same atomic boundary, reused from
-          // pasteMessagesToTopic/insertMessagesAfterAnchor). Every cloned ID
-          // is a fresh Main-generated true create: stable cloned
-          // messages/blocks enqueue full-state upserts (sortOrder removed,
-          // final remapped askId verbatim) with true-create-only membership;
-          // transient/unsupported emit nothing (durable unsupported outcome
-          // for the latter). Source rows emit nothing and are untouched.
-          if (ctx) {
-            let tsOffset = 0
-            const nextTs = (): number => ctx.ts + tsOffset++
-            if (!topicExistedBefore) {
-              const created = repos.topics.getById(targetTopicId)
-              if (!created.found) throw new Error(`branchMessagesToTopic topic ${targetTopicId} missing after ensure`)
-              syncService.enqueueUpsertInTx(
-                stx,
-                'topic',
-                targetTopicId,
-                this.syncTopicPayload(created.data),
-                Math.max(0, ctx.ts - 2),
-                ctx.deviceId
-              )
-              syncNotify = true
-            }
-            let hasNewInclusion = false
-            for (const m of newMessages) {
-              const postRow = repos.messages.getById(m.id)
-              if (!postRow.found) throw new Error(`branchMessagesToTopic message ${m.id} missing in transaction`)
-              if (!isStableMessageStatus(postRow.data.status)) continue
-              hasNewInclusion = true
-              if (!this.shouldCaptureMessageCreate(postRow.data)) continue
-              const opTs = nextTs()
-              this.ensureTopicClosureInTx(stx, targetTopicId, opTs, ctx.deviceId)
-              const full = this.syncMessagePayloadFull(postRow.data)
-              delete full.sortOrder
-              const opId = syncService.enqueueUpsertInTx(stx, 'message', m.id, full, opTs, ctx.deviceId)
-              syncService.setMembershipClockInTx(stx, 'message', m.id, postRow.data.topicId, opTs, opId)
-              syncNotify = true
-            }
-            for (const blk of allNewBlocks) {
-              const postBlk = repos.blocks.getById(blk.id)
-              if (!postBlk.found) throw new Error(`branchMessagesToTopic block ${blk.id} missing in transaction`)
-              // Blocks under a transient parent never ride the wire: skip
-              // without closure (closure would fail closed). The per-parent
-              // frame decision below invalidates the transient parent.
-              const parentMsg = repos.messages.getById(postBlk.data.messageId)
-              if (!parentMsg.found || !isStableMessageStatus(parentMsg.data.status)) continue
-              if (!isStableBlockStatus(postBlk.data.status)) continue
-              if (this.isUnsupportedBlock(postBlk.data)) {
-                unsupportedBlockIds.push(blk.id)
-                continue
-              }
-              const opTs = nextTs()
-              this.ensureBlockParentClosureInTx(stx, blk.id, opTs, ctx.deviceId)
-              const full = this.syncBlockPayloadFull(postBlk.data)
-              delete full.sortOrder
-              const opId = syncService.enqueueUpsertInTx(stx, 'message_block', blk.id, full, opTs, ctx.deviceId)
-              syncService.setMembershipClockInTx(stx, 'message_block', blk.id, postBlk.data.messageId, opTs, opId)
-              syncNotify = true
-            }
-            // Local parent order frames — at most one topicMessage attempt
-            // plus one per new message parent where semantically required.
-            // Missing membership or excluded status invalidates with 0 op
-            // (truthful partial); malformed/clock/high-water throws and rolls
-            // back the whole branch including the ensured topic.
-            if (hasNewInclusion) {
-              if (
-                syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, targetTopicId, ctx.deviceId) === 'refreshed'
-              ) {
-                syncNotify = true
-              }
-            }
-            for (const m of newMessages) {
-              const postMsg = repos.messages.getById(m.id)
-              if (!postMsg.found) continue
-              if (!isStableMessageStatus(postMsg.data.status)) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', m.id)
-                continue
-              }
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, m.id, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          } else {
-            // Capture disabled: preserve existing truthful invalidation, no ops.
-            syncService.invalidateParentFrameInTx(stx, 'topicMessage', targetTopicId)
-            {
-              const mids = new Set<string>()
-              for (const blk of allNewBlocks) mids.add(blk.messageId)
-              for (const mid of mids) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-              }
-            }
-          }
-
           // Build wire response for renderer projection (no second read)
           const wireMessages = messagesToWire(newMessages)
           const wireBlocks = blocksToWire(allNewBlocks)
@@ -13351,11 +10421,8 @@ export class ChatDbAggregateService {
           return { messages: messagesWithBlocks, blocks: wireBlocks }
         })
       } catch (e) {
-        this.recordSyncTxFailure('branchMessagesToTopic', ctx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('branchMessagesToTopic', unsupportedBlockIds)
       return result
     }, `branchMessagesToTopic(${sourceTopicId} -> ${targetTopicId}, anchor=${anchorMessageId})`)
     return this.stampMutationEffects(branchMessagesToTopicResult, branchMessagesToTopicStampIds, [
@@ -13379,9 +10446,8 @@ export class ChatDbAggregateService {
    *   the parent's own inherited fork anchor — rejects fail-closed);
    * - inserts exactly one `topic_branches` row with the requested name
    *   (default applied by the renderer; Main stores verbatim);
-   * - emits NO sync outbox/frame/membership intent and touches no parent
-   *   frames, so the branch stays local-only within existing sync
-   *   boundaries (no wire contract change);
+   * - writes no other row and touches no parent state, so the branch stays
+   *   purely local;
    * - returns the created node plus the effective wire (shared prefix +
    *   empty suffix) for the renderer projection — a read projection only,
    *   never stored rows. Creating the branch immediately selects it
@@ -13404,9 +10470,6 @@ export class ChatDbAggregateService {
     const createBranchResult = wrapResult(
       () => {
         createBranchStampIds = this.captureAffectedTopicIds([topicId])
-        // Publish-barrier quiescence still enforced for branch writes; capture
-        // itself is always suppressed (local-only) below.
-        syncService.throwIfPublishBarrierHeld('createBranch')
         const parentRoute = this.normalizeBranchId(parentBranchId)
         if (!topicId || !anchorMessageId) {
           throw new ChatDbValidationError('createBranch requires topicId and anchorMessageId')
@@ -13498,9 +10561,8 @@ export class ChatDbAggregateService {
    *   a LIVE stable-ID prefix of the source route (canonical source
    *   IDs/topicId) plus its own empty suffix.
    *
-   * Local-only: emits NO sync outbox/frame/membership intent (the foreign
-   * prefix is not representable in sync); the source topic's own sync stays
-   * untouched.
+   * Local-only: writes no other row (the foreign prefix is a read-time
+   * composition); the source topic stays untouched.
    */
   createReferencedTopic(
     sourceTopicId: string,
@@ -13513,7 +10575,6 @@ export class ChatDbAggregateService {
     let createReferencedTopicStampIds: string[] = []
     const createReferencedTopicResult = wrapResult(() => {
       createReferencedTopicStampIds = this.captureAffectedTopicIds([sourceTopicId], [targetTopicId])
-      syncService.throwIfPublishBarrierHeld('createReferencedTopic')
       const sourceRoute = this.normalizeBranchId(sourceBranchId)
       if (!sourceTopicId || !targetTopicId || !anchorMessageId) {
         throw new ChatDbValidationError(
@@ -13547,9 +10608,9 @@ export class ChatDbAggregateService {
           )
         }
         const now = new Date().toISOString()
-        // Create target topic + relation atomically. No sync intent: this is
-        // a local-only reference relation whose foreign prefix is not
-        // representable on the wire; the source topic's sync is untouched.
+        // Create target topic + relation atomically. This is a purely local
+        // reference relation whose foreign prefix is read-time only; the
+        // source topic is untouched.
         const targetName = typeof name === 'string' && name.length > 0 ? name : null
         repos.topics.create({
           id: targetTopicId,
@@ -13827,13 +10888,12 @@ export class ChatDbAggregateService {
   /**
    * Rename a branch node (name-only; identity columns immutable). Branch
    * names live on the branch row — topic rename stays logical and separate.
-   * Local-only: no sync intent. Missing branch fails closed.
+   * Local-only. Missing branch fails closed.
    */
   renameBranch(topicId: string, branchId: string, name: string): ChatDbResult<{ branch: TopicBranchWire }> {
     let renameBranchStampIds: string[] = []
     const renameBranchResult = wrapResult(() => {
       renameBranchStampIds = this.captureAffectedTopicIds([topicId], [])
-      syncService.throwIfPublishBarrierHeld('renameBranch')
       if (!topicId || !branchId || !name) {
         throw new ChatDbValidationError('renameBranch requires topicId, branchId, and a non-empty name')
       }
@@ -13869,8 +10929,8 @@ export class ChatDbAggregateService {
    * Delete one branch subtree: the selected branch, all descendant
    * branches, and ONLY the messages/blocks/file references owned by those
    * branch IDs. Shared prefixes and sibling branches survive. Local-only:
-   * no sync intent (branch rows never carried clocks); main-route frames
-   * are untouched. After deleting the last branch the topic is
+   * nothing outside the topic's branch-owned rows changes. After deleting
+   * the last branch the topic is
    * indistinguishable from a never-branched topic.
    */
   deleteBranch(
@@ -13889,7 +10949,6 @@ export class ChatDbAggregateService {
     let deleteBranchStampIds: string[] = []
     const deleteBranchResult = wrapResult(() => {
       deleteBranchStampIds = this.captureAffectedTopicIds([topicId], [])
-      syncService.throwIfPublishBarrierHeld('deleteBranch')
       if (!topicId || !branchId) {
         throw new ChatDbValidationError('deleteBranch requires topicId and branchId')
       }
@@ -14082,9 +11141,8 @@ export class ChatDbAggregateService {
    *
    * Atomic in one root transaction: branch row + message owners + per-owner
    * dense orders. Any validation failure rejects with zero writes.
-   * Local-only: no sync outbox/membership/frame writes; pre-existing main
-   * sync artifacts for moved IDs are deliberately left untouched (caveat,
-   * outside claim).
+   * Local-only: only branch rows and message owners change; no other row
+   * is touched.
    *
    * Context-window inheritance (optional): when the caller supplies the
    * source route's anchor and the assistant window size, the destination
@@ -14119,7 +11177,6 @@ export class ChatDbAggregateService {
     const moveSelectedTurnsToNewBranchResult = wrapResult(
       () => {
         moveSelectedTurnsToNewBranchStampIds = this.captureAffectedTopicIds([topicId])
-        syncService.throwIfPublishBarrierHeld('moveSelectedTurnsToNewBranch')
         const sourceRoute = this.normalizeBranchId(sourceBranchId)
         if (!topicId || !Array.isArray(selectedGroupIds) || selectedGroupIds.length === 0) {
           throw new ChatDbValidationError('moveSelectedTurnsToNewBranch requires topicId and selectedGroupIds')
@@ -14525,7 +11582,6 @@ export class ChatDbAggregateService {
     const replayBranchOperationResult = wrapResult(
       () => {
         replayBranchOperationStampIds = this.captureAffectedTopicIds([topicId])
-        syncService.throwIfPublishBarrierHeld('replayBranchOperation')
         if (!topicId) {
           throw new ChatDbValidationError('replayBranchOperation requires topicId')
         }
@@ -15292,57 +12348,11 @@ export class ChatDbAggregateService {
     const cloneMessagesToTopicResult = wrapResult(() => {
       cloneMessagesToTopicStampIds = this.captureAffectedTopicIds([targetTopicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('cloneMessagesToTopic', targetTopicId, route)
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       try {
         this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
-          // Ensure target topic exists (create-only). A missing target is
-          // represented only via the existing topic upsert semantics (same
-          // payload as ensureTopic/appendMessage closure, same tx, no new
-          // semantics): true creation emits the topic upsert parent-first;
-          // an existing target emits no topic op.
-          const topicExistedBefore = repos.topics.getById(targetTopicId).found
           repos.topics.ensure(targetTopicId, assistantId)
-          if (ctx && !topicExistedBefore) {
-            const created = repos.topics.getById(targetTopicId)
-            if (!created.found) throw new Error(`cloneMessagesToTopic topic ${targetTopicId} missing after ensure`)
-            syncService.enqueueUpsertInTx(
-              stx,
-              'topic',
-              targetTopicId,
-              this.syncTopicPayload(created.data),
-              Math.max(0, ctx.ts - 2),
-              ctx.deviceId
-            )
-            syncNotify = true
-          }
-
-          // Pre-state snapshots for sync diffing (taken before any mutation
-          // in this tx; same pattern as insert/paste).
-          const preMessageRows = new Map<string, MessageData>()
-          const preBlockRows = new Map<string, MessageBlockData>()
-          if (ctx) {
-            const seenMsg = new Set<string>()
-            for (const entry of entries) {
-              const mid = (entry.message as Record<string, unknown>).id as string
-              if (typeof mid === 'string' && mid.length > 0 && !seenMsg.has(mid)) {
-                seenMsg.add(mid)
-                const pre = repos.messages.getById(mid)
-                if (pre.found) preMessageRows.set(mid, { ...pre.data, overflow: { ...pre.data.overflow } })
-              }
-              for (const b of entry.blocks) {
-                const bid = (b as Record<string, unknown>).id as string
-                if (typeof bid === 'string' && bid.length > 0 && !preBlockRows.has(bid)) {
-                  const pre = repos.blocks.getById(bid)
-                  if (pre.found) preBlockRows.set(bid, { ...pre.data, overflow: { ...pre.data.overflow } })
-                }
-              }
-            }
-          }
 
           // Phase 1 — convert every entry, enforce block ownership, and
           // classify as new vs existing. Cross-topic ownership and duplicate
@@ -15441,214 +12451,10 @@ export class ChatDbAggregateService {
               this.syncFileReferences(repos, plan.blocks)
             }
           }
-
-          // Transaction-bound sync intent (same atomic boundary, reused from
-          // insert/paste/branch true-create enqueue + membership + frame
-          // helpers — no new mechanism, no new wire). Ordinary clone contract:
-          // fresh-ID `success` messages (shouldCapture gate) plus `success` +
-          // supported blocks under a `success` parent enqueue full-state
-          // upserts with true-create-only membership; existing rows enqueue
-          // allowlisted diffs only with membership preserved (never
-          // backfilled); transient / non-success-terminal / unsupported rows
-          // emit nothing (durable unsupported outcome for the latter) so the
-          // frame helpers below invalidate truthfully instead of faking
-          // complete. Source rows are untouched by definition (fresh IDs).
-          if (ctx) {
-            let tsOffset = 0
-            const nextTs = (): number => ctx.ts + tsOffset++
-            const distinctMids: string[] = []
-            const seenMids = new Set<string>()
-            for (const entry of entries) {
-              const mid = (entry.message as Record<string, unknown>).id as string
-              if (typeof mid === 'string' && !seenMids.has(mid)) {
-                seenMids.add(mid)
-                distinctMids.push(mid)
-              }
-            }
-            let hasNewInclusion = false
-            let hasDemotion = false
-            for (const mid of distinctMids) {
-              const postRow = repos.messages.getById(mid)
-              if (!postRow.found) throw new Error(`cloneMessagesToTopic message ${mid} missing in transaction`)
-              const pre = preMessageRows.get(mid) ?? null
-              const isTrueCreate = !pre
-              const postStable = isStableMessageStatus(postRow.data.status)
-              const preStable = pre ? isStableMessageStatus(pre.status) : false
-              if (pre && preStable && !postStable) hasDemotion = true
-              // Ordinary clone inclusion: fresh-ID success creates (existing
-              // stable→stable patches never advance the topic frame by
-              // themselves; stable promotion of an existing row counts).
-              const postSuccess = postRow.data.status === 'success'
-              const preSuccess = pre ? pre.status === 'success' : false
-              if ((isTrueCreate && postSuccess) || (pre && !preSuccess && postSuccess)) hasNewInclusion = true
-              if (!postStable) continue
-              if (isTrueCreate) {
-                // Fresh-ID ordinary clone: success only. Non-success
-                // terminals stay local-only (no op, no membership) so the
-                // frame decision below stays truthful partial.
-                if (!postSuccess) continue
-                if (!this.shouldCaptureMessageCreate(postRow.data)) continue
-                const opTs = nextTs()
-                this.ensureTopicClosureInTx(stx, targetTopicId, opTs, ctx.deviceId)
-                const full = this.syncMessagePayloadFull(postRow.data)
-                delete full.sortOrder
-                const opId = syncService.enqueueUpsertInTx(stx, 'message', mid, full, opTs, ctx.deviceId)
-                syncService.setMembershipClockInTx(stx, 'message', mid, postRow.data.topicId, opTs, opId)
-                syncNotify = true
-              } else {
-                const diff = this.diffMessagePayload(pre, postRow.data)
-                if (!diff) continue
-                delete diff.sortOrder
-                if (Object.keys(diff).length <= 2) continue
-                const opTs = nextTs()
-                this.ensureTopicClosureInTx(stx, targetTopicId, opTs, ctx.deviceId)
-                syncService.enqueueUpsertInTx(stx, 'message', mid, diff, opTs, ctx.deviceId)
-                syncNotify = true
-              }
-            }
-            const distinctBids: string[] = []
-            const seenBids = new Set<string>()
-            for (const plan of phase4Plans) {
-              for (const blk of plan.blocks) {
-                if (!seenBids.has(blk.id)) {
-                  seenBids.add(blk.id)
-                  distinctBids.push(blk.id)
-                }
-              }
-            }
-            for (const bid of distinctBids) {
-              const postBlk = repos.blocks.getById(bid)
-              if (!postBlk.found) throw new Error(`cloneMessagesToTopic block ${bid} missing in transaction`)
-              // Blocks under a non-success parent never ride the ordinary
-              // clone wire: skip without closure (closure would fail closed or
-              // fabricate a non-ordinary parent). The per-parent frame decision
-              // below invalidates that parent.
-              const parentMsg = repos.messages.getById(postBlk.data.messageId)
-              if (!parentMsg.found || parentMsg.data.status !== 'success') continue
-              // Ordinary clone blocks: success + supported only.
-              if (postBlk.data.status !== 'success') continue
-              if (this.isUnsupportedBlock(postBlk.data)) {
-                unsupportedBlockIds.push(bid)
-                continue
-              }
-              const pre = preBlockRows.get(bid) ?? null
-              if (!pre) {
-                const opTs = nextTs()
-                this.ensureBlockParentClosureInTx(stx, bid, opTs, ctx.deviceId)
-                const full = this.syncBlockPayloadFull(postBlk.data)
-                delete full.sortOrder
-                const opId = syncService.enqueueUpsertInTx(stx, 'message_block', bid, full, opTs, ctx.deviceId)
-                syncService.setMembershipClockInTx(stx, 'message_block', bid, postBlk.data.messageId, opTs, opId)
-                syncNotify = true
-              } else {
-                if (postBlk.data.messageId !== pre.messageId) continue
-                const diff = this.diffBlockPayload(pre, postBlk.data)
-                if (!diff) continue
-                delete diff.sortOrder
-                if (Object.keys(diff).length <= 2) continue
-                const opTs = nextTs()
-                this.ensureBlockParentClosureInTx(stx, bid, opTs, ctx.deviceId)
-                syncService.enqueueUpsertInTx(stx, 'message_block', bid, diff, opTs, ctx.deviceId)
-                syncNotify = true
-              }
-            }
-            // Local parent order frames — exactly one topicMessage attempt when
-            // semantically required plus one per affected block parent where
-            // required. Pure stable→stable content patches advance nothing;
-            // inclusion changes use the existing try helpers (missing /
-            // excluded invalidates with 0 op, malformed rolls back).
-            if (hasDemotion) {
-              syncService.invalidateParentFrameInTx(stx, 'topicMessage', targetTopicId)
-              for (const mid of distinctMids) {
-                const pre = preMessageRows.get(mid)
-                const postRow = repos.messages.getById(mid)
-                const preStable = pre ? isStableMessageStatus(pre.status) : false
-                const postStable = postRow.found ? isStableMessageStatus(postRow.data.status) : false
-                if (pre && preStable && !postStable) {
-                  syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-                }
-              }
-            } else if (hasNewInclusion) {
-              if (
-                syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, targetTopicId, ctx.deviceId) === 'refreshed'
-              ) {
-                syncNotify = true
-              }
-            }
-            const affectedParents = new Set<string>()
-            for (const mid of distinctMids) affectedParents.add(mid)
-            for (const bid of distinctBids) {
-              const pre = preBlockRows.get(bid)
-              const postBlk = repos.blocks.getById(bid)
-              if (pre) affectedParents.add(pre.messageId)
-              if (postBlk.found) affectedParents.add(postBlk.data.messageId)
-            }
-            for (const mid of affectedParents) {
-              const postMsg = repos.messages.getById(mid)
-              if (!postMsg.found) continue
-              const postSuccess = postMsg.data.status === 'success'
-              const pre = preMessageRows.get(mid) ?? null
-              const preSuccess = pre ? pre.status === 'success' : false
-              const preStable = pre ? isStableMessageStatus(pre.status) : false
-              const postStable = isStableMessageStatus(postMsg.data.status)
-              if (pre && preStable && !postStable) continue // already invalidated above
-              if (!postStable) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-                continue
-              }
-              const isNewlyIncludedParent = (!pre && postSuccess) || (!!pre && !preSuccess && postSuccess)
-              let needsBlockFrame = isNewlyIncludedParent
-              if (!needsBlockFrame) {
-                for (const bid of distinctBids) {
-                  const bPre = preBlockRows.get(bid)
-                  const bPost = repos.blocks.getById(bid)
-                  if (!bPost.found) continue
-                  if (bPost.data.messageId !== mid && (!bPre || bPre.messageId !== mid)) continue
-                  if (!bPre) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  if (bPre.messageId !== bPost.data.messageId) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  const preIncluded = bPre.status === 'success' && !this.isUnsupportedBlock(bPre)
-                  const postIncluded = bPost.data.status === 'success' && !this.isUnsupportedBlock(bPost.data)
-                  if (preIncluded !== postIncluded) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  if (!postIncluded) {
-                    needsBlockFrame = true
-                    break
-                  }
-                }
-              }
-              if (!needsBlockFrame) continue
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, mid, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          } else {
-            // Capture disabled: preserve existing truthful invalidation, no ops.
-            syncService.invalidateParentFrameInTx(stx, 'topicMessage', targetTopicId)
-            {
-              const mids = new Set<string>()
-              for (const plan of phase4Plans) {
-                for (const blk of plan.blocks) mids.add(blk.messageId)
-              }
-              for (const mid of mids) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-              }
-            }
-          }
         })
       } catch (e) {
-        this.recordSyncTxFailure('cloneMessagesToTopic', ctx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('cloneMessagesToTopic', unsupportedBlockIds)
 
       return null
     }, `cloneMessagesToTopic(${targetTopicId}, ${entries.length} entries)`)
@@ -15667,18 +12473,6 @@ export class ChatDbAggregateService {
    * - Deletes owned blocks and resets each message's status, sortOrder, and clears model.
    * - Returns file cleanup facts for deleted blocks.
    *
-   * Sync (SYNC-DATA-055 intent slice + issuer slice): in the same
-   * transaction, persists one local-only resend attempt intent per reset
-   * message (fresh Main-authoritative attempt id, topic/message/askId, reset
-   * timestamp, removed old stable block IDs for that message — never
-   * content/paths) and returns the per-message attempt mapping in the
-   * success response so the resend/regenerate execution can carry the id in
-   * its streaming/final DB writes. A new reset deterministically supersedes
-   * any prior intent for the same message (PK upsert). The intent emits no
-   * outbox, fabricates no error/final state, and is consumed only by the
-   * success-final stable_replace issuer (updateMessage /
-   * updateMessageAndBlocks).
-   *
    * Atomicity: one root SQLite transaction.
    */
   /**
@@ -15687,13 +12481,12 @@ export class ChatDbAggregateService {
    *
    * Runs INSIDE the caller's root `db.transaction` — never opens its own
    * transaction and never wraps results. Preserves the exact low-level block
-   * ownership, file cleanup, replaceOrder, frame invalidation, and resend
-   * attempt persistence semantics.
+   * ownership, file cleanup, replaceOrder, and in-memory resend attempt
+   * mapping semantics.
    */
   private resetMessagesCoreInTx(
     _tx: unknown,
     repos: ChatDbRepositories,
-    stx: SyncTxExecutor,
     topicId: string,
     messages: Array<{ message: JsonObject; blocks: JsonObject[] }> | string[],
     blockIdsToDelete: string[],
@@ -15739,16 +12532,12 @@ export class ChatDbAggregateService {
       }
     }
 
-    // Capture parent messageIds for frame invalidation before deletion (still present)
+    // Capture the parent messageIds of deleted blocks before deletion (still present)
     const ownedBlockParentIds = new Set<string>()
-    const removedByMessage = new Map<string, string[]>()
     for (const bid of ownedBlockIds) {
       const blk = repos.blocks.getById(bid)
       if (blk.found) {
         ownedBlockParentIds.add(blk.data.messageId)
-        const list = removedByMessage.get(blk.data.messageId)
-        if (list) list.push(bid)
-        else removedByMessage.set(blk.data.messageId, [bid])
       }
     }
 
@@ -15800,29 +12589,17 @@ export class ChatDbAggregateService {
       repos.messages.listByTopic(topicId, route).map((m) => m.id),
       route
     )
-
-    // Unsupported structural path (010) — truthful invalidation inside same transaction, no clock mint
-    syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
     const resetMsgIds = new Set<string>(ownedBlockParentIds)
     for (const item of messages) {
       const mid = typeof item === 'string' ? item : ((item as { message: JsonObject }).message?.id as string)
       if (typeof mid === 'string' && mid.length > 0) resetMsgIds.add(mid)
     }
-    for (const mid of resetMsgIds) {
-      syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-    }
 
-    // Local-only resend attempt intent (SYNC-DATA-055 intent slice): one
-    // row per reset message in the same transaction. Fresh
-    // Main-authoritative attempt id per message; askId from the reset
-    // payload when present, otherwise from the surviving row; removed ids
-    // are the owned deleted blocks for that message only. Strict
-    // validation throws roll back the whole reset. No outbox, no wire.
-    // The per-message mapping returns in the success response (strictly
-    // closed messageId + attemptId entries) for the resend/regenerate
-    // execution context; consumption happens only in the success-final
-    // stable_replace issuer.
-    const resetTimestamp = Date.now()
+    // Local-only resend attempt intent: one mapping per reset message in the
+    // same transaction, with a fresh Main-authoritative attempt id per
+    // message. Strict validation throws roll back the whole reset. The
+    // per-message mapping returns in the success response for the
+    // resend/regenerate execution context.
     const attempts: ResendAttemptMapping[] = []
     for (const item of messages) {
       const rawMessage = typeof item === 'string' ? null : ((item as { message: JsonObject }).message ?? null)
@@ -15830,25 +12607,7 @@ export class ChatDbAggregateService {
       if (typeof mid !== 'string' || mid.length === 0) {
         throw new ChatDbConflictError(`resetMessagesForResend message without id in topic ${topicId}`)
       }
-      let askId: string | null = null
-      const wireAsk = (rawMessage as Record<string, unknown> | null)?.askId
-      if (typeof wireAsk === 'string' && wireAsk.length > 0) {
-        askId = wireAsk
-      } else {
-        const surviving = repos.messages.getInTopic(mid, topicId)
-        if (surviving.found && typeof surviving.data.askId === 'string' && surviving.data.askId.length > 0) {
-          askId = surviving.data.askId
-        }
-      }
       const attemptId = randomUUID()
-      persistResendAttemptInTx(stx, {
-        messageId: mid,
-        attemptId,
-        topicId,
-        askId,
-        resetTimestamp,
-        removedBlockIds: removedByMessage.get(mid) ?? []
-      })
       attempts.push({ messageId: mid, attemptId })
     }
 
@@ -15865,14 +12624,11 @@ export class ChatDbAggregateService {
     let resetMessagesForResendStampIds: string[] = []
     const resetMessagesForResendResult = wrapResult(() => {
       resetMessagesForResendStampIds = this.captureAffectedTopicIds([topicId], [])
-      syncService.throwIfPublishBarrierHeld('resetMessagesForResend')
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
-        const stx = tx as unknown as SyncTxExecutor
         const { cleanup, attempts } = this.resetMessagesCoreInTx(
           tx,
           repos,
-          stx,
           topicId,
           messages,
           blockIdsToDelete,
@@ -16049,7 +12805,6 @@ export class ChatDbAggregateService {
     let resendUserMessagesStampIds: string[] = []
     const resendUserMessagesResult = wrapResult(() => {
       resendUserMessagesStampIds = this.captureAffectedTopicIds([topicId], [])
-      syncService.throwIfPublishBarrierHeld('resendUserMessages')
       // Defense in depth: the IPC contract validates the same shape, but
       // direct callers must also fail closed rather than writing an id-only
       // model into a new/override execution message.
@@ -16057,7 +12812,6 @@ export class ChatDbAggregateService {
       const route = this.normalizeBranchId(branchId)
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
-        const stx = tx as unknown as SyncTxExecutor
         const topic = repos.topics.getById(topicId)
         if (!topic.found) {
           throw new ChatDbNotFoundError(`Topic ${topicId} does not exist`)
@@ -16159,7 +12913,7 @@ export class ChatDbAggregateService {
           }
         }
 
-        const core = this.resetMessagesCoreInTx(tx, repos, stx, topicId, entries, blockIdsToDelete, route)
+        const core = this.resetMessagesCoreInTx(tx, repos, topicId, entries, blockIdsToDelete, route)
         const execMessages: MessageBlockEntry[] = []
         for (const e of entries) {
           const mid = (e.message as Record<string, unknown>).id as string
@@ -16205,11 +12959,9 @@ export class ChatDbAggregateService {
     let regenerateAssistantMessageStampIds: string[] = []
     const regenerateAssistantMessageResult = wrapResult(() => {
       regenerateAssistantMessageStampIds = this.captureAffectedTopicIds([topicId], [])
-      syncService.throwIfPublishBarrierHeld('regenerateAssistantMessage')
       const route = this.normalizeBranchId(branchId)
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
-        const stx = tx as unknown as SyncTxExecutor
         const topic = repos.topics.getById(topicId)
         if (!topic.found) {
           throw new ChatDbNotFoundError(`Topic ${topicId} does not exist`)
@@ -16251,7 +13003,7 @@ export class ChatDbAggregateService {
         const blks = repos.blocks.listByMessage(assistantMessageId)
         const blockIdsToDelete = blks.map((b) => b.id)
 
-        const core = this.resetMessagesCoreInTx(tx, repos, stx, topicId, [entry], blockIdsToDelete, route)
+        const core = this.resetMessagesCoreInTx(tx, repos, topicId, [entry], blockIdsToDelete, route)
         const row = repos.messages.getInTopic(assistantMessageId, topicId)
         if (!row.found || (row.data.branchId ?? null) !== route) {
           throw new ChatDbConflictError(`Semantic regenerate message ${assistantMessageId} missing after write`)
@@ -16270,61 +13022,22 @@ export class ChatDbAggregateService {
   }
 
   /**
-   * Delete a batch of messages with segment membership cleanup in the
-   * same transaction. Segment memberships are removed; empty segments
-   * are deleted per existing repository semantics. Segment membership
-   * changes stay local-only (no segment wire fields/ops).
-   *
-   * Ownership enforcement: only messages owned by the request topic are
-   * processed. Foreign/missing IDs are silently skipped (consistent with
-   * deleteMessages semantics). File refs are collected from owned IDs
-   * only, so foreign IDs never appear in the cleanup result.
-   *
-   * Sync (SYNC-DATA-048): for each owned/known message actually deleted,
-   * enqueue the existing message delete/tombstone intent with the same
-   * semantics as deleteMessages; deleted messageBlock parent frames are
-   * removed; the surviving topic attempts the existing topicMessage frame
-   * refresh+enqueue via the try helper (complete membership: exactly one
-   * updated winning frame + one matching order_frame op; missing/
-   * unversioned membership: user mutation succeeds, frame invalidated,
-   * zero frame op). Malformed/high-water/transactional errors roll back
-   * rows, segment memberships, outbox/tombstones/frames together.
-   *
-   * Returns file cleanup facts for blocks whose file_references cascade.
-   *
-   * Atomicity: one root SQLite transaction.
-   */
-  /**
    * Shared transaction-internal message deletion core.
    *
    * Runs INSIDE the caller's root `db.transaction` — never opens its own
    * transaction (no nesting). Performs the exact `deleteMessagesWithSegments`
-   * cleanup/frame/sync sequence for the supplied owned IDs: file-ref harvest,
-   * segment membership cleanup (empty segments auto-deleted by the
-   * repository), message delete + resend-intent clear, sync delete intents,
-   * and parent-frame invalidation/refresh. Returns affected file IDs; the
-   * caller builds its own response in the same tx.
+   * cleanup sequence for the supplied owned IDs: file-ref harvest, segment
+   * membership cleanup (empty segments auto-deleted by the repository),
+   * message delete + resend-intent clear, and boundary maintenance. Returns
+   * affected file IDs; the caller builds its own response in the same tx.
    */
   private deleteOwnedMessagesCoreInTx(
     _tx: unknown,
     repos: ReturnType<typeof createRepositories>,
-    stx: SyncTxExecutor,
-    ctx: { deviceId: string; ts: number } | null,
     topicId: string,
     ownedIds: string[],
-    notify: { value: boolean },
-    boundarySnapshots?: InheritanceBoundarySnapshot[],
-    /**
-     * Rows that must leave the authority local-only even when the caller holds a
-     * sync context: branch-owned suffix rows are never on the wire, so their
-     * removal carries no delete intent.
-     */
-    localOnlyIds?: string[]
+    boundarySnapshots?: InheritanceBoundarySnapshot[]
   ): string[] {
-    const localOnlySet = new Set(localOnlyIds ?? [])
-    const knownIds = ctx
-      ? ownedIds.filter((id) => !localOnlySet.has(id) && syncService.isKnownEntityInTx(stx, 'message', id))
-      : []
     const refs = repos.fileRefs.listByMessages(ownedIds)
     const affectedFileIds = collectAffectedFileIds(refs)
     for (const seg of repos.segments.listByTopic(topicId)) {
@@ -16339,30 +13052,6 @@ export class ChatDbAggregateService {
       // composition is still the pre-delete one, so the predecessor is exact.
       this.advanceInheritanceBoundariesInTx(repos, topicId, ownedIds, boundarySnapshots)
       repos.messages.deleteMany(ownedIds)
-      clearResendAttemptsInTx(stx, ownedIds)
-    }
-    if (ctx) {
-      for (const id of knownIds) {
-        syncService.enqueueDeleteInTx(stx, 'message', id, ctx.ts, ctx.deviceId)
-        notify.value = true
-      }
-    }
-    if (ownedIds.length > 0) {
-      for (const did of ownedIds) {
-        syncService.invalidateParentFrameInTx(stx, 'messageBlock', did)
-      }
-      if (ctx) {
-        const topicRow = repos.topics.getById(topicId)
-        if (topicRow.found) {
-          if (syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, topicId, ctx.deviceId) === 'refreshed') {
-            notify.value = true
-          }
-        } else {
-          syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-        }
-      } else {
-        syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-      }
     }
     return affectedFileIds
   }
@@ -16376,14 +13065,10 @@ export class ChatDbAggregateService {
     const deleteMessagesWithSegmentsResult = wrapResult(() => {
       deleteMessagesWithSegmentsStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('deleteMessagesWithSegments', topicId, route)
-      let notify = false
       let result: FileCleanupResult
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
-          const notifyRef = { value: false }
 
           // BRANCH-4 owner equality only: every requested ID must be owned
           // by the addressed route (missing rows keep no-op via the guard
@@ -16401,15 +13086,12 @@ export class ChatDbAggregateService {
             }
           }
 
-          const affectedFileIds = this.deleteOwnedMessagesCoreInTx(tx, repos, stx, ctx, topicId, ownedIds, notifyRef)
-          notify = notifyRef.value
+          const affectedFileIds = this.deleteOwnedMessagesCoreInTx(tx, repos, topicId, ownedIds)
           return buildFileCleanupResult(repos, affectedFileIds)
         })
       } catch (e) {
-        this.recordSyncTxFailure('deleteMessagesWithSegments', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `deleteMessagesWithSegments(${topicId}, ${messageIds.length} msgs)`)
     return this.stampMutationEffects(deleteMessagesWithSegmentsResult, deleteMessagesWithSegmentsStampIds, [
@@ -16436,7 +13118,7 @@ export class ChatDbAggregateService {
    *   message+block wires per deleted message, contiguous restore groups
    *   with surviving anchors, and pre-delete full snapshots of intersecting
    *   segments.
-   * - The actual deletion shares the exact bulk cleanup/frame/sync core
+   * - The actual deletion shares the exact bulk cleanup core
    *   (`deleteOwnedMessagesCoreInTx` — no nesting, no copied logic); then
    *   read post-delete user IDs + full segment catalog in the same tx.
    * - Commit-time notify matches the bulk path. Bulk compat
@@ -16451,13 +13133,10 @@ export class ChatDbAggregateService {
     const deleteMessagesWithDependentsResult = wrapResult(() => {
       deleteMessagesWithDependentsStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('deleteMessagesWithDependents', topicId, route)
-      let notify = false
       let result: DeleteMessagesWithDependentsResponse
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
           if (!Array.isArray(messageIds) || messageIds.length === 0) {
             throw new ChatDbValidationError('messageIds must be a non-empty array of stable root message IDs')
           }
@@ -16596,22 +13275,10 @@ export class ChatDbAggregateService {
             }
             flushRun(ordered.length)
           }
-
-          const notifyRef = { value: false }
           // Boundary snapshots stay empty unless this delete actually moves a
           // branch anchor or a cross-topic reference endpoint.
           const boundarySnapshots: InheritanceBoundarySnapshot[] = []
-          const affectedFileIds = this.deleteOwnedMessagesCoreInTx(
-            tx,
-            repos,
-            stx,
-            ctx,
-            topicId,
-            ownedIds,
-            notifyRef,
-            boundarySnapshots
-          )
-          notify = notifyRef.value
+          const affectedFileIds = this.deleteOwnedMessagesCoreInTx(tx, repos, topicId, ownedIds, boundarySnapshots)
           const remainingOrdered = repos.messages.listByTopic(topicId)
           const remainingUserMessageIds = remainingOrdered.filter((m) => m.role === 'user').map((m) => m.id)
           const segments = repos.segments.listByTopic(topicId).map((seg) => {
@@ -16635,10 +13302,8 @@ export class ChatDbAggregateService {
           }
         })
       } catch (e) {
-        this.recordSyncTxFailure('deleteMessagesWithDependents', ctx, e)
         throw e
       }
-      if (notify) syncService.notifyEnqueued()
       return result
     }, `deleteMessagesWithDependents(${topicId}, ${messageIds.length} roots)`)
     return this.stampMutationEffects(deleteMessagesWithDependentsResult, deleteMessagesWithDependentsStampIds, [
@@ -16692,35 +13357,14 @@ export class ChatDbAggregateService {
     const pasteMessagesToTopicResult = wrapResult(() => {
       pasteMessagesToTopicStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
-      const ctx = this.syncCtxForTopic('pasteMessagesToTopic', topicId, route)
-      let syncNotify = false
-      const unsupportedBlockIds: string[] = []
       let result: FileCleanupResult
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          const stx = tx as unknown as SyncTxExecutor
 
           // Ensure topic exists (local behavior preserved). A missing target
           // topic is represented only via the existing topic upsert semantics
-          // (same payload as ensureTopic/appendMessage closure, same tx, no
-          // new semantics): true creation emits the topic upsert; existing
-          // untracked topics are covered lazily by per-message closure below.
-          const topicExistedBefore = repos.topics.getById(topicId).found
           repos.topics.ensure(topicId)
-          if (ctx && !topicExistedBefore) {
-            const created = repos.topics.getById(topicId)
-            if (!created.found) throw new Error(`pasteMessagesToTopic topic ${topicId} missing after ensure`)
-            syncService.enqueueUpsertInTx(
-              stx,
-              'topic',
-              topicId,
-              this.syncTopicPayload(created.data),
-              Math.max(0, ctx.ts - 2),
-              ctx.deviceId
-            )
-            syncNotify = true
-          }
 
           // Compute the starting insert position within the route owner's
           // rows (append at owner end when absent).
@@ -16742,27 +13386,6 @@ export class ChatDbAggregateService {
           // matching the legacy loop's prior-ref harvest timing exactly.
           const phase4Plans: Array<{ blocks: MessageBlockData[]; harvest: boolean }> = []
           const allAffectedFileIds: string[] = []
-          // Pre-state snapshots for sync diffing (taken before any mutation in this tx).
-          const preMessageRows = new Map<string, MessageData>()
-          const preBlockRows = new Map<string, MessageBlockData>()
-          if (ctx) {
-            const seenMsg = new Set<string>()
-            for (const entry of entries) {
-              const mid = (entry.message as Record<string, unknown>).id as string
-              if (typeof mid === 'string' && mid.length > 0 && !seenMsg.has(mid)) {
-                seenMsg.add(mid)
-                const pre = repos.messages.getById(mid)
-                if (pre.found) preMessageRows.set(mid, { ...pre.data, overflow: { ...pre.data.overflow } })
-              }
-              for (const b of entry.blocks) {
-                const bid = (b as Record<string, unknown>).id as string
-                if (typeof bid === 'string' && bid.length > 0 && !preBlockRows.has(bid)) {
-                  const pre = repos.blocks.getById(bid)
-                  if (pre.found) preBlockRows.set(bid, { ...pre.data, overflow: { ...pre.data.overflow } })
-                }
-              }
-            }
-          }
 
           for (const entry of entries) {
             const messageData = wireToMessage(entry.message)
@@ -16851,209 +13474,13 @@ export class ChatDbAggregateService {
             this.syncFileReferences(repos, plan.blocks)
           }
 
-          // Transaction-bound sync intent (same atomic boundary, reused from
-          // insertMessagesAfterAnchor). True-new stable messages/blocks enqueue
-          // full-state upserts with membership; existing rows enqueue allowlisted
-          // field diffs only with membership preserved (never backfilled);
-          // transient/unsupported emit nothing.
-          if (ctx) {
-            let tsOffset = 0
-            const nextTs = (): number => ctx.ts + tsOffset++
-            // Distinct message order (first occurrence) for deterministic parent-first timestamps.
-            const distinctMids: string[] = []
-            const seenMids = new Set<string>()
-            for (const entry of entries) {
-              const mid = (entry.message as Record<string, unknown>).id as string
-              if (typeof mid === 'string' && !seenMids.has(mid)) {
-                seenMids.add(mid)
-                distinctMids.push(mid)
-              }
-            }
-            let hasNewInclusion = false
-            let hasDemotion = false
-            for (const mid of distinctMids) {
-              const postRow = repos.messages.getById(mid)
-              if (!postRow.found) throw new Error(`pasteMessagesToTopic message ${mid} missing in transaction`)
-              const pre = preMessageRows.get(mid) ?? null
-              const isTrueCreate = !pre
-              const postStable = isStableMessageStatus(postRow.data.status)
-              const preStable = pre ? isStableMessageStatus(pre.status) : false
-              if (pre && preStable && !postStable) hasDemotion = true
-              if ((isTrueCreate && postStable) || (pre && !preStable && postStable)) hasNewInclusion = true
-              if (!postStable) continue
-              if (isTrueCreate) {
-                if (!this.shouldCaptureMessageCreate(postRow.data)) continue
-                const opTs = nextTs()
-                this.ensureTopicClosureInTx(stx, topicId, opTs, ctx.deviceId)
-                const full = this.syncMessagePayloadFull(postRow.data)
-                delete full.sortOrder
-                const opId = syncService.enqueueUpsertInTx(stx, 'message', mid, full, opTs, ctx.deviceId)
-                syncService.setMembershipClockInTx(stx, 'message', mid, postRow.data.topicId, opTs, opId)
-                syncNotify = true
-              } else {
-                const diff = this.diffMessagePayload(pre, postRow.data)
-                if (!diff) continue
-                delete diff.sortOrder
-                // Diff carries only allowlisted fields; empty diff means no op.
-                if (Object.keys(diff).length <= 2) continue
-                const opTs = nextTs()
-                this.ensureTopicClosureInTx(stx, topicId, opTs, ctx.deviceId)
-                syncService.enqueueUpsertInTx(stx, 'message', mid, diff, opTs, ctx.deviceId)
-                syncNotify = true
-              }
-            }
-            // Distinct blocks in original entry order for parent-first timestamps.
-            const distinctBids: string[] = []
-            const seenBids = new Set<string>()
-            for (const plan of phase4Plans) {
-              for (const blk of plan.blocks) {
-                if (!seenBids.has(blk.id)) {
-                  seenBids.add(blk.id)
-                  distinctBids.push(blk.id)
-                }
-              }
-            }
-            for (const bid of distinctBids) {
-              const postBlk = repos.blocks.getById(bid)
-              if (!postBlk.found) throw new Error(`pasteMessagesToTopic block ${bid} missing in transaction`)
-              // Blocks under a transient parent never ride the wire: skip
-              // without closure (closure would fail closed). The per-parent
-              // frame decision below invalidates the transient parent.
-              const parentMsg = repos.messages.getById(postBlk.data.messageId)
-              if (!parentMsg.found || !isStableMessageStatus(parentMsg.data.status)) continue
-              if (!isStableBlockStatus(postBlk.data.status)) continue
-              if (this.isUnsupportedBlock(postBlk.data)) {
-                unsupportedBlockIds.push(bid)
-                continue
-              }
-              const pre = preBlockRows.get(bid) ?? null
-              if (!pre) {
-                const opTs = nextTs()
-                this.ensureBlockParentClosureInTx(stx, bid, opTs, ctx.deviceId)
-                const full = this.syncBlockPayloadFull(postBlk.data)
-                delete full.sortOrder
-                const opId = syncService.enqueueUpsertInTx(stx, 'message_block', bid, full, opTs, ctx.deviceId)
-                syncService.setMembershipClockInTx(stx, 'message_block', bid, postBlk.data.messageId, opTs, opId)
-                syncNotify = true
-              } else {
-                if (postBlk.data.messageId !== pre.messageId) continue
-                const diff = this.diffBlockPayload(pre, postBlk.data)
-                if (!diff) continue
-                delete diff.sortOrder
-                if (Object.keys(diff).length <= 2) continue
-                const opTs = nextTs()
-                this.ensureBlockParentClosureInTx(stx, bid, opTs, ctx.deviceId)
-                syncService.enqueueUpsertInTx(stx, 'message_block', bid, diff, opTs, ctx.deviceId)
-                syncNotify = true
-              }
-            }
-            // Local parent order frames — exactly one topicMessage attempt when
-            // semantically required plus one per affected block parent where
-            // required. Pure stable→stable content patches advance nothing;
-            // inclusion/order changes use the existing try helpers (missing /
-            // excluded invalidates with 0 op, malformed rolls back).
-            if (hasDemotion) {
-              syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-              for (const mid of distinctMids) {
-                const pre = preMessageRows.get(mid)
-                const postRow = repos.messages.getById(mid)
-                const preStable = pre ? isStableMessageStatus(pre.status) : false
-                const postStable = postRow.found ? isStableMessageStatus(postRow.data.status) : false
-                if (pre && preStable && !postStable) {
-                  syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-                }
-              }
-            } else if (hasNewInclusion) {
-              if (syncService.tryRefreshTopicMessageFrameAndEnqueueInTx(stx, topicId, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-            // Per-parent block frames: newly included parents (even empty) plus
-            // any true-create or inclusion-transition block change.
-            const affectedParents = new Set<string>()
-            for (const mid of distinctMids) affectedParents.add(mid)
-            for (const bid of distinctBids) {
-              const pre = preBlockRows.get(bid)
-              const postBlk = repos.blocks.getById(bid)
-              if (pre) affectedParents.add(pre.messageId)
-              if (postBlk.found) affectedParents.add(postBlk.data.messageId)
-            }
-            for (const mid of affectedParents) {
-              const postMsg = repos.messages.getById(mid)
-              if (!postMsg.found) continue
-              const postStable = isStableMessageStatus(postMsg.data.status)
-              const pre = preMessageRows.get(mid) ?? null
-              const preStable = pre ? isStableMessageStatus(pre.status) : false
-              if (pre && preStable && !postStable) continue // already invalidated above
-              if (!postStable) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-                continue
-              }
-              const isNewlyIncludedParent = (!pre && postStable) || (!!pre && !preStable && postStable)
-              let needsBlockFrame = isNewlyIncludedParent
-              if (!needsBlockFrame) {
-                for (const bid of distinctBids) {
-                  const bPre = preBlockRows.get(bid)
-                  const bPost = repos.blocks.getById(bid)
-                  if (!bPost.found) continue
-                  // Scope to blocks currently under this parent.
-                  if (bPost.data.messageId !== mid && (!bPre || bPre.messageId !== mid)) continue
-                  if (!bPre) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  // Only blocks that belong to this parent transitionally.
-                  if (bPre.messageId !== mid && bPost.data.messageId !== mid) continue
-                  const preIncluded = isStableBlockStatus(bPre.status) && !this.isUnsupportedBlock(bPre)
-                  const postIncluded = isStableBlockStatus(bPost.data.status) && !this.isUnsupportedBlock(bPost.data)
-                  if (bPre.messageId !== bPost.data.messageId) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  if (preIncluded !== postIncluded) {
-                    needsBlockFrame = true
-                    break
-                  }
-                  // Excluded true-create under this parent must invalidate.
-                  if (!postIncluded) {
-                    needsBlockFrame = true
-                    break
-                  }
-                }
-                // A true-create message with no blocks still needs its empty frame.
-                // Covered by isNewlyIncludedParent above.
-              }
-              if (!needsBlockFrame) continue
-              if (syncService.tryRefreshMessageBlockFrameAndEnqueueInTx(stx, mid, ctx.deviceId) === 'refreshed') {
-                syncNotify = true
-              }
-            }
-          } else {
-            // Capture disabled: preserve existing truthful invalidation, no ops.
-            syncService.invalidateParentFrameInTx(stx, 'topicMessage', topicId)
-            {
-              const affectedMids = new Set<string>()
-              for (const plan of phase4Plans) {
-                for (const blk of plan.blocks) {
-                  affectedMids.add(blk.messageId)
-                }
-              }
-              for (const mid of affectedMids) {
-                syncService.invalidateParentFrameInTx(stx, 'messageBlock', mid)
-              }
-            }
-          }
-
           // Deduplicate affected IDs and compute remaining counts
           const uniqueAffectedIds = [...new Set(allAffectedFileIds)].sort()
           return buildFileCleanupResult(repos, uniqueAffectedIds)
         })
       } catch (e) {
-        this.recordSyncTxFailure('pasteMessagesToTopic', ctx, e)
         throw e
       }
-      if (syncNotify) syncService.notifyEnqueued()
-      this.recordUnsupportedBlocksAfterCommit('pasteMessagesToTopic', unsupportedBlockIds)
       return result
     }, `pasteMessagesToTopic(${topicId}, ${entries.length} entries)`)
     return this.stampMutationEffects(pasteMessagesToTopicResult, pasteMessagesToTopicStampIds, [

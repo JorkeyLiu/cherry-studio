@@ -87,11 +87,11 @@ afterEach(() => {
 
 describe('015_thinking_block_order_repair', () => {
   it('is registered as 15th migration with correct repair DDL and history preserved', () => {
-    expect(MIGRATIONS.length).toBe(21)
-    expect(MIGRATIONS[14].key).toBe('015_thinking_block_order_repair')
-    expect(MIGRATIONS[15].key).toBe('016_topic_branches')
-    expect(MIGRATIONS[16].key).toBe('017_cleanup_route_message_overlay')
-    const joined = MIGRATIONS[14].sql.join(' ')
+    expect(MIGRATIONS.length).toBe(11)
+    expect(MIGRATIONS[4].key).toBe('015_thinking_block_order_repair')
+    expect(MIGRATIONS[5].key).toBe('016_topic_branches')
+    expect(MIGRATIONS[6].key).toBe('017_cleanup_route_message_overlay')
+    const joined = MIGRATIONS[4].sql.join(' ')
     expect(joined).toContain('UPDATE message_blocks')
     expect(joined).toContain("type = 'thinking'")
     expect(joined).toContain("type = 'main_text'")
@@ -104,14 +104,12 @@ describe('015_thinking_block_order_repair', () => {
     expect(joined).toContain('JOIN messages')
     expect(joined).toContain("role = 'assistant'")
     // History not rewritten
-    expect(MIGRATIONS[13].key).toBe('014_sync_resend_attempt')
-    expect(MIGRATIONS[12].key).toBe('013_sync_stable_replace_register')
   })
 
-  it('fresh database applies 16 migrations and empty DB is no-op', () => {
+  it('fresh database applies 11 migrations and empty DB is no-op', () => {
     const db = drizzle(sqlite, { schema })
     const applied = runMigrations(db as never, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
     // No blocks, no change, second run is no-op
     const second = runMigrations(db as never, sqlite)
     expect(second).toBe(0)

@@ -364,13 +364,4 @@ describe('setTurnFolds — turn-level atomic fold', () => {
     expect(rawExtra('u3')).not.toHaveProperty('folded')
     expect(closure(topicId, 'u1').closure.totalTurnCount).toBe(2)
   })
-
-  it('emits no sync capture for a local-only presentation change', () => {
-    const topicId = `t-${uid()}`
-    seedTwoturns(topicId)
-    const outboxBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM sync_outbox').get() as { n: number }).n
-    okValue(agg.setTurnFolds(topicId, ['u1'], true))
-    okValue(agg.setTurnFolds(topicId, ['u1'], false))
-    expect((sqlite.prepare('SELECT COUNT(*) AS n FROM sync_outbox').get() as { n: number }).n).toBe(outboxBefore)
-  })
 })

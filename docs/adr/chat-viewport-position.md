@@ -281,7 +281,7 @@
 - 不定义上下文锚点的有效性/默认/继承/修复策略——由 [Context window governance](./context-window.md)（CW-1…CW-8）治理；本文档不移动锚点、不推导窗口、不改变 `contextCount` 语义。
 - 不定义分支构成、分支锚点、变更权限、有效路由算法——由 [Topic Branches ADR](./topic-branches.md)（BRANCH-1…BRANCH-13）治理。
 - 不定义投影完备性能力、稳定 ID 导航/变更、调用者本地读取、请求本地执行覆盖——由 [Projection Completeness and Authority Intents](./projection-completeness-authority.md)（PROJ-1…PROJ-12）治理。
-- 不定义同步收敛（基线/操作日志/帧合并/水位）——现状由 [Personal Multi-Device Sync](../work/multi-device-sync.md) 治理，目标由 [Sync Connection & Channel ADR](./sync-connection-channel.md) 与 [Sync Data Convergence ADR](./sync-data-convergence.md) 治理。
+- 不定义同步收敛（基线/操作日志/帧合并/水位）——个人多端同步能力与相应治理文档已整体移除，该域不再有当前或目标治理。
 - 不定义模型元数据、provider/model 解析与缓存——由 [Model Metadata Governance](./model-metadata.md) 治理。
 - 不引入标签页 UI、重启续读、新的 SQLite/Dexie/StoreSync 持久化承诺；聊天基座始终挂载且可见，任务对话框是覆盖层往返而非整页停用/重激活（语义期望一致，实现范围为聊天基座上的任务对话框往返）；关闭仅在既有校验连续性/读取管线上重新校验同一路由，不引入独立的恢复意图、第二套恢复子系统或按钮级补偿；不引入节流时长、安静阈值、平台/性能 SLA、选择器、内部标识符命名、分页容量数值、测试固件标识等实现细节；不重复实现位置与调用链细节（见 `AGENTS.md` 与 `docs/architecture/architecture.md`）；不引入性能阈值、基线或容量策略。
 - 分隔线显式延续意图不改变分支构成、分支锚点、变更权限、有效路由算法与上下文锚点语义——分别由 [Topic Branches ADR](./topic-branches.md) 与 [Context window governance](./context-window.md) 治理，本文档只定义切换时的视口归属与定位。

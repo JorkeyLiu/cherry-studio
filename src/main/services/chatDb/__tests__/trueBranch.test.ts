@@ -37,15 +37,9 @@ vi.mock('@main/services/ConfigManager', () => ({
 }))
 
 import { isSuccess } from '@shared/chatDb'
-import { IpcChannel } from '@shared/IpcChannel'
 import Database from 'better-sqlite3'
 import { type BetterSQLite3Database, drizzle } from 'drizzle-orm/better-sqlite3'
 
-import { seedRegisteredAttachedSyncService } from '../../sync/__tests__/helpers/syncTestRegistration'
-import { handleChatDbSuccessForSync } from '../../sync/chatDbHook'
-import { captureLocalSyncBaselineCandidate } from '../../sync/syncBaseline'
-import { syncService } from '../../sync/SyncService'
-import { chatDbService } from '..'
 import { ChatDbAggregateService } from '../ChatDbAggregateService'
 import { MIGRATIONS, runMigrations } from '../migration'
 import * as schema from '../schema'
@@ -65,14 +59,6 @@ function openFileDb(): { sqlite: Database.Database; db: BetterSQLite3Database<ty
   sqlite.pragma('busy_timeout = 5000')
   const db = drizzle(sqlite, { schema })
   return { sqlite, db, dir }
-}
-function openMemoryDb(): { sqlite: Database.Database; db: BetterSQLite3Database<typeof schema> } {
-  const sqlite = new Database(':memory:')
-  sqlite.pragma('journal_mode = WAL')
-  sqlite.pragma('foreign_keys = ON')
-  const db = drizzle(sqlite, { schema })
-  runMigrations(db as never, sqlite)
-  return { sqlite, db }
 }
 function okValue<T>(result: { ok: boolean; value?: T; error?: unknown }): T {
   if (!isSuccess(result as never))
@@ -134,14 +120,6 @@ function blockCount(sqlite: Database.Database): number {
 function topicCount(sqlite: Database.Database): number {
   return (sqlite.prepare('SELECT COUNT(*) AS n FROM topics').get() as { n: number }).n
 }
-function outboxFor(db: BetterSQLite3Database<typeof schema>, entityId: string): number {
-  return db
-    .select()
-    .from(schema.syncOutbox)
-    .all()
-    .filter((r) => r.entityId === entityId).length
-}
-
 describe('branch migration 016 registration', () => {
   let sqlite: Database.Database
   let db: BetterSQLite3Database<typeof schema>
@@ -352,159 +330,5 @@ describe('createBranch + effective route reads', () => {
     ).toMatchObject({
       n: 0
     })
-  })
-})
-
-describe('branch sync isolation (local-only domain)', () => {
-  let sqlite: Database.Database
-  let db: BetterSQLite3Database<typeof schema>
-  let agg: ChatDbAggregateService
-
-  beforeEach(() => {
-    configStore.clear()
-    configStore.set('sync:enabled', true)
-    configStore.set('sync:endpoint', 'http://127.0.0.1:9999')
-    configStore.set('sync:token', '')
-    const opened = openMemoryDb()
-    sqlite = opened.sqlite
-    db = opened.db
-    ;(chatDbService as unknown as { sqlite: unknown }).sqlite = sqlite
-    ;(chatDbService as unknown as { db: unknown }).db = db
-    syncService.clearAllForTests()
-    seedRegisteredAttachedSyncService(configStore, db)
-    agg = new ChatDbAggregateService(db, sqlite)
-  })
-  afterEach(() => {
-    vi.restoreAllMocks()
-    try {
-      sqlite.close()
-    } catch {}
-    ;(chatDbService as never as { sqlite: unknown }).sqlite = null
-    ;(chatDbService as never as { db: unknown }).db = null
-  })
-
-  function seedBranchWithSuffix(): { branchId: string } {
-    seedTopic(agg, 't-root', ['u0', 'u1'])
-    const branchId = (okValue(agg.createBranch('t-root', null, 'u0', 'B1')).branch as { id: string }).id
-    seedBranchSuffix(agg, 't-root', branchId, ['m-own'])
-    return { branchId }
-  }
-  function syncTotals(): { outbox: number; membership: number } {
-    return {
-      outbox: db.select().from(schema.syncOutbox).all().length,
-      membership: db.select().from(schema.syncMembershipClock).all().length
-    }
-  }
-
-  it('branch creation and branch-owned appends emit zero sync intent; ordinary writes still capture', () => {
-    const before = syncTotals()
-    seedTopic(agg, 't-sync', ['s0'])
-    const afterSeed = syncTotals()
-    // Seeding itself may capture (topic/message create paths are syncable).
-    expect(afterSeed.outbox).toBeGreaterThanOrEqual(before.outbox)
-    const branchId = (okValue(agg.createBranch('t-sync', null, 's0', 'B1')).branch as { id: string }).id
-    seedBranchSuffix(agg, 't-sync', branchId, ['m-branch'])
-    // No branch rows, branch messages, or branch blocks in the outbox.
-    const totals = syncTotals()
-    const branchOps = db
-      .select()
-      .from(schema.syncOutbox)
-      .all()
-      .filter((r) => r.entityId === branchId)
-    expect(branchOps).toEqual([])
-    expect(outboxFor(db, 'm-branch')).toBe(0)
-    expect(outboxFor(db, 'b-m-branch')).toBe(0)
-    // Membership untouched by the branch domain.
-    expect(totals.membership).toBe(afterSeed.membership)
-    void totals
-  })
-
-  it('in-tx gate suppresses branch suffix block intent when owner resolution misses; ordinary writes still capture', () => {
-    const { branchId } = seedBranchWithSuffix()
-    void branchId
-    // Ordinary baseline: an ordinary block edit captures sync intent.
-    expect(agg.updateBlocks([blockJson('b-u1', 'u1', { content: 'ordinary-edit' }) as never]).ok).toBe(true)
-    expect(outboxFor(db, 'b-u1')).toBeGreaterThan(0)
-    const afterOrdinary = syncTotals()
-    // Simulate the pre-tx race: the owner route is unresolvable before the
-    // transaction even though the rows are committed (pre-first-chunk).
-    const missOwner = vi
-      .spyOn(
-        agg as unknown as {
-          resolveBlockOwnerRoute: (b: unknown[]) => { topicId: string; branchId: string | null } | null
-        },
-        'resolveBlockOwnerRoute'
-      )
-      .mockReturnValue(null)
-    const missOwnerIds = vi
-      .spyOn(
-        agg as unknown as {
-          resolveBlockOwnerRouteByIds: (b: string[]) => { topicId: string; branchId: string | null } | null
-        },
-        'resolveBlockOwnerRouteByIds'
-      )
-      .mockReturnValue(null)
-    try {
-      // Streaming chunk on the branch suffix still commits...
-      expect(agg.updateBlocks([blockJson('b-m-own', 'm-own', { content: 'chunk-2' }) as never]).ok).toBe(true)
-      // ...a pre-first-chunk bulk insert under the branch message...
-      expect(agg.bulkAddBlocks([blockJson('b-pre', 'm-own') as never]).ok).toBe(true)
-      // ...and a branch delete that must never become a remote delete.
-      expect(agg.deleteBlocks(['b-pre']).ok).toBe(true)
-    } finally {
-      missOwner.mockRestore()
-      missOwnerIds.mockRestore()
-    }
-    // ...but none of it leaks: no outbox rows, no membership, no frames.
-    const totals = syncTotals()
-    expect(totals.outbox).toBe(afterOrdinary.outbox)
-    expect(totals.membership).toBe(afterOrdinary.membership)
-    expect(outboxFor(db, 'm-own')).toBe(0)
-    expect(outboxFor(db, 'b-m-own')).toBe(0)
-    expect(outboxFor(db, 'b-pre')).toBe(0)
-    // The branch rows themselves committed locally with final content.
-    expect(sqlite.prepare('SELECT content AS content FROM message_blocks WHERE id=?').get('b-m-own')).toMatchObject({
-      content: 'chunk-2'
-    })
-    expect(sqlite.prepare('SELECT id FROM message_blocks WHERE id=?').get('b-pre')).toBeUndefined()
-    // Ordinary deletes remain syncable.
-    expect(agg.deleteBlocks(['b-u1']).ok).toBe(true)
-    expect(outboxFor(db, 'b-u1')).toBeGreaterThan(0)
-  })
-
-  it('post-commit fallback captures ordinary block writes but never branch-owned or unresolvable ones', () => {
-    seedBranchWithSuffix()
-    const before = syncTotals()
-    // Ordinary block write via the fallback captures.
-    handleChatDbSuccessForSync(IpcChannel.ChatDb_UpdateSingleBlock, { blockId: 'b-u1' })
-    expect(db.select().from(schema.syncOutbox).all().length).toBeGreaterThan(before.outbox)
-    const afterOrdinary = syncTotals()
-    // Branch suffix blocks via the fallback: local-only skips, never capture.
-    handleChatDbSuccessForSync(IpcChannel.ChatDb_UpdateBlocks, { blocks: [{ id: 'b-m-own' }] })
-    handleChatDbSuccessForSync(IpcChannel.ChatDb_UpdateSingleBlock, { blockId: 'b-m-own' })
-    handleChatDbSuccessForSync(IpcChannel.ChatDb_BulkAddBlocks, {
-      blocks: [{ id: 'b-m-own', messageId: 'm-own' }]
-    })
-    // Unresolvable candidates fail closed: no capture, no throw.
-    handleChatDbSuccessForSync(IpcChannel.ChatDb_UpdateBlocks, { blocks: [{ id: 'b-ghost-missing' }] })
-    handleChatDbSuccessForSync(IpcChannel.ChatDb_DeleteBlocks, { blockIds: ['b-ghost-missing'] })
-    const totals = syncTotals()
-    expect(totals.outbox).toBe(afterOrdinary.outbox)
-    expect(totals.membership).toBe(afterOrdinary.membership)
-    expect(outboxFor(db, 'b-m-own')).toBe(0)
-  })
-
-  it('baseline capture excludes branch-owned rows while keeping the main route syncable', () => {
-    seedBranchWithSuffix()
-    const candidate = captureLocalSyncBaselineCandidate(db)
-    expect(candidate).not.toBeNull()
-    const ids = new Set<string>()
-    for (const e of candidate.entities) {
-      ids.add(`${e.entityType}:${e.entityId}`)
-    }
-    expect(ids.has('message:m-own')).toBe(false)
-    expect(ids.has('message_block:b-m-own')).toBe(false)
-    // Main route stays syncable.
-    expect(ids.has('message:u0')).toBe(true)
   })
 })

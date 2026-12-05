@@ -175,9 +175,6 @@ describe('moveSelectedTurnsToNewBranch', () => {
       .prepare('SELECT sort_order AS o FROM messages WHERE branch_id=? ORDER BY sort_order ASC')
       .all(branchId) as { o: number }[]
     expect(childOrders.map((r) => r.o)).toEqual([0, 1, 2, 3])
-    // No sync intent minted for the local-only move.
-    const outbox = db.select().from(schema.syncOutbox).all()
-    expect(outbox.filter((r) => v.movedMessageIds.includes(r.entityId))).toEqual([])
     // Source/new capability exact through windowed reads.
     const parentWindow = okValue(agg.fetchMessagesWindow({ kind: 'latest', topicId: 't1', limit: 20 }))
     expect(new Set(parentWindow.mutableMessageIds)).toEqual(new Set(['uA', 'aA', 'uD', 'aD']))

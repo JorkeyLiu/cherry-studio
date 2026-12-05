@@ -14,17 +14,15 @@ import BasicDataSettings from './BasicDataSettings'
 import ExportOptionsSettings from './ExportOptionsSettings'
 import LocalBackupSettings from './LocalBackupSettings'
 import S3Settings from './S3Settings'
-import SyncSettings from './SyncSettings'
 import WebDavSettings from './WebDavSettings'
 
 /**
  * Data settings inside the bounded settings dialog: a compact section rail
- * (data/backup/sync/webdav/s3/export preserved) plus the selected section's
- * content next to it. The rail and the content are visible at once; the rail
- * never becomes a full-width page and no scroll region is sized by the
- * viewport.
+ * (data/local backup/webdav/s3/export) plus the selected section's content
+ * next to it. The rail and the content are visible at once; the rail never
+ * becomes a full-width page and no scroll region is sized by the viewport.
  */
-type DataSectionKey = 'data' | 'sync' | 'local_backup' | 'webdav' | 's3' | 'export_options'
+type DataSectionKey = 'data' | 'local_backup' | 'webdav' | 's3' | 'export_options'
 
 type DataNavItem =
   | { kind: 'divider'; key: string; text: string }
@@ -39,12 +37,6 @@ const DataSettings: FC = () => {
     { kind: 'divider', key: 'divider_basic', text: t('settings.data.divider.basic') },
     { kind: 'section', key: 'data', title: t('settings.data.data.title'), icon: <FolderCog size={16} /> },
     { kind: 'divider', key: 'divider_cloud_storage', text: t('settings.data.divider.cloud_storage') },
-    {
-      kind: 'section',
-      key: 'sync',
-      title: t('settings.sync.title', 'Data Sync'),
-      icon: <CloudSyncOutlined style={{ fontSize: 16 }} />
-    },
     { kind: 'section', key: 'local_backup', title: t('settings.data.local.title'), icon: <FolderCog size={16} /> },
     {
       kind: 'section',
@@ -83,14 +75,13 @@ const DataSettings: FC = () => {
               titleStyle={{ fontWeight: 500 }}
               active={menu === item.key}
               onClick={() => setMenu(item.key)}
-              testId={item.key === 'sync' ? 'data-menu-sync' : `data-section-${item.key}`}
+              testId={`data-section-${item.key}`}
             />
           )
         )}
       </DataMenu>
       <Pane theme={theme}>
         {menu === 'data' && <BasicDataSettings />}
-        {menu === 'sync' && <SyncSettings />}
         {menu === 'webdav' && <WebDavSettings />}
         {menu === 's3' && <S3Settings />}
         {menu === 'export_options' && <ExportOptionsSettings />}

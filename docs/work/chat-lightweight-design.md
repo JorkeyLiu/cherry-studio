@@ -2,7 +2,7 @@
 
  - 状态：切片 1、切片 2 均已实现（worktree），未合入、无产品语义变更、无 ADR 变更。
 - 范围锁：只动 `src/renderer` 流式节流/RAF 的所有权；协议、DB schema、Main/aiCore、产品行为、UI、既有 50ms 刷新节奏、attempt 与 pinned route、DB-first、loaded 门控、RAF 不进 barrier 的语义全部保持。
-- 既有 `docs/work/` 三份文档（chat-normal-flow-evaluation、multi-device-sync、pagination-cap-and-browse-render-convergence）与本切片无冲突；ADRs（identity、context-window、projection、branches、viewport、model-metadata）不受影响。
+- 既有 `docs/work/` 文档（chat-normal-flow-evaluation、pagination-cap-and-browse-render-convergence；原 multi-device-sync 已随该能力整体移除）与本切片无冲突；ADRs（identity、context-window、projection、branches、viewport、model-metadata）不受影响。
 
 ## 1. 目标
 
@@ -188,7 +188,7 @@
  - 起点：权威变化→Renderer 消费有必要分离；审视发现 semantic delete/insert groups 事务已改变 branch boundary，但 ack 无完整 catalog，多个 callsite 各自补读。
  - 变化：Main 同事务返回完整 branches＋route echo，经 shared strict validation→统一 ack publish；conditional boundary snapshots 保持；既有 catalog reads 全部加 guard（seq/revision runtime-only），旧读不覆盖新 ack，与 routeGeneration 分离。触及 `contracts/types`、`ChatDbAggregateService`、`insertGroupsAck`、`topicBranch/messageThunk`、`branchSubtree`、`UndoService`＋对应测试；未扩 IPC channel/schema/ADR/provider，primitive mutation 仍独立读取（剩余边界）。
  - 删子树意图竞争（E2E 暴露）：catalog prune 先暴露 active=null，intent generic load 被后续 reset generation 废弃，迟 intent 被 loaded-current 消费；在 deleteBranchSubtree owner 内先 fallback＋intent 再刷新目录，无 retry/去 gate/viewport 改写。
- - 测试：guard 迟到、catalog 完整性、delete/undo/redo/cut-paste、atomic handoff；UI 复用既有 E2E，无 new asset。SyncSettings HTTP warning 为 isolations 单独基线修复，不宣称首次 20s timeout 根因已证明。
+ - 测试：guard 迟到、catalog 完整性、delete/undo/redo/cut-paste、atomic handoff；UI 复用既有 E2E，无 new asset。（原 SyncSettings HTTP warning 基线修复已随该设置项一并移除，不再适用）不宣称首次 20s timeout 根因已证明。
  - 最终验证（冻结态原始 exit，Node 24.11.1/pnpm 10.27.0，冻结前后 git hash-object HASH_MATCH=YES）：完整 `pnpm test` exit 0；`pnpm typecheck` 五路 exit 0；fresh `pnpm build` exit 0；`pnpm test:e2e tests/e2e/specs/conversation/inheritance-boundary-undo.spec.ts tests/e2e/specs/conversation/true-branch.spec.ts` exit 0（14/14）。前失败经修复更新证据；整体 latency/FPS/memory 未测，不性能承诺。
  - 工作树冲突传闻为误观察（改动 hash 存在）。
  - 下一步：回到聊天事实跨层消费是否直接；不自动接 queue/helper，不沿本次邻近继续；整体轻量化未完成，下一实现尚未选。

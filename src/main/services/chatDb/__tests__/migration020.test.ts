@@ -97,9 +97,9 @@ function blockJson(id: string, messageId: string): Record<string, unknown> {
 
 describe('020_topic_segment_header_identity', () => {
   it('is registered last and only adds and backfills the head column', () => {
-    expect(MIGRATIONS.length).toBe(21)
-    expect(MIGRATIONS[19].key).toBe(MIGRATION_KEY)
-    const joined = MIGRATIONS[19].sql.join(' ')
+    expect(MIGRATIONS.length).toBe(11)
+    expect(MIGRATIONS[9].key).toBe(MIGRATION_KEY)
+    const joined = MIGRATIONS[9].sql.join(' ')
     expect(joined).toContain('ADD COLUMN header_message_id')
     expect(joined).toContain('ORDER BY')
     // Membership rows, segment overflow and messages are never rewritten.
@@ -110,7 +110,7 @@ describe('020_topic_segment_header_identity', () => {
 
   it('fresh DB: column exists, shipped backfill follows authority order, empty group keeps NULL head', () => {
     const db = drizzle(sqlite, { schema })
-    expect(runMigrations(db as never, sqlite)).toBe(21)
+    expect(runMigrations(db as never, sqlite)).toBe(11)
 
     const columns = sqlite.prepare(`PRAGMA table_info(topic_segments)`).all() as Array<{ name: string }>
     expect(columns.map((c) => c.name)).toContain('header_message_id')
@@ -159,7 +159,7 @@ describe('020_topic_segment_header_identity', () => {
     // Execute the migration's own backfill statements (everything after the
     // ADD COLUMN, which a real upgrade runs exactly once): ADD COLUMN is not
     // re-runnable by design, same as the earlier branch_id migration.
-    const backfill = MIGRATIONS[19].sql.slice(1)
+    const backfill = MIGRATIONS[9].sql.slice(1)
     expect(backfill.length).toBeGreaterThan(0)
     for (const stmt of backfill) sqlite.exec(stmt)
     // Remaining order is a1(1), u3(2), u1(5): the head backfills to a1, and

@@ -18,7 +18,7 @@ import * as path from 'node:path'
 import { expect, test } from '../../fixtures/electron.fixture'
 import { waitForAppReady } from '../../utils/wait-helpers'
 
-// Runner-cwd anchored loader (same as tests/e2e/utils/sync-relay-process.ts):
+// Runner-cwd anchored loader (runner cwd, never a repo-relative assumption):
 // both Vitest and the Playwright runner execute at the repo root, and every
 // other E2E spec loads as CJS. Using `import.meta.url` here would force this
 // spec onto the ESM loader while the shared fixture closure stays CJS, so

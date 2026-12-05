@@ -768,10 +768,6 @@ export async function registerIpc(mainWindow: BrowserWindow, app: Electron.App) 
   // ChatDB — 23 command-oriented IPC handlers for SQLite message persistence
   registerChatDbIpc()
 
-  // Sync — app-level operation log + HTTP relay (MVP)
-  const { registerSyncIpc } = await import('./services/sync/syncIpc')
-  registerSyncIpc()
-
   // ModelMetadata — optional models.dev enrichment (never gates admission).
   // getSnapshot returns last-known-good immediately and refreshes stale data
   // in the background; failures never propagate to callers.

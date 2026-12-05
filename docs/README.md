@@ -10,7 +10,7 @@
 |---|---|---|
 | [`adr/`](./adr/) | 当前持久治理 ADR | 经批准的长期决策，跨实现稳定，修改需显式审批 |
 | [`architecture/`](./architecture/) | 已实现现状 | 描述当前已实现的架构、目录、数据与 IPC |
-| [`work/`](./work/) | 进行中的阶段性工作文档（扁平） | 扁平结构，当前仅一个活跃文档 `multi-device-sync.md`，不设分类子目录；阶段完成后移入 `archived/` |
+| [`work/`](./work/) | 进行中的阶段性工作文档（扁平） | 扁平结构，不设分类子目录；阶段完成后移入 `archived/` |
 | [`archived/`](./archived/) | 历史/只读（扁平） | 扁平只读历史参考，非分类体系；已冻结，仅供审计与追溯，不作为当前治理或实现来源；不设分类子目录 |
 | `README.md` | 文档总览 | 本文件，索引与导航 |
 
@@ -25,8 +25,6 @@
 | [`adr/keyboard-focus-interaction.md`](./adr/keyboard-focus-interaction.md) | 键盘焦点与 Tab 导航治理（默认拒绝/显式白名单、导航 vs Tab 文本功能、输入岛焦点意图、编辑模式焦点生命周期、IME 与证据边界） |
 | [`adr/model-metadata.md`](./adr/model-metadata.md) | 模型元数据与请求身份（serving vs canonical vs display、enrichment-only、精确查找、缓存边界） |
 | [`adr/projection-completeness-authority.md`](./adr/projection-completeness-authority.md) | 已加载投影语义、类型化完备性能力、稳定 ID 导航/变更、调用者本地完整读取、请求级执行覆盖 |
-| [`adr/sync-connection-channel.md`](./adr/sync-connection-channel.md) | 同步连接与通道目标语义（中继注册/通道/配对 `SYNC-CC-*`，未实现授权） |
-| [`adr/sync-data-convergence.md`](./adr/sync-data-convergence.md) | 同步数据收敛目标语义（全量同步域 `SYNC-DATA-*`，未实现授权） |
 
 ---
 
@@ -40,11 +38,15 @@
 
 ## Work — 进行中的阶段性工作文档（`work/`，扁平）
 
-> `work/` 当前为扁平结构，因目前仅有一个活跃工作文档而无需分类子目录。
+> `work/` 当前为扁平结构，不设分类子目录。
 
 | 文档 | 说明 |
 |---|---|
-| [`work/multi-device-sync.md`](./work/multi-device-sync.md) | 个人多端同步进行中工作文档（需求/目标与开发进展，个人自托管中继、操作日志 + 轻量 HTTP 中继，自动在线收敛与游标恢复为目标；有限验证、非生产就绪；完成后归档） |
+| `work/chat-lightweight-design.md` | 聊天轻量化设计（进行中） |
+| `work/chat-normal-flow-evaluation.md` | 聊天常规流程评估（进行中） |
+| `work/chat-data-lifecycle-redesign.md` | 聊天数据生命周期重构（进行中） |
+| `work/chat-projection-invalidation-design.md` | 聊天投影失效设计（进行中） |
+| `work/pagination-cap-and-browse-render-convergence.md` | 分页上限与浏览渲染收敛（进行中） |
 
 > `work/` 为活跃的阶段性工作区，与 `archived/` 对应：进行中文档在 `work/`，完成后移入 `archived/`。
 
@@ -61,9 +63,6 @@
 | [`archived/performance-program.md`](./archived/performance-program.md) | `archived/performance-program.md` | 性能工程方法论历史归档 |
 | [`archived/performance-workstreams.md`](./archived/performance-workstreams.md) | `archived/performance-workstreams.md` | 性能工作流历史归档 |
 | [`archived/sqlite-migration.md`](./archived/sqlite-migration.md) | `archived/sqlite-migration.md` | SQLite 迁移治理历史归档（L1/L2/L3、ZIP 兼容导入） |
-| [`archived/sync-architecture-selection.md`](./archived/sync-architecture-selection.md) | `archived/sync-architecture-selection.md` | 同步架构选型回退参考（条件性复用） |
-| [`archived/sync-mvp.md`](./archived/sync-mvp.md) | `docs/archived/sync-mvp.md` | 同步 MVP 提案历史记录（保持不变） |
-| [`archived/sync-powersync-spike.md`](./archived/sync-powersync-spike.md) | `docs/archived/sync-powersync-spike.md` | PowerSync 一次性实验历史记录（保持不变） |
 
 ---
 

@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => (key === 'settings.sync.title' ? (fallback ?? key) : key)
+    t: (key: string) => key
   })
 }))
 
@@ -36,7 +36,6 @@ vi.mock('@renderer/store', () => ({
 }))
 
 vi.mock('../BasicDataSettings', () => ({ default: () => <div>basic-panel</div> }))
-vi.mock('../SyncSettings', () => ({ default: () => <div>sync-panel</div> }))
 vi.mock('../WebDavSettings', () => ({ default: () => <div>webdav-panel</div> }))
 vi.mock('../S3Settings', () => ({ default: () => <div>s3-panel</div> }))
 vi.mock('../ExportOptionsSettings', () => ({ default: () => <div>export-options-panel</div> }))
@@ -57,7 +56,6 @@ const RETAINED_MENU_TITLES = [
 /** Section rail hooks → the panel that must be rendered when selected. */
 const SECTION_CASES: Array<[testId: string, panelText: string]> = [
   ['data-section-data', 'basic-panel'],
-  ['data-menu-sync', 'sync-panel'],
   ['data-section-local_backup', 'local-backup-panel'],
   ['data-section-webdav', 'webdav-panel'],
   ['data-section-s3', 's3-panel'],
@@ -82,10 +80,11 @@ describe('DataSettings', () => {
     }
   })
 
-  it('labels the data-sync section as Data Sync', () => {
+  it('no longer offers the retired data-sync section', () => {
     render(<DataSettings />)
-    expect(screen.getByText('Data Sync')).toBeInTheDocument()
-    expect(screen.queryByText('Synchronization')).toBeNull()
+    expect(screen.queryByTestId('data-menu-sync')).toBeNull()
+    expect(screen.queryByTestId('data-section-sync')).toBeNull()
+    expect(screen.queryByText('settings.sync.title')).toBeNull()
   })
 
   it('no longer offers external application import entry points', () => {
@@ -154,10 +153,10 @@ describe('DataSettings', () => {
 })
 
 describe('DataSettings locales', () => {
-  it('labels the shared sync section for every maintained locale', () => {
-    expect(readLocale('zh-cn').settings.sync.title).toBe('数据同步')
-    expect(readLocale('zh-tw').settings.sync.title).toBe('資料同步')
-    expect(readLocale('en-us').settings.sync.title).toBe('Data Sync')
+  it('drops the retired data-sync labels from every maintained locale', () => {
+    for (const locale of ['zh-cn', 'zh-tw', 'en-us']) {
+      expect(readLocale(locale).settings.sync).toBeUndefined()
+    }
   })
 
   it('drops the Nutstore configuration namespace but keeps shared storage keys', () => {

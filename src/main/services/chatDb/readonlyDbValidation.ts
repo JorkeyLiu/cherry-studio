@@ -62,14 +62,39 @@ function safeErrorCode(error: unknown): string {
 // ---------------------------------------------------------------------------
 
 /**
+ * Exact retired-history keys tolerated as already-applied state.
+ *
+ * These are the multi-device sync additive migrations that no longer exist in
+ * the registry. Existing local databases that ran them still carry their
+ * `migration_state` rows (and their inert, never-dropped tables), so exact
+ * matching tolerates these keys only — no prefix/pattern allowance is granted,
+ * so an older core version (missing a current key) still fails, and any
+ * unrelated unknown key is still rejected. Values are never inspected.
+ */
+const RETIRED_SYNC_MIGRATION_STATE_KEYS: ReadonlySet<string> = new Set([
+  '005_sync_metadata',
+  '006_sync_field_merge',
+  '007_sync_pairing_trust',
+  '008_sync_channel_reset',
+  '009_sync_membership_clock',
+  '010_sync_parent_order_frame',
+  '011_sync_parent_order_frame_parent_id_unbounded',
+  '012_sync_frame_high_water',
+  '013_sync_stable_replace_register',
+  '014_sync_resend_attempt'
+])
+
+/**
  * Exact migration compatibility: the applied `migration_state` keys must
  * equal the registered MIGRATIONS keys as a set. A missing key means the file
  * is behind the running schema; an unknown key means it is ahead of it.
  *
- * One operational exception: the retired import handoff used a versioned
- * one-shot key in existing local databases. It is tolerated by exact match
- * only, so older same-app backups remain restorable; no prefix/pattern
- * allowance is granted and its value is never inspected.
+ * Two operational exceptions tolerate pre-existing local state by exact match
+ * only: the retired import handoff used a versioned one-shot key in existing
+ * local databases, and the retired multi-device sync migrations (005–014) are
+ * no longer registered. Both allow older same-app backups to remain
+ * restorable; no prefix/pattern allowance is granted, so older core versions
+ * (missing a current key) still fail, and their values are never inspected.
  */
 function checkMigrationCompatibility(sqlite: Database.Database): ReadonlyChatDbValidationFailure | null {
   const table = sqlite
@@ -95,6 +120,7 @@ function checkMigrationCompatibility(sqlite: Database.Database): ReadonlyChatDbV
     applied.delete(migration.key)
   }
   applied.delete(LEGACY_NAVIGATION_PROJECTION_STATE_KEY)
+  for (const retiredKey of RETIRED_SYNC_MIGRATION_STATE_KEYS) applied.delete(retiredKey)
   if (applied.size > 0) {
     return { gate: 'migration', safeCode: 'MIGRATION_KEY_UNKNOWN' }
   }

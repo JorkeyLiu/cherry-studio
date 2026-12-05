@@ -114,7 +114,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     // Verify tables
     const tables = getTableNames(sqlite)
@@ -204,7 +204,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     // Insert test data
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
@@ -231,7 +231,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -256,7 +256,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -283,7 +283,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -312,7 +312,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -343,7 +343,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -372,7 +372,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -402,7 +402,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -428,7 +428,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -457,7 +457,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied1 = runMigrations(db, sqlite)
-    expect(applied1).toBe(21)
+    expect(applied1).toBe(11)
 
     // Run again — should apply 0 new migrations
     const applied2 = runMigrations(db, sqlite)
@@ -465,22 +465,12 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
 
     // Verify migration state
     const states = sqlite.prepare('SELECT * FROM migration_state ORDER BY key').all() as any[]
-    expect(states.length).toBe(21)
+    expect(states.length).toBe(11)
     expect(states.map((s) => s.key)).toEqual([
       '001_initial_schema',
       '002_corrective_schema',
       '003_fts5_normalized_search',
       '004_fts_rowid_identity',
-      '005_sync_metadata',
-      '006_sync_field_merge',
-      '007_sync_pairing_trust',
-      '008_sync_channel_reset',
-      '009_sync_membership_clock',
-      '010_sync_parent_order_frame',
-      '011_sync_parent_order_frame_parent_id_unbounded',
-      '012_sync_frame_high_water',
-      '013_sync_stable_replace_register',
-      '014_sync_resend_attempt',
       '015_thinking_block_order_repair',
       '016_topic_branches',
       '017_cleanup_route_message_overlay',
@@ -500,7 +490,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -590,7 +580,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -613,7 +603,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -637,7 +627,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
@@ -671,7 +661,7 @@ describe('Migration 003 — FTS5 Normalized Search Projection', () => {
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(21)
+    expect(applied).toBe(11)
 
     sqlite.exec(`INSERT INTO topics (id, name, created_at) VALUES ('t1', 'Test', '2026-01-01T00:00:00.000Z')`)
     sqlite.exec(
