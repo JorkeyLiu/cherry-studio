@@ -27,9 +27,11 @@ type MessagesSliceShape = {
   mutableMessageIdsByTopic?: Record<string, string[]>
   messageIdsByTopic?: Record<string, string[]>
 }
+/** Shared stable empty shape for a store without a readable messages slice. */
+const NO_MESSAGES_SLICE: MessagesSliceShape = Object.freeze({})
 
 function messagesSliceOf(state: RootState): MessagesSliceShape {
-  return (state as unknown as { messages?: MessagesSliceShape }).messages ?? {}
+  return (state as unknown as { messages?: MessagesSliceShape }).messages ?? NO_MESSAGES_SLICE
 }
 
 /**
@@ -281,19 +283,79 @@ export interface RouteCapabilitySnapshot {
   loadedIds: readonly string[] | undefined
 }
 
-/** Select the mutation capability snapshot for one topic (never throws). */
+/**
+ * Fail-closed snapshot for an unreadable store. Shared so a failing read
+ * never allocates and never invalidates a caller's memo.
+ */
+const NO_ROUTE_CAPABILITY: RouteCapabilitySnapshot = {
+  activeRoute: null,
+  mutableRoute: undefined,
+  mutableIds: undefined,
+  loadedIds: undefined
+}
+
+/**
+ * Reference-stable snapshot cache keyed by the STORE-OWNED slice the snapshot
+ * is resolved from — never by the store state object.
+ *
+ * The snapshot projects four values: the active route (from the topicBranch
+ * slice) plus this topic's three message-slice references (loaded window,
+ * mutable ids, mutable message route). Callers feed the result into memos whose
+ * dependency identity is observed downstream (fold-unfold capability of the
+ * message flow), so a freshly allocated object per selector call silently
+ * defeats those memos even when the capability itself never changed.
+ *
+ * Keying by the state object is not sufficient: every dispatch re-creates the
+ * Redux root state, so an update that touches only an unrelated slice would
+ * still hand back a new object. The messages slice is the store owner of three
+ * of the four values, and `combineReducers` keeps that slice reference
+ * identical across dispatches that do not write it, so the entry survives
+ * unrelated updates. The weak key ties the entry's lifetime to that slice; each
+ * entry references only values that slice (or the current topicBranch slice)
+ * already owns.
+ */
+const routeCapabilityBySlice = new WeakMap<object, Map<string, RouteCapabilitySnapshot>>()
+
+const sameRouteCapability = (a: RouteCapabilitySnapshot, b: RouteCapabilitySnapshot): boolean =>
+  a.activeRoute === b.activeRoute &&
+  a.mutableRoute === b.mutableRoute &&
+  a.mutableIds === b.mutableIds &&
+  a.loadedIds === b.loadedIds
+
+/**
+ * Select the mutation capability snapshot for one topic (never throws).
+ *
+ * Identical resolved values ⇒ the same snapshot reference, across both repeated
+ * reads and new store versions that leave the slice untouched. The active route
+ * lives in another slice, so every hit is still value-compared: a route switch,
+ * a replaced id array, or an in-place array/map mutation allocates a new
+ * snapshot rather than serving a stale one. A messages write replaces the slice
+ * object (and so its cache bucket) even when this topic's capability is
+ * unchanged — conservative reallocation, never a stale value.
+ */
 export function selectRouteCapability(state: RootState, topicId: string): RouteCapabilitySnapshot {
+  let slice: MessagesSliceShape
+  let next: RouteCapabilitySnapshot
   try {
-    const slice = messagesSliceOf(state)
-    return {
+    slice = messagesSliceOf(state)
+    next = {
       activeRoute: selectActiveBranchId(state, topicId),
       mutableRoute: slice.mutableRouteByTopic?.[topicId],
       mutableIds: slice.mutableMessageIdsByTopic?.[topicId],
       loadedIds: slice.messageIdsByTopic?.[topicId]
     }
   } catch {
-    return { activeRoute: null, mutableRoute: undefined, mutableIds: undefined, loadedIds: undefined }
+    return NO_ROUTE_CAPABILITY
   }
+  let byTopic = routeCapabilityBySlice.get(slice)
+  if (!byTopic) {
+    byTopic = new Map()
+    routeCapabilityBySlice.set(slice, byTopic)
+  }
+  const cached = byTopic.get(topicId)
+  if (cached && sameRouteCapability(cached, next)) return cached
+  byTopic.set(topicId, next)
+  return next
 }
 
 /**

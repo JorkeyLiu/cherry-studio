@@ -290,9 +290,20 @@ export default topicBranchSlice.reducer
 const selectTopicBranchState = (state: RootState): TopicBranchState =>
   (state as unknown as { topicBranch?: TopicBranchState }).topicBranch ?? initialState
 
+/**
+ * Stable empty catalog for a topic with no branches. A fresh `[]` per selector
+ * call would invalidate every memoized consumer (route path, fork dividers,
+ * message flow) on each render even when the topic never branched. Never
+ * mutated downstream — every consumer reads (map/find/iterate) it. Kept
+ * mutable-typed on purpose: `selectTopicBranches` is consumed as
+ * `TopicBranchWire[]`, so `Object.freeze` would only fit behind an
+ * `as unknown as` assertion that types a frozen array as mutable.
+ */
+const NO_TOPIC_BRANCHES: TopicBranchWire[] = []
+
 /** Branch catalog for one logical topic ([] when unloaded or never branched). */
 export const selectTopicBranches = (state: RootState, topicId: string): TopicBranchWire[] =>
-  selectTopicBranchState(state).branchesByTopic[topicId] ?? []
+  selectTopicBranchState(state).branchesByTopic[topicId] ?? NO_TOPIC_BRANCHES
 
 /** Active route of one logical topic (null = main route). */
 export const selectActiveBranchId = (state: RootState, topicId: string): string | null =>
