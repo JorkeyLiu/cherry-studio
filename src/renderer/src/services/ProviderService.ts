@@ -2,8 +2,10 @@ import { getStoreProviders } from '@renderer/hooks/useStore'
 import type { Model } from '@renderer/types'
 import { getFancyProviderName } from '@renderer/utils'
 
+import { findOwningProvider } from './exactProviderResolver'
+
 export function getProviderName(model?: Model) {
-  const provider = getProviderByModel(model)
+  const provider = findOwningProvider(model, getStoreProviders())
 
   if (!provider) {
     return ''
@@ -19,14 +21,6 @@ export function getProviderNameById(pid: string) {
   } else {
     return 'Unknown Provider'
   }
-}
-
-//FIXME: 和 AssistantService.ts 中的同名函数冲突
-export function getProviderByModel(model?: Model) {
-  const id = model?.provider
-  const provider = getStoreProviders().find((p) => p.id === id)
-
-  return provider
 }
 
 export function getProviderById(id: string) {

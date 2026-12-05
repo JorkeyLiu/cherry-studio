@@ -26,13 +26,16 @@ export function isNoModelError(error: unknown): boolean {
 }
 
 /**
- * Verifies that a resolved provider actually belongs to the requested model.
+ * Semantic ownership boundary: verifies that a resolved provider actually
+ * belongs to the requested model.
  *
- * `getProviderByModel` may fall back to the global default provider when the
- * assistant's model is stale (its provider is no longer in the store). That
- * silent substitution is intentionally rejected here: the stale model emits
- * the same NoModelError recovery path as an unconfigured slot. Only a provider
- * whose id matches the model's own provider id is accepted.
+ * Provider lookup itself is exact (`findOwningProvider`): a stale model whose
+ * owning provider entry was deleted resolves to nothing and never borrows the
+ * default provider entry. This assertion keeps that verdict authoritative for
+ * every caller-supplied or injected resolution path — a provider whose id
+ * does not belong to the requested model is rejected, and the stale/unconfigured
+ * slot emits the same NoModelError recovery path. Only a provider whose id
+ * matches the model's own provider id is accepted; no substitution happens here.
  */
 export function assertProviderMatchesModel(model: Model, provider: Provider | undefined): asserts provider is Provider {
   if (!provider || provider.id !== model.provider) {

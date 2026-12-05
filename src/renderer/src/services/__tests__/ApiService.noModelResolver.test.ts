@@ -6,7 +6,7 @@
  * - undefined model slot -> NoModelError
  * - unresolved provider -> NoModelError
  * - stale provider (resolved provider id !== requested model provider id) ->
- *   NoModelError instead of silently using the fallback default provider
+ *   NoModelError instead of silently using a substituted provider entry
  * - matching provider -> resolves model + provider
  */
 import { combineReducers, configureStore } from '@reduxjs/toolkit'
@@ -120,10 +120,10 @@ describe('resolveModelAndProvider — no-model and stale-provider guards', () =>
     )
   })
 
-  it('throws NoModelError for a stale provider instead of silently falling back to the default provider', () => {
-    // getProviderByModel falls back to the global default provider when the
-    // assistant's model provider is gone from the store; the resolver must not
-    // silently use that fallback for a stale assistant model.
+  it('throws NoModelError for a stale provider instead of silently using another entry', () => {
+    // Ownership lookup is exact (a deleted owner resolves to nothing), so this
+    // pair covers any resolution path that still reports a foreign entry for
+    // the requested model: the resolver must never accept it.
     vi.mocked(getProviderByModel).mockReturnValue(anthropicProvider)
     expect(() => resolveModelAndProvider(openaiModel)).toThrowError(
       expect.objectContaining({ name: NO_MODEL_ERROR_NAME })

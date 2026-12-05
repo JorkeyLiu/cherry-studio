@@ -20,6 +20,7 @@ import type {
 import { v4 as uuid } from 'uuid'
 
 import { createEphemeralAssistant, DEFAULT_ASSISTANT_SETTINGS, getDefaultTopic } from './assistantDefaults'
+import { findOwningProvider } from './exactProviderResolver'
 
 const logger = loggerService.withContext('AssistantService')
 
@@ -123,26 +124,33 @@ export function getTranslateModel() {
   return store.getState().llm.translateModel
 }
 
+/**
+ * Resolves the provider for an assistant's SELECTED model.
+ *
+ * Exact ownership applies: a stale/deleted owning provider entry yields
+ * `undefined` instead of borrowing the default provider entry. The default
+ * provider applies only when the assistant carries no selected model — that
+ * explicit default is a caller action (`getDefaultProvider()`), not a
+ * consequence of a failed lookup.
+ */
 export function getAssistantProvider(assistant: Assistant): Provider | undefined {
-  const providers = getStoreProviders()
-  const provider = providers.find((p) => p.id === assistant.model?.provider)
-  return provider || getDefaultProvider()
+  if (!assistant.model) return getDefaultProvider()
+  return getProviderByModel(assistant.model)
 }
 
-// FIXME: This function fails in silence.
-// TODO: Refactor it to make it return exactly valid value or null, and update all usage.
+/**
+ * Resolves the configured provider entry that exactly owns `model`.
+ *
+ * Contract: only `provider.id === model.provider` is an ownership verdict
+ * (`findOwningProvider`). Disabled entries still own their models; admission
+ * is decided elsewhere. A missing/unknown owning entry returns `undefined`
+ * and never substitutes another — e.g. the default model's — provider entry,
+ * so stale models fail explicitly before any provider/API invocation. Choosing
+ * a default model stays an explicit caller action (`getDefaultModel()` /
+ * `getDefaultProvider()`), never an implicit fallback of this lookup.
+ */
 export function getProviderByModel(model?: Model): Provider | undefined {
-  const providers = getStoreProviders()
-  const provider = providers.find((p) => p.id === model?.provider)
-
-  if (!provider) {
-    // Never silently fall back to the first provider. A missing
-    // model must be detected before provider/API invocation.
-    const defaultProvider = providers.find((p) => p.id === getDefaultModel()?.provider)
-    return defaultProvider
-  }
-
-  return provider
+  return findOwningProvider(model, getStoreProviders()) ?? undefined
 }
 
 export function getProviderByModelId(modelId?: string) {

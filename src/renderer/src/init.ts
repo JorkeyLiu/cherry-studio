@@ -3,7 +3,7 @@ import { loggerService } from '@logger'
 
 import { applyMainWindowTitle } from './config/title'
 import { initialI18nReady } from './i18n'
-import { setExactProviderResolver } from './services/exactProviderResolver'
+import { findOwningProvider, setExactProviderResolver } from './services/exactProviderResolver'
 import { scheduleScrollSnapshotStartupSweep } from './services/scrollSnapshotCache'
 import storeSyncService from './services/StoreSyncService'
 import { webTraceService } from './services/WebTraceService'
@@ -80,11 +80,12 @@ function initWebTrace() {
 // predicates need the exact owning provider, but `config/models` modules
 // must stay free of the store/AssistantService chain (collection-time TDZ).
 // Registered here — after store construction, synchronous because capability
-// predicates are synchronous — with an exact `model.provider` id match and
-// no default fallback (no-silent-substitution contract). Never throws.
+// predicates are synchronous — as the store-backed application of the shared
+// exact-ownership primitive: `model.provider` id equality only, never a
+// default fallback (no-silent-substitution contract). Never throws.
 function initExactProviderResolver(store: { getState(): RootState }) {
   try {
-    setExactProviderResolver((model) => store.getState().llm.providers.find((p) => p.id === model?.provider) ?? null)
+    setExactProviderResolver((model) => findOwningProvider(model, store.getState().llm.providers))
   } catch (e) {
     bootstrapLogger.warn('[Bootstrap] ExactProviderResolver init failed; capabilities stay unknown', e as Error)
   }

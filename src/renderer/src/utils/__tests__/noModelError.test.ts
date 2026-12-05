@@ -69,8 +69,8 @@ describe('assertProviderMatchesModel', () => {
   })
 
   it('throws NoModelError when the provider does not belong to the requested model (stale provider)', () => {
-    // getProviderByModel falls back to the global default provider here; the
-    // stale assistant model must not silently switch to it.
+    // Ownership is exact, so a foreign pair can only come from a caller-supplied
+    // or injected resolution; the stale model must never switch to that entry.
     const defaultProvider = { id: 'anthropic', name: 'Anthropic' } as Provider
     expect(() => assertProviderMatchesModel(openaiModel, defaultProvider)).toThrowError(
       expect.objectContaining({ name: NO_MODEL_ERROR_NAME })
