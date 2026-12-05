@@ -13,7 +13,36 @@ import {
 import type { Assistant } from '@renderer/types'
 import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { createSnapshotBlockMap } from '@renderer/utils/messageUtils/snapshotBlocks'
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+
+/**
+ * Route-keyed subscribe slot for `useSyncExternalStore`.
+ */
+type OverlaySubscriptionRef = {
+  current: { routeKey: string; subscribe: (listener: () => void) => () => void } | null
+}
+
+/**
+ * One subscribe closure per route, kept outside React's memo cache.
+ *
+ * `useSyncExternalStore` tears the subscription down and re-adds it whenever
+ * the subscribe function identity changes, and the subscription's unsubscribe
+ * path drops this route's composed cache and retained terminal bodies. An
+ * identity React may discard (a memo entry) therefore cannot be the source of
+ * truth. The ref is: the same route reuses the same closure across renders, a
+ * route change creates a new one, and the previous route's cleanup closure
+ * unsubscribes exactly the old route.
+ */
+function routeScopedOverlaySubscribe(
+  ref: OverlaySubscriptionRef,
+  routeKey: string
+): (listener: () => void) => () => void {
+  const cached = ref.current
+  if (cached && cached.routeKey === routeKey) return cached.subscribe
+  const subscribe = (listener: () => void) => subscribeExecutionOverlay(routeKey, listener)
+  ref.current = { routeKey, subscribe }
+  return subscribe
+}
 
 /**
  * Chat-scoped context presentation (route B).
@@ -58,14 +87,20 @@ export function useContextPresentation(options: {
 
   // Execution overlay subscription: route-scoped, version-bumped only by
   // executions on this route (throttle/RAF piggyback, no new timer).
-  // The version is a real memo input below: an execution delta must recompose
-  // the snapshot (same cadence as the streaming mirror, no new timer). While
-  // the composed overlay content is unchanged the registry returns a stable
-  // reference, so consumers never re-derive spuriously.
-  const overlayVersion = useSyncExternalStore(
-    (listener) => subscribeExecutionOverlay(routeKey, listener),
-    () => getExecutionOverlayVersion(routeKey)
-  )
+  // The version is a real memo input below: an execution delta must re-ask the
+  // registry (same cadence as the streaming mirror, no new timer). While the
+  // accepted member bodies are unchanged the registry answers with the
+  // previous map reference, so consumers never re-derive spuriously.
+  // The subscribe function is keyed by route in a ref, never by a memo entry:
+  // React tears down and re-adds the subscription whenever the identity changes,
+  // and React is free to discard a memo cache, while the registry's unsubscribe
+  // path drops this route's composed cache and retained terminal bodies — which
+  // would defeat the stable-reference answer below. Same route reuses one
+  // identity across every render; a route change creates a new one, and the
+  // previous route's cleanup unsubscribes exactly that old route.
+  const overlaySubscriptionRef = useRef<OverlaySubscriptionRef['current']>(null)
+  const overlaySubscribe = routeScopedOverlaySubscribe(overlaySubscriptionRef, routeKey)
+  const overlayVersion = useSyncExternalStore(overlaySubscribe, () => getExecutionOverlayVersion(routeKey))
 
   // Accepted member block ids (roster only — membership never comes from the overlay).
   const acceptedMemberBlockIds = useMemo(
@@ -82,6 +117,20 @@ export function useContextPresentation(options: {
     [freshClosure?.blocks]
   )
 
+  // Level 2: accepted member bodies overlaid onto the accepted base.
+  // The registry answers with a stable map while the accepted member bodies
+  // are unchanged, so this level runs only when a member body (or the roster)
+  // can actually change the snapshot: a content-only delta that stays outside
+  // the accepted roster never produces a new snapshot reference.
+  const memberOverlay = useMemo(
+    () => getComposedOverlayBlocks(routeKey, acceptedMemberBlockIds),
+    // overlayVersion is a real input: it decides when the registry is re-asked
+    // (same cadence as the streaming mirror, no new timer). The registry itself
+    // keeps the previous map when the accepted member bodies did not change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [routeKey, acceptedMemberBlockIds, overlayVersion]
+  )
+
   const blockSnapshot = useMemo(() => {
     if (!acceptedBase) {
       // Pending: no snapshot from the ordinary store. The shared derivation
@@ -89,21 +138,20 @@ export function useContextPresentation(options: {
       // so no consumer reads through it.
       return undefined
     }
-    const overlay = getComposedOverlayBlocks(routeKey, acceptedMemberBlockIds)
-    if (overlay.size === 0) return acceptedBase
+    if (memberOverlay.size === 0) return acceptedBase
     // Overlay values are frozen execution-internal refs: the composed map
-    // holds them read-only and never writes them back anywhere.
-    const composed: Map<string, Readonly<MessageBlock>> = new Map(acceptedBase)
-    for (const [blockId, block] of overlay) {
+    // holds them read-only and never writes them back anywhere. A member the
+    // accepted base does not carry contributes nothing, so an equal copy is
+    // never built (the accepted base identity is kept instead).
+    let composed: Map<string, Readonly<MessageBlock>> | null = null
+    for (const [blockId, block] of memberOverlay) {
       if (acceptedBase.has(blockId)) {
+        composed ??= new Map(acceptedBase)
         composed.set(blockId, block)
       }
     }
-    return composed
-    // overlayVersion is a real memo input: an execution delta must recompose
-    // the snapshot (same cadence as the streaming mirror, no new timer).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [acceptedBase, routeKey, acceptedMemberBlockIds, overlayVersion])
+    return composed ?? acceptedBase
+  }, [acceptedBase, memberOverlay])
 
   const sharedContextInfo = useMemo(
     () => resolveSharedContextInfo(topicMessages, assistant, topicId, freshClosure as never, branchId, blockSnapshot),

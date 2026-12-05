@@ -63,6 +63,49 @@ describe('executionOverlayRegistry', () => {
     }
   })
 
+  it('keeps the composed reference across a content-only delta that leaves accepted member bodies unchanged', () => {
+    const key = routeKey(null)
+    const unsubscribe = subscribeExecutionOverlay(key, () => {})
+    try {
+      let memberBody = block('a1-block', 'accepted-body')
+      let streamSideBlock = block('a1-thinking', 'thought-1')
+      const handle = registerExecutionOverlay({
+        topicId: TOPIC,
+        route: null,
+        messageId: 'a1',
+        snapshot: () => ({ blocks: [memberBody, streamSideBlock] })
+      })
+      handle.notifyDelta()
+      const composed = getComposedOverlayBlocks(key, ['a1-block'])
+      expect(composed.get('a1-block')).toBe(memberBody)
+
+      // Delta outside the accepted roster: the version advances (notification
+      // cadence is unchanged) but the composed bodies do not, so the previously
+      // returned map stays the result reference.
+      const versionBefore = getExecutionOverlayVersion(key)
+      streamSideBlock = block('a1-thinking', 'thought-2')
+      handle.notifyDelta()
+      expect(getExecutionOverlayVersion(key)).toBe(versionBefore + 1)
+      expect(getComposedOverlayBlocks(key, ['a1-block'])).toBe(composed)
+
+      // A changed accepted member body composes a new map with the new body.
+      memberBody = block('a1-block', 'accepted-body-2')
+      handle.notifyDelta()
+      const next = getComposedOverlayBlocks(key, ['a1-block'])
+      expect(next).not.toBe(composed)
+      expect((next.get('a1-block') as { content?: unknown })?.content).toBe('accepted-body-2')
+
+      // A member roster change takes the full composition path even when the
+      // member bodies themselves did not move.
+      const widened = getComposedOverlayBlocks(key, ['a1-block', 'a1-thinking'])
+      expect(widened).not.toBe(next)
+      expect((widened.get('a1-thinking') as { content?: unknown })?.content).toBe('thought-2')
+      handle.dispose()
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('isolates routes: an execution never leaks into another route', () => {
     const keyA = routeKey(null)
     const keyB = routeKey('branch-b')
