@@ -25,6 +25,7 @@
  * behavior; that needs manual verification.
  */
 import { expect, test } from '../../fixtures/electron.fixture'
+import { activateTopic, letterMessageId, prepareAssistant, seedSourceTopic } from '../../utils/branch-route-setup'
 import { ensureComposerExpanded } from '../../utils/composer'
 import { closeElectronWithExactCleanup } from '../../utils/electron-cleanup'
 import { findProcessesByUserDataDir, terminateProcessesByUserDataDir } from '../../utils/process-cleanup'
@@ -90,6 +91,110 @@ async function topicMessageCount(page: import('@playwright/test').Page): Promise
     const s = (window as any).store.getState()
     const topicId = s.messages?.currentTopicId
     return (s.messages?.messageIdsByTopic?.[topicId] ?? []).length as number
+  })
+}
+
+interface DragLine {
+  messageId: string
+  startX: number
+  endX: number
+  y: number
+}
+
+/**
+ * A single visible line of selectable text strictly inside ONE message body,
+ * verified overlay-free at both drag endpoints. Cross-message ranges are
+ * clamped by existing selection logic and are out of this scenario's scope.
+ */
+async function locateDragLine(page: import('@playwright/test').Page, messageId: string): Promise<DragLine> {
+  await page.locator(`#messages [data-message-id="${messageId}"]`).first().scrollIntoViewIfNeeded()
+  const result = await page.evaluate((id: string) => {
+    const diagnostics: string[] = []
+    const root = [...document.querySelectorAll('#messages [data-message-id]')].find(
+      (el) => el.getAttribute('data-message-id') === id
+    )
+    if (!root) {
+      diagnostics.push('message container not rendered')
+      return { line: null, diagnostics }
+    }
+    const rootRect = root.getBoundingClientRect()
+    diagnostics.push(
+      `root ${Math.round(rootRect.left)},${Math.round(rootRect.top)} ${Math.round(rootRect.width)}x${Math.round(rootRect.height)}`
+    )
+    const reject = (reason: string) => {
+      if (diagnostics.length < 10) diagnostics.push(reason)
+    }
+    for (const el of [...root.querySelectorAll('*')]) {
+      // Selectable text runs are the elements whose own computed
+      // `user-select` is `text`: the global canvas is `none` and message
+      // markdown opts back in.
+      const userSelect = getComputedStyle(el).userSelect
+      if (userSelect !== 'text') {
+        if (el.childNodes.length > 0) reject(`<${el.tagName.toLowerCase()}> user-select:${userSelect}`)
+        continue
+      }
+      const textNode = [...el.childNodes].find(
+        (node) => node.nodeType === 3 && (node.textContent ?? '').trim().length >= 8
+      )
+      if (!textNode) continue
+      const range = document.createRange()
+      range.setStart(textNode, 0)
+      range.setEnd(textNode, Math.min((textNode.textContent ?? '').length, 30))
+      const rect = range.getBoundingClientRect()
+      // One text line, fully visible inside the window. Overlay safety is
+      // proven separately by the hit test at both drag endpoints.
+      if (rect.width < 60 || rect.height < 8 || rect.height > 40 || rect.top < 8) {
+        reject(
+          `<${el.tagName.toLowerCase()}> unusable line ${Math.round(rect.width)}x${Math.round(rect.height)}@${Math.round(rect.top)}`
+        )
+        continue
+      }
+      if (rect.bottom > window.innerHeight - 8) {
+        reject(`<${el.tagName.toLowerCase()}> line below the viewport`)
+        continue
+      }
+      const y = Math.round(rect.top + rect.height / 2)
+      const startX = Math.round(rect.left + 3)
+      const endX = Math.min(Math.round(rect.right - 4), startX + Math.round(rect.width * 0.6))
+      if (endX - startX < 30) {
+        reject(`<${el.tagName.toLowerCase()}> line too short`)
+        continue
+      }
+      const owns = (x: number) => {
+        const hit = document.elementFromPoint(x, y)
+        if (!hit || !(hit === el || el.contains(hit))) return false
+        return hit.closest('[data-message-id]') === root
+      }
+      if (!owns(startX) || !owns(endX)) {
+        reject(`<${el.tagName.toLowerCase()}> endpoints covered by an overlay`)
+        continue
+      }
+      return { line: { messageId: id, startX, endX, y }, diagnostics }
+    }
+    return { line: null, diagnostics }
+  }, messageId)
+  expect(result.line, `no draggable text line inside ${messageId}: ${result.diagnostics.join(' | ')}`).not.toBeNull()
+  return result.line as DragLine
+}
+
+interface SelectionProbe {
+  length: number
+  collapsed: boolean
+  activeIsTextarea: boolean
+  activeTag: string
+}
+
+async function readSelection(page: import('@playwright/test').Page): Promise<SelectionProbe> {
+  return page.evaluate(() => {
+    const selection = window.getSelection()
+    const textarea = document.querySelector('#inputbar textarea')
+    const active = document.activeElement
+    return {
+      length: selection ? selection.toString().length : 0,
+      collapsed: selection ? selection.isCollapsed : true,
+      activeIsTextarea: active === textarea,
+      activeTag: active?.tagName ?? 'NONE'
+    }
   })
 }
 
@@ -511,6 +616,107 @@ test.describe('Input island collapsed editing surface', () => {
           findExactProcesses: findProcessesByUserDataDir,
           terminateExactProcesses: (profileDir) => terminateProcessesByUserDataDir(profileDir, null)
         })
+      }
+    }
+  })
+
+  /**
+   * Text-selection gesture over the reading canvas (normal, non-edit mode).
+   *
+   * A press that is still down is a selection gesture: while the drag's first
+   * frames still have a collapsed range, the native focus release must not be
+   * answered by composer preparation, or the caret lands in the textarea and
+   * the selection dies before it exists. The press is a lifetime, not a timer,
+   * so the same protection covers a slow (paused after mousedown) and a direct
+   * drag, on user and assistant message bodies alike. On release the unchanged
+   * guards decide: a selection keeps focus, and a plain click on empty canvas
+   * still re-prepares the editing surface.
+   */
+  test('a text drag on a message keeps its selection and never pulls focus into the composer', async ({
+    mainWindow
+  }) => {
+    const page = mainWindow
+    const island = page.locator(ISLAND_SELECTOR)
+
+    const assistantId = await prepareAssistant(page, 20)
+    const topicId = 'drag-selection-topic-00001'
+    const messageIds = await seedSourceTopic(page, {
+      assistantId,
+      topicId,
+      name: 'drag selection',
+      total: 2,
+      messageIdForIndex: (index) => letterMessageId(topicId, index),
+      contentPrefix: 'drag selection ',
+      contentForIndex: (index) =>
+        `${index === 0 ? 'user' : 'assistant'} message body text, long enough that a single line can be dragged across`
+    })
+    await activateTopic(page, topicId, 2)
+
+    await ensureComposerExpanded(page)
+    await collapseIsland(page)
+    await expect.poll(async () => (await readEditor(page)).activeIsTextarea, { timeout: 5000 }).toBe(true)
+
+    const clearSelection = () =>
+      page.evaluate(() => {
+        window.getSelection()?.removeAllRanges()
+      })
+
+    /** Press, (optionally pause), drag across one line, release. */
+    const dragAcross = async (line: DragLine, mode: 'slow' | 'direct') => {
+      await page.mouse.move(line.startX, line.y)
+      // The press must land on the message body itself, never on the hover
+      // toolbar or any other overlay.
+      const hit = await page.evaluate(
+        ({ x, y }: { x: number; y: number }) => {
+          const el = document.elementFromPoint(x, y)
+          return el?.closest('[data-message-id]')?.getAttribute('data-message-id') ?? null
+        },
+        { x: line.startX, y: line.y }
+      )
+      expect(hit, 'the drag must start on the message body').toBe(line.messageId)
+
+      await page.mouse.down()
+      if (mode === 'slow') {
+        // Two animation frames: the native focus release and its rAF have run,
+        // while the press is still live and no range exists yet.
+        await page.waitForTimeout(40)
+        const duringPress = await readSelection(page)
+        expect(duringPress.activeIsTextarea, 'a live press must not hand focus to the composer').toBe(false)
+      }
+      await page.mouse.move(line.endX, line.y, { steps: 6 })
+      await page.mouse.up()
+    }
+
+    for (const role of ['user', 'assistant'] as const) {
+      const messageId = messageIds[role === 'user' ? 0 : 1]
+      for (const mode of ['slow', 'direct'] as const) {
+        const round = `${role} message, ${mode} drag`
+
+        // Pre-state each round: the collapsed island is ready, exactly like a
+        // real conversation before the user drags over message text.
+        await expect.poll(async () => (await readEditor(page)).activeIsTextarea, { timeout: 5000 }).toBe(true)
+
+        const line = await locateDragLine(page, messageId)
+        await dragAcross(line, mode)
+
+        // The DOM text range survives the release and the composer did not
+        // take focus back.
+        await expect.poll(async () => (await readSelection(page)).length, { timeout: 3000 }).toBeGreaterThan(0)
+        const afterRelease = await readSelection(page)
+        expect(afterRelease.collapsed, `${round}: the selection must not be collapsed`).toBe(false)
+        expect(afterRelease.activeIsTextarea, `${round}: the composer must not own focus`).toBe(false)
+        await expect(island).toHaveClass(/is-collapsed/)
+
+        // The scenario's claim ends at the release edge. Collapsing a document
+        // selection on a press is the central focus policy's own native
+        // behavior, not this scenario's subject, so the round reset is explicit.
+        await clearSelection()
+        await expect.poll(async () => (await readSelection(page)).length, { timeout: 3000 }).toBe(0)
+
+        // With no selection and no other owner, a plain empty-canvas press still
+        // re-prepares the collapsed editing surface for native input.
+        await page.locator('#chat-main').click({ position: { x: 5, y: 5 } })
+        await expect.poll(async () => (await readEditor(page)).activeIsTextarea, { timeout: 5000 }).toBe(true)
       }
     }
   })

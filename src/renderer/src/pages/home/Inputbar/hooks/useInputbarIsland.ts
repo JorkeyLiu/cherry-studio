@@ -127,6 +127,19 @@ export function useInputbarIsland({
     })
   }, [focusEditingSurface, resizeTextArea, setExpanded])
 
+  // Lifetime of the primary pointer press that is still down. A press is a
+  // text-selection gesture until it is released: the reading canvas is
+  // selectable text, and a drag is still building a document text selection
+  // whose first frames have no non-collapsed range at all. Automatic focus
+  // preparation must not run inside that window, or the caret lands in the
+  // composer and destroys the selection the user is making before they see
+  // it. Deliberately NOT `pointerIntentRef`: that one records the modality of
+  // a *landed* press for focus handback (Escape never clears it), while this
+  // one is a lifetime with a matching release. A press landing on the island's
+  // own editing surface still focuses it natively and never routes through
+  // preparation.
+  const primaryPressPointerIdRef = useRef<number | null>(null)
+
   // Focus preparation, never focus stealing: the collapsed island's real
   // textarea is the editing surface, so it may take focus only when nothing
   // else owns it (body / no focus / the island itself, including the chrome
@@ -136,6 +149,12 @@ export function useInputbarIsland({
   const prepareEditingFocus = useCallback(() => {
     if (isExpandedRef.current) return
     if (typeof document.hasFocus === 'function' && !document.hasFocus()) return
+    // A primary press that is still down owns the interaction (see
+    // `primaryPressPointerIdRef`): the drag may be building a document text
+    // selection whose first frames are still collapsed, so preparing the
+    // editing surface here would collapse the selection the user is making.
+    // Evaluation resumes on the real release edge, never on a timer or retry.
+    if (primaryPressPointerIdRef.current !== null) return
     if (hasOpenOverlay() || hasContentSearch()) return
     if (hasOutsideSelection()) return
     const active = document.activeElement instanceof Element ? document.activeElement : null
@@ -235,6 +254,53 @@ export function useInputbarIsland({
     if (owner && isEditableElement(owner)) return
     restoreEditingFocus()
   }, [isExpanded, restoreEditingFocus])
+
+  // The press listener. Details of the lifetime are documented on the ref.
+  useEffect(() => {
+    // Window capture: this runs before every document-level island handler, so
+    // the gesture is already settled when the island's own release-time
+    // preparation evaluates (a real release permits preparation again).
+    const handlePress = (event: PointerEvent) => {
+      if (event.button !== 0 || event.isPrimary === false) return
+      // Only a real primary pointer press defines the gesture: a synthetic
+      // event without a pointer id has no matching release to end it.
+      if (typeof event.pointerId !== 'number') return
+      if (primaryPressPointerIdRef.current !== null) return
+      primaryPressPointerIdRef.current = event.pointerId
+    }
+    const handleRelease = (event: PointerEvent) => {
+      if (primaryPressPointerIdRef.current !== event.pointerId) return
+      primaryPressPointerIdRef.current = null
+    }
+    // A swallowed release must never leave preparation permanently disabled:
+    // losing WINDOW focus (Cmd+Tab, a modal OS surface) or the document going
+    // hidden ends the press for every later reader. The window blur listener
+    // is deliberately bubble-phase with no capture: capture traverses every
+    // ancestor even for a non-bubbling event, so a capturing listener would
+    // also fire for the press's own native blurs (the composer losing focus
+    // to the reading canvas). Those are what the gesture does, not its end.
+    const clearPress = () => {
+      primaryPressPointerIdRef.current = null
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') clearPress()
+    }
+    window.addEventListener('pointerdown', handlePress, true)
+    window.addEventListener('pointerup', handleRelease, true)
+    window.addEventListener('pointercancel', handleRelease, true)
+    window.addEventListener('blur', clearPress)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      // Unmount ends any press: no stale "still dragging" state survives a
+      // remount of the island.
+      clearPress()
+      window.removeEventListener('pointerdown', handlePress, true)
+      window.removeEventListener('pointerup', handleRelease, true)
+      window.removeEventListener('pointercancel', handleRelease, true)
+      window.removeEventListener('blur', clearPress)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [])
 
   // Pointer vs keyboard modality, mirroring the central policy's rule (Escape
   // is a dismissal and never clears pointer ownership): only pointer-landed
