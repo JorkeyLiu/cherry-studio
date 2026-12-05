@@ -277,11 +277,32 @@ export function registerExecutionOverlay(params: RegisterExecutionOverlayParams)
   }
 }
 
+/** Same composed bodies by accepted block id (references only — overlay blocks are immutable snapshots). */
+const sameComposedBlocks = (
+  prev: Map<string, Readonly<MessageBlock>>,
+  next: Map<string, Readonly<MessageBlock>>
+): boolean => {
+  if (prev.size !== next.size) return false
+  for (const [blockId, block] of next) {
+    if (prev.get(blockId) !== block) return false
+  }
+  return true
+}
+
 /**
  * Overlay blocks for the given accepted member block ids on one route.
  * terminals; within a class the last registered execution wins. No wallclock.
  * Returns a stable reference while neither the route version nor the member
  * set changes, so consumers never re-derive or re-estimate spuriously.
+ *
+ * Content narrowing: a delta that leaves every accepted member body reference
+ * untouched (an ordinary streaming body outside the accepted roster, or a
+ * status/text move on a block the roster does not list) advances the route
+ * version but composes the same bodies. The previously returned map is then
+ * kept as the result reference — one per-route slot, no index and no copy —
+ * so the presentation derivation and the Inputbar estimate never rebuild for
+ * content that cannot change them. A changed member body reference, a member
+ * roster change, or a member disappearing still composes a new map.
  */
 export function getComposedOverlayBlocks(
   routeKey: string,
@@ -312,6 +333,14 @@ export function getComposedOverlayBlocks(
   const result = new Map<string, Readonly<MessageBlock>>(terminal)
   for (const [blockId, block] of active) {
     result.set(blockId, block)
+  }
+  // Content narrowing: same accepted bodies under the same roster keep the
+  // previously returned map as the result reference (only its version token
+  // advances), so a delta that cannot change the accepted context never
+  // re-derives the presentation or re-runs the Inputbar estimate.
+  if (cached && cached.memberKey === memberKey && sameComposedBlocks(cached.result, result)) {
+    cached.version = version
+    return cached.result
   }
   composedCache.set(routeKey, { version, memberKey, result })
   return result
