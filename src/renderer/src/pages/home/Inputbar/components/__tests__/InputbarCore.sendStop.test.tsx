@@ -22,7 +22,9 @@ vi.mock('react-i18next', async (importOriginal) => {
 })
 
 vi.mock('@renderer/store', () => ({
-  useAppDispatch: () => mocks.dispatch
+  useAppDispatch: () => mocks.dispatch,
+  useAppSelector: (selector: (state: { editMode: { enabled: boolean } }) => unknown) =>
+    selector({ editMode: { enabled: false } })
 }))
 
 vi.mock('@renderer/store/runtime', () => ({

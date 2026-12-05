@@ -503,6 +503,36 @@ describe('pointer-focus release', () => {
     expect(document.activeElement).not.toBe(tool)
   })
 
+  it('keeps a non-Tab message-selection root focused after a pointer selection while preserving editor focus', () => {
+    installNativeKeyboardDefaultPolicy()
+    document.body.innerHTML =
+      '<textarea id="composer">draft</textarea><div id="messages" tabindex="-1" data-message-selection-root="true"><div id="message">m</div><textarea id="inline-editor">edit</textarea></div>'
+    const composer = document.getElementById('composer') as HTMLTextAreaElement
+    const messages = document.getElementById('messages') as HTMLElement
+    const message = document.getElementById('message') as HTMLElement
+    const inlineEditor = document.getElementById('inline-editor') as HTMLTextAreaElement
+
+    // The composer had focus after sending; a user message gesture hands focus
+    // to the functional root, whose pointer landing must survive settle.
+    composer.focus()
+    expect(document.activeElement).toBe(composer)
+    pointerDownOn(message)
+    focusInOn(messages)
+    expect(document.activeElement).toBe(messages)
+    vi.runOnlyPendingTimers()
+    expect(document.activeElement).toBe(messages)
+    expect(messages.tabIndex).toBe(-1)
+
+    // A real editor inside the root keeps its native focus and text selection.
+    pointerDownOn(inlineEditor)
+    focusInOn(inlineEditor)
+    inlineEditor.setSelectionRange(1, 3)
+    vi.runOnlyPendingTimers()
+    expect(document.activeElement).toBe(inlineEditor)
+    expect(inlineEditor.selectionStart).toBe(1)
+    expect(inlineEditor.selectionEnd).toBe(3)
+  })
+
   it('Escape preserves pointer modality: an overlay closed by Escape still releases the trigger', async () => {
     installNativeKeyboardDefaultPolicy()
     document.body.innerHTML = '<button id="b">trigger</button><div class="ant-popover">menu</div>'
@@ -629,7 +659,7 @@ describe('pointer-focus release', () => {
 describe('release predicates', () => {
   it('classifies editable, island-root, island tool, and ordinary targets', () => {
     document.body.innerHTML =
-      '<input id="i" /><div id="e" contenteditable="true"></div><div id="inputbar"><button id="t">x</button></div><button id="b">y</button>'
+      '<input id="i" /><div id="e" contenteditable="true"></div><div id="inputbar"><button id="t">x</button></div><div id="messages" tabindex="-1" data-message-selection-root="true"><div id="message">m</div></div><button id="b">y</button>'
     expect(isEditableTarget(document.getElementById('i'))).toBe(true)
     expect(isEditableTarget(document.getElementById('e'))).toBe(true)
     expect(isEditableTarget(document.getElementById('b'))).toBe(false)
@@ -637,6 +667,9 @@ describe('release predicates', () => {
     // The island root itself keeps focus; ordinary tool buttons inside the
     // island release like any other pointer-landed button.
     expect(shouldReleasePointerFocus(document.getElementById('inputbar'))).toBe(false)
+    expect(shouldReleasePointerFocus(document.getElementById('messages'))).toBe(false)
+    // Individual messages are neither Tab stops nor extra focus landings.
+    expect(shouldReleasePointerFocus(document.getElementById('message'))).toBe(true)
     expect(shouldReleasePointerFocus(document.getElementById('t'))).toBe(true)
     expect(shouldReleasePointerFocus(document.getElementById('b'))).toBe(true)
     expect(shouldReleasePointerFocus(null)).toBe(false)

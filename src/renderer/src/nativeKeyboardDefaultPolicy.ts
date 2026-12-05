@@ -27,6 +27,8 @@
  * overlay are never touched, and the click itself is never cancelled.
  */
 
+import { MESSAGE_SELECTION_ROOT_ATTRIBUTE } from '@renderer/utils/messageSelectionFocus'
+
 const EDITABLE_SELECTOR =
   'input, textarea, select, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], .cm-editor, .ProseMirror'
 
@@ -265,6 +267,12 @@ export function shouldReleasePointerFocus(target: EventTarget | null): boolean {
   // (tabIndex/role=button): keep its focus. Ordinary controls inside the
   // island (tool buttons, ...) release like any other pointer-landed button.
   if (target.matches(INPUTBAR_ROOT_SELECTOR)) return false
+  // In edit mode the message list is the functional focus owner for message
+  // gestures (tabIndex=-1, not a Tab stop): pointing a message hands focus here
+  // so edit-mode clipboard keys belong to the selection instead of a previously
+  // focused composer editor. The generic pointer-focus release must not blur
+  // that deliberate landing.
+  if (target.hasAttribute(MESSAGE_SELECTION_ROOT_ATTRIBUTE)) return false
   return true
 }
 

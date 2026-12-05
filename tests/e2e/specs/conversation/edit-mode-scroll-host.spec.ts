@@ -1510,4 +1510,413 @@ test.describe('edit-mode scroll host — integrated UI', () => {
       timeout: 15000
     })
   })
+  test('message selection owns Mod+C/X/V/Z after composer focus, and clicking back preserves native text copy/paste', async ({
+    mainWindow
+  }) => {
+    test.info().annotations.push({
+      type: 'evidence-tier',
+      description:
+        'EDIT-MODE SELECTION FOCUS INTEGRATED UI: seed two user+answer turns, enter real edit mode, focus the composer, select a turn with a real click, assert focus lands on the single non-Tab #messages selection root without scrolling, and press real Mod+C/X/V/Z to observe message-action toasts (Copied/Cut/Pasted/Undone). Then click back into the composer and prove real text copy/paste still works with no message toast. No dispatched actions or mocked handlers.'
+    })
+    const page = mainWindow
+    const GROUPS = 2
+    const GROUP_MESSAGES = 2
+    const TOTAL = GROUPS * GROUP_MESSAGES
+    const liveAssistantId = await prepareDisplayCountAndAssistant(page, 20)
+    const topicId = `edit-focus-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const name = `edit-focus ${topicId}`
+    const messageIds: string[] = []
+    const entries: Array<{ message: Record<string, unknown>; blocks: Array<Record<string, unknown>> }> = []
+    const stamp = '2026-01-01T00:00:00.000Z'
+    for (let i = 0; i < TOTAL; i++) {
+      const msgId = `${topicId}-msg-${pad(i, 5)}`
+      const blockId = `${topicId}-block-${pad(i, 5)}`
+      messageIds.push(msgId)
+      const role = i % 2 === 0 ? 'user' : 'assistant'
+      const msg: Record<string, unknown> = {
+        id: msgId,
+        topicId,
+        role,
+        assistantId: liveAssistantId,
+        createdAt: stamp,
+        updatedAt: stamp,
+        status: 'success',
+        blocks: [blockId],
+        sortOrder: i
+      }
+      if (role === 'assistant') {
+        ;(msg as any).model = { id: 'mock-model', provider: 'mock-openai', name: 'Mock Model' }
+        ;(msg as any).modelId = 'mock-model'
+        ;(msg as any).askId = messageIds[i - 1]
+      }
+      entries.push({
+        message: msg,
+        blocks: [
+          {
+            id: blockId,
+            messageId: msgId,
+            type: 'main_text',
+            content: `focus seed ${pad(i, 5)}`,
+            status: 'success',
+            createdAt: stamp,
+            updatedAt: stamp,
+            sortOrder: 0
+          }
+        ]
+      })
+    }
+    const askId = messageIds[0]
+    await page.evaluate(
+      ({ topicId, assistantId, name }: { topicId: string; assistantId: string; name: string }) => {
+        const store = (window as any).store
+        store.dispatch({
+          type: 'assistants/addTopic',
+          payload: {
+            assistantId,
+            topic: {
+              id: topicId,
+              assistantId,
+              name,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: new Date().toISOString()
+            }
+          }
+        })
+      },
+      { topicId, assistantId: liveAssistantId, name }
+    )
+    const persist = await page.evaluate(
+      async ({ topicId, assistantId, name, entries }: any) => {
+        const api = (window as any).api.chatDb as any
+        const ensured = await api.ensureTopic({ topicId, assistantId, name })
+        if (!ensured?.ok) return { ok: false, err: JSON.stringify(ensured) }
+        const pasted = await api.pasteMessagesToTopic({ topicId, entries })
+        if (!pasted?.ok) return { ok: false, err: JSON.stringify(pasted) }
+        return { ok: true }
+      },
+      { topicId, assistantId: liveAssistantId, name, entries }
+    )
+    expect(persist.ok).toBe(true)
+    await activateTopicAndWaitForBootstrap(page, topicId, TOTAL)
+
+    const toggle = page.locator('[data-testid="edit-mode-toggle"]').first()
+    await expect(toggle).toBeVisible({ timeout: 15000 })
+    await toggle.click()
+    await page.waitForFunction(() => (window as any).store.getState().editMode?.enabled === true, undefined, {
+      timeout: 15000
+    })
+    await page.waitForFunction(
+      () => document.getElementById('messages')?.getAttribute('data-message-selection-root') === 'true',
+      undefined,
+      { timeout: 15000 }
+    )
+
+    // The composer must genuinely own focus before the message gesture.
+    const composer = page.locator('.inputbar textarea').first()
+    await expect(composer).toBeVisible({ timeout: 15000 })
+    await composer.click()
+    await expect(composer, 'composer must start focused').toBeFocused()
+    const scrollBefore = await getContainerScrollTop(page)
+
+    const turn = page.locator(`[data-testid="edit-turn"][data-turn-ask="${askId}"]`).first()
+    await expect(turn).toHaveCount(1, { timeout: 15000 })
+    await turn.click()
+    await page.waitForFunction(
+      (id: string) => {
+        const selected = (window as any).store.getState().editMode?.selectedGroupIds ?? []
+        return selected.length === 1 && selected[0] === id
+      },
+      askId,
+      { timeout: 15000 }
+    )
+    // Wait for the click-handoff settle: the root must not be released back
+    // to the composer by the generic pointer-focus policy.
+    await page.waitForFunction(() => document.activeElement?.id === 'messages', undefined, { timeout: 15000 })
+    const focusState = await page.evaluate(() => {
+      const root = document.getElementById('messages')
+      return {
+        activeId: document.activeElement?.id ?? null,
+        rootAttr: root?.getAttribute('data-message-selection-root') ?? null,
+        tabIndex: root?.tabIndex ?? null,
+        scrollTop: root?.scrollTop ?? -1,
+        descendantMarkers: document.querySelectorAll('#messages [data-message-selection-root]').length
+      }
+    })
+    expect(focusState).toEqual({
+      activeId: 'messages',
+      rootAttr: 'true',
+      tabIndex: -1,
+      scrollTop: scrollBefore,
+      descendantMarkers: 0
+    })
+
+    // Real keyboard input reaches the message-selection commands, not the
+    // text-edit guard; user-visible toasts prove real actions ran.
+    await page.keyboard.press('Meta+c')
+    await expect(page.locator('.ant-message-notice').last()).toHaveText(/(Copied 2 message\(s\)|已复制 2)/, {
+      timeout: 15000
+    })
+    await page.keyboard.press('Meta+x')
+    await expect(page.locator('.ant-message-notice').last()).toHaveText(/(Cut 2 message\(s\)|已剪切 2)/, {
+      timeout: 15000
+    })
+    await page.keyboard.press('Meta+v')
+    await expect(page.locator('.ant-message-notice').last()).toHaveText(/(Pasted 2 message\(s\)|已粘贴 2)/, {
+      timeout: 15000
+    })
+    await page.waitForFunction(
+      () => ((window as any).store.getState().editMode?.selectedGroupIds ?? []).length === 0,
+      undefined,
+      { timeout: 15000 }
+    )
+    await page.keyboard.press('Meta+z')
+    await expect(page.locator('.ant-message-notice').last()).toHaveText(/(Undone|已撤销)/, { timeout: 15000 })
+    expect(await page.evaluate(() => document.activeElement?.id ?? null)).toBe('messages')
+    expect(await getContainerScrollTop(page)).toBe(scrollBefore)
+
+    // Clicking back into the real editor restores native text operations.
+    await page.waitForFunction(() => document.querySelectorAll('.ant-message-notice').length === 0, undefined, {
+      timeout: 20000
+    })
+    await composer.click()
+    await expect(composer).toBeFocused()
+    await composer.fill('')
+    await page.keyboard.type('native text')
+    await expect(composer).toHaveValue('native text')
+    await page.keyboard.press('Meta+a')
+    await page.keyboard.press('Meta+c')
+    await page.keyboard.type('target: ')
+    await page.keyboard.press('Meta+v')
+    await expect(composer).toHaveValue('target: native text')
+    await page.waitForTimeout(300)
+    expect(await page.evaluate(() => document.querySelectorAll('.ant-message-notice').length)).toBe(0)
+
+    await toggle.click()
+    await page.waitForFunction(() => (window as any).store.getState().editMode?.enabled === false, undefined, {
+      timeout: 15000
+    })
+  })
+  test('focus lifecycle: the mode owns the default region, explicit focus is never reclaimed', async ({
+    mainWindow
+  }) => {
+    test.info().annotations.push({
+      type: 'evidence-tier',
+      description:
+        'EDIT-MODE FOCUS LIFECYCLE INTEGRATED UI: real composer focus + Cmd+E enters edit mode and hands focus to #messages with zero selection (ArrowDown navigates; the handoff does not collapse the expanded island); the first Escape belongs to the expanded island (mode and selection stay, focus stays on the region), the next Escape clears the selection (mode stays), the last exits and returns focus to the collapsed island; a real toolbar click enters the same way and a keyboard exit returns to the island; exiting from an expanded island through Cmd+E returns focus to the textarea; real action-bar X exits: a collapsed island keeps its container, an expanded island stays expanded and keeps its textarea; an explicitly focused composer is never reclaimed on exit. No dispatched actions, no synthetic focus.'
+    })
+    const page = mainWindow
+    const liveAssistantId = await prepareDisplayCountAndAssistant(page, 20)
+    const topicId = `edit-focus-lifecycle-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const name = `edit-focus-lifecycle ${topicId}`
+    const TOTAL = 6
+    const stamp = '2026-01-01T00:00:00.000Z'
+    const entries: Array<{ message: Record<string, unknown>; blocks: Array<Record<string, unknown>> }> = []
+    for (let i = 0; i < TOTAL; i++) {
+      const msgId = `${topicId}-msg-${pad(i, 5)}`
+      const blockId = `${topicId}-block-${pad(i, 5)}`
+      const role = i % 2 === 0 ? 'user' : 'assistant'
+      const msg: Record<string, unknown> = {
+        id: msgId,
+        topicId,
+        role,
+        assistantId: liveAssistantId,
+        createdAt: stamp,
+        updatedAt: stamp,
+        status: 'success',
+        blocks: [blockId],
+        sortOrder: i
+      }
+      if (role === 'assistant') {
+        ;(msg as any).model = { id: 'mock-model', provider: 'mock-openai', name: 'Mock Model' }
+        ;(msg as any).modelId = 'mock-model'
+        ;(msg as any).askId = `${topicId}-msg-${pad(i - 1, 5)}`
+      }
+      entries.push({
+        message: msg,
+        blocks: [
+          {
+            id: blockId,
+            messageId: msgId,
+            type: 'main_text',
+            content: `focus lifecycle ${pad(i, 5)}`,
+            status: 'success',
+            createdAt: stamp,
+            updatedAt: stamp,
+            sortOrder: 0
+          }
+        ]
+      })
+    }
+
+    await page.evaluate(
+      ({ topicId, assistantId, name }: { topicId: string; assistantId: string; name: string }) => {
+        const store = (window as any).store
+        store.dispatch({
+          type: 'assistants/addTopic',
+          payload: {
+            assistantId,
+            topic: {
+              id: topicId,
+              assistantId,
+              name,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: new Date().toISOString()
+            }
+          }
+        })
+      },
+      { topicId, assistantId: liveAssistantId, name }
+    )
+    const persist = await page.evaluate(
+      async ({ topicId, assistantId, name, entries }: any) => {
+        const api = (window as any).api.chatDb as any
+        const ensured = await api.ensureTopic({ topicId, assistantId, name })
+        if (!ensured?.ok) return { ok: false, err: JSON.stringify(ensured) }
+        const pasted = await api.pasteMessagesToTopic({ topicId, entries })
+        if (!pasted?.ok) return { ok: false, err: JSON.stringify(pasted) }
+        return { ok: true }
+      },
+      { topicId, assistantId: liveAssistantId, name, entries }
+    )
+    expect(persist.ok).toBe(true)
+    await activateTopicAndWaitForBootstrap(page, topicId, TOTAL)
+
+    const readFocusState = () =>
+      page.evaluate(() => {
+        const active = document.activeElement as HTMLElement | null
+        const island = document.getElementById('inputbar')
+        const state = (window as any).store.getState()
+        return {
+          activeId: active?.id ?? null,
+          activeTag: active?.tagName ?? null,
+          inIsland: !!island && !!active && island.contains(active),
+          islandCollapsed: island?.classList.contains('is-collapsed') ?? null,
+          editEnabled: state.editMode?.enabled === true,
+          selected: [...(state.editMode?.selectedGroupIds ?? [])]
+        }
+      })
+    const waitMode = (enabled: boolean) =>
+      page.waitForFunction((value: boolean) => (window as any).store.getState().editMode?.enabled === value, enabled, {
+        timeout: 15000
+      })
+    const waitActiveId = (id: string) =>
+      page.waitForFunction((value: string) => document.activeElement?.id === value, id, { timeout: 15000 })
+    const waitSelectionCount = (count: number) =>
+      page.waitForFunction(
+        (value: number) => ((window as any).store.getState().editMode?.selectedGroupIds ?? []).length === value,
+        count,
+        { timeout: 15000 }
+      )
+
+    const toggle = page.locator('[data-testid="edit-mode-toggle"]').first()
+    await expect(toggle, 'edit-mode toggle must be visible').toBeVisible({ timeout: 15000 })
+    if ((await readFocusState()).editEnabled) {
+      await toggle.click()
+      await waitMode(false)
+    }
+    const waitIslandCollapsed = (collapsed: boolean) =>
+      page.waitForFunction(
+        (value: boolean) => document.getElementById('inputbar')?.classList.contains('is-collapsed') === value,
+        collapsed,
+        { timeout: 15000 }
+      )
+    const waitTextareaFocused = () =>
+      page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA', undefined, { timeout: 15000 })
+
+    // A. Composer focus (which expands the island) → Cmd+E: the mode's default
+    // region takes focus with zero selection, so message navigation works
+    // immediately, and the handoff does not collapse the expanded island.
+    const composer = page.locator('.inputbar textarea').first()
+    await expect(composer, 'composer must be visible').toBeVisible({ timeout: 15000 })
+    await composer.click()
+    await expect(composer, 'composer must start focused').toBeFocused()
+    await page.keyboard.press('Meta+e')
+    await waitMode(true)
+    await waitActiveId('messages')
+    expect((await readFocusState()).selected).toEqual([])
+    expect((await readFocusState()).islandCollapsed, 'focus handoff must not collapse the expanded island').toBe(false)
+    // Zero-selection arrow navigation selects the first group.
+    await page.keyboard.press('ArrowDown')
+    await waitSelectionCount(1)
+    // Escape #1 belongs to the expanded island: it collapses, the mode and the
+    // selection stay, and focus stays on the message region.
+    await page.keyboard.press('Escape')
+    await waitIslandCollapsed(true)
+    let state = await readFocusState()
+    expect(state.editEnabled, 'the first Escape collapses the island only').toBe(true)
+    expect(state.activeId).toBe('messages')
+    expect(state.selected).toHaveLength(1)
+    // Escape #2 clears the selection, stays in the mode and keeps the region.
+    await page.keyboard.press('Escape')
+    await waitSelectionCount(0)
+    state = await readFocusState()
+    expect(state.editEnabled, 'a non-empty selection is cleared without leaving the mode').toBe(true)
+    expect(state.activeId).toBe('messages')
+    // Escape #3 leaves the mode and hands focus to the collapsed island.
+    await page.keyboard.press('Escape')
+    await waitMode(false)
+    await waitActiveId('inputbar')
+    expect((await readFocusState()).islandCollapsed).toBe(true)
+
+    // B. A real toolbar click enters through the same default region; a
+    // keyboard exit hands focus back to the collapsed island.
+    await toggle.click()
+    await waitMode(true)
+    await waitActiveId('messages')
+    await page.keyboard.press('Meta+e')
+    await waitMode(false)
+    await waitActiveId('inputbar')
+
+    // C. Expanded island + message focus: leaving the mode hands focus back to
+    // the textarea, which is the expanded island's own owner.
+    await page.locator('#inputbar').click()
+    await waitTextareaFocused()
+    await page.keyboard.press('Meta+e')
+    await waitMode(true)
+    await waitActiveId('messages')
+    expect((await readFocusState()).islandCollapsed).toBe(false)
+    await page.keyboard.press('Meta+e')
+    await waitMode(false)
+    await waitTextareaFocused()
+
+    // D. An explicitly focused composer is never reclaimed by the mode exit.
+    await composer.click()
+    await expect(composer).toBeFocused()
+    await page.keyboard.press('Meta+e')
+    await waitMode(true)
+    await waitActiveId('messages')
+    await composer.click()
+    await expect(composer, 'an explicit composer click takes focus back while the mode is on').toBeFocused()
+    await page.keyboard.press('Meta+e')
+    await waitMode(false)
+    await expect(composer, 'explicit composer focus survives the mode exit').toBeFocused()
+
+    // E. Real action-bar X exits. The X unmounts with the mode, so the focused
+    // node is removed and focus falls to body before the handoff runs. The
+    // handoff owns the next focus move: a collapsed island keeps its container,
+    // an expanded island stays expanded and keeps its textarea. A preparation
+    // queued by the X pointer must not steal that handoff.
+    const closeButton = page.locator('[data-testid="edit-close-btn"]').first()
+    // Collapsed exit: the island is collapsed before entering the mode.
+    await page.keyboard.press('Escape')
+    await waitIslandCollapsed(true)
+    await toggle.click()
+    await waitMode(true)
+    await waitActiveId('messages')
+    await closeButton.click()
+    await waitMode(false)
+    await waitActiveId('inputbar')
+    expect((await readFocusState()).islandCollapsed, 'a collapsed island stays collapsed').toBe(true)
+
+    await page.locator('#inputbar').click()
+    await waitTextareaFocused()
+    await page.keyboard.press('Meta+e')
+    await waitMode(true)
+    await waitActiveId('messages')
+    expect((await readFocusState()).islandCollapsed, 'the island must be expanded before the X click').toBe(false)
+    await closeButton.click()
+    await waitMode(false)
+    await waitTextareaFocused()
+    expect((await readFocusState()).islandCollapsed, 'an expanded island stays expanded').toBe(false)
+  })
 })

@@ -224,4 +224,57 @@ describe('useClipboardKeyboard focused-editable matrix', () => {
     expect(event.defaultPrevented).toBe(true)
     expect(spies.toggleEditMode).toHaveBeenCalledWith(false)
   })
+  it('message-selection focus hands Mod+C/X/V/Z to edit actions, and returning to the composer restores native editing', () => {
+    spies.selectedGroupIds.current = ['g1']
+    const { getByTestId } = render(
+      <>
+        <Harness />
+        <textarea data-testid="composer" />
+        <div data-testid="messages" data-message-selection-root="true" tabIndex={-1}>
+          <div>message</div>
+        </div>
+      </>
+    )
+    const composer = getByTestId('composer')
+    const messages = getByTestId('messages')
+
+    composer.focus()
+    expect(document.activeElement).toBe(composer)
+    const guardedCopy = keyOn(composer, 'c', { metaKey: true })
+    expect(guardedCopy.defaultPrevented).toBe(false)
+    expectZeroEditCalls()
+
+    // A real message gesture hands focus to the functional non-Tab root;
+    // clipboard commands then belong to the selection, not the composer.
+    messages.focus()
+    expect(document.activeElement).toBe(messages)
+    expect(messages.tabIndex).toBe(-1)
+    const events = [
+      keyOn(messages, 'c', { metaKey: true }),
+      keyOn(messages, 'x', { metaKey: true }),
+      keyOn(messages, 'v', { metaKey: true }),
+      keyOn(messages, 'z', { metaKey: true })
+    ]
+    for (const event of events) expect(event.defaultPrevented).toBe(true)
+    expect(spies.handleCopy).toHaveBeenCalledTimes(1)
+    expect(spies.handleCut).toHaveBeenCalledTimes(1)
+    expect(spies.handlePaste).toHaveBeenCalledTimes(1)
+    expect(spies.handleUndo).toHaveBeenCalledTimes(1)
+
+    // Escape stays layered: with a selection it clears without leaving mode.
+    const escape = keyOn(messages, 'Escape')
+    expect(escape.defaultPrevented).toBe(true)
+    expect(spies.handleClearSelection).toHaveBeenCalledTimes(1)
+    expect(spies.toggleEditMode).not.toHaveBeenCalled()
+
+    // Clicking back into the editor returns Mod+C/V to native text editing.
+    composer.focus()
+    expect(document.activeElement).toBe(composer)
+    const nativeCopy = keyOn(composer, 'c', { metaKey: true })
+    const nativePaste = keyOn(composer, 'v', { metaKey: true })
+    expect(nativeCopy.defaultPrevented).toBe(false)
+    expect(nativePaste.defaultPrevented).toBe(false)
+    expect(spies.handleCopy).toHaveBeenCalledTimes(1)
+    expect(spies.handlePaste).toHaveBeenCalledTimes(1)
+  })
 })

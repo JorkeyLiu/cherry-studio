@@ -1,3 +1,4 @@
+import { isMessageSelectionRoot } from '@renderer/utils/messageSelectionFocus'
 import {
   INPUTBAR_ISLAND_ESCAPE_RESERVED,
   type MarkedKeyboardEvent,
@@ -21,6 +22,12 @@ const EDITABLE_SELECTOR =
 // hands back only after they settle.
 const POINTER_OWNED_CONTROL_SELECTOR =
   'button, a[href], [role="button"], [role="menuitem"], [role="option"], input, select, textarea, label, summary'
+
+// The edit-mode action bar is a functional surface of the same interaction:
+// its X exits the mode and hands focus back deliberately. Interacting with it
+// is not an outside-click intent to leave the composer, so neither the
+// outside-click collapse nor the blur-capture collapse treats it as leaving.
+const EDIT_MODE_ACTION_BAR_SELECTOR = '[data-testid="edit-mode-action-bar"]'
 
 function isEditableElement(el: Element | null): boolean {
   if (!el) return false
@@ -60,7 +67,7 @@ function hasOutsideSelection(): boolean {
 export interface UseInputbarIslandOptions {
   expanded?: boolean
   onExpandedChange?: (expanded: boolean) => void
-  focusTextarea: () => void
+  focusTextarea: (options?: { preventScroll?: boolean }) => void
   resizeTextArea: (force?: boolean) => void
   islandRef: React.RefObject<HTMLDivElement | null>
   capsuleRef: React.RefObject<HTMLDivElement | null>
@@ -215,9 +222,15 @@ export function useInputbarIsland({
   // focus releases may hand focus back; Tab and other keyboard navigation keep
   // their own target.
   const pointerIntentRef = useRef(false)
+  // Idle-ready preparation state, shared by the pointer-intent listener (which
+  // clears an explicit handoff's priority) and the idle-ready effect below.
+  const prepareFrameRef = useRef(0)
+  const prepareSuppressedRef = useRef(false)
   useEffect(() => {
     const onPointerDown = () => {
       pointerIntentRef.current = true
+      // A real pointer interaction ends the previous handoff's priority.
+      prepareSuppressedRef.current = false
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' && event.key !== 'Esc') pointerIntentRef.current = false
@@ -236,24 +249,39 @@ export function useInputbarIsland({
   // owns focus the collapsed editing surface becomes ready. It only focuses:
   // it never expands, never reopens a dismissed popover and never re-triggers
   // the released control.
+  //
+  // An explicit focus handoff (edit-mode exit) has priority over this
+  // preparation: it cancels the pending frame and drops the next evaluation,
+  // so a stale pointer intent cannot move focus away from the handoff target.
+  // The next pointer interaction clears the priority.
+  const cancelPendingEditingPreparation = useCallback(() => {
+    prepareSuppressedRef.current = true
+    if (prepareFrameRef.current) {
+      cancelAnimationFrame(prepareFrameRef.current)
+      prepareFrameRef.current = 0
+    }
+  }, [])
   useEffect(() => {
-    let frame = 0
     const evaluate = () => {
-      frame = 0
+      prepareFrameRef.current = 0
+      if (prepareSuppressedRef.current) {
+        prepareSuppressedRef.current = false
+        return
+      }
       if (isExpandedRef.current) return
       prepareEditingFocus()
     }
     const schedule = () => {
       if (!pointerIntentRef.current) return
-      if (frame) cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(evaluate)
+      if (prepareFrameRef.current) cancelAnimationFrame(prepareFrameRef.current)
+      prepareFrameRef.current = requestAnimationFrame(evaluate)
     }
     document.addEventListener('focusout', schedule)
     document.addEventListener('click', schedule)
     return () => {
       document.removeEventListener('focusout', schedule)
       document.removeEventListener('click', schedule)
-      if (frame) cancelAnimationFrame(frame)
+      if (prepareFrameRef.current) cancelAnimationFrame(prepareFrameRef.current)
     }
   }, [prepareEditingFocus])
 
@@ -306,6 +334,8 @@ export function useInputbarIsland({
 
       if (insideIsland || insideOverlay) return
       if (target && target.closest(CONTENT_SEARCH_SELECTOR)) return
+      // The edit-mode action bar is not an outside intent (see the selector).
+      if (target && target.closest(EDIT_MODE_ACTION_BAR_SELECTOR)) return
       // If an AntD popover/dropdown is open, let this outside click dismiss
       // the popover first rather than collapsing the whole composer at once.
       if (hasOpenOverlay()) return
@@ -364,10 +394,19 @@ export function useInputbarIsland({
       if (typeof document.hasFocus === 'function' && !document.hasFocus()) return
 
       const active = document.activeElement instanceof Element ? document.activeElement : null
-      if (active && (islandRef.current?.contains(active) || active.closest(INTERACTIVE_OVERLAY_SELECTOR))) {
+      if (
+        active &&
+        (islandRef.current?.contains(active) ||
+          active.closest(INTERACTIVE_OVERLAY_SELECTOR) ||
+          active.closest(EDIT_MODE_ACTION_BAR_SELECTOR))
+      ) {
         return
       }
       if (hasOpenOverlay()) return
+      // A deliberate handoff to the message-selection root is not leaving
+      // the composer: in edit mode the region is an explicit functional focus
+      // owner, so blur to it must not collapse the island.
+      if (isMessageSelectionRoot(active)) return
       // Focus released to nowhere (dismissal-driven trigger blur lands on
       // body) is not an intent to leave the composer — only a real focus move
       // to an outside element (e.g. Tab away) collapses.
@@ -457,6 +496,7 @@ export function useInputbarIsland({
     handleCollapsedKeyDownCapture,
     handleCompositionStart,
     handleCompositionEnd,
-    handleEditingIntent
+    handleEditingIntent,
+    cancelPendingEditingPreparation
   }
 }

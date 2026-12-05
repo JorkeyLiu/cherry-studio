@@ -31,6 +31,7 @@ import {
   useInputbarToolsInternalDispatch,
   useInputbarToolsState
 } from '../context/InputbarToolsProvider'
+import { useEditModeFocusHandoff } from '../hooks/useEditModeFocusHandoff'
 import { useFileDragDrop } from '../hooks/useFileDragDrop'
 import { useInputbarIsland } from '../hooks/useInputbarIsland'
 import { usePasteHandler } from '../hooks/usePasteHandler'
@@ -150,7 +151,8 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     handleCollapsedKeyDownCapture,
     handleCompositionStart,
     handleCompositionEnd,
-    handleEditingIntent
+    handleEditingIntent,
+    cancelPendingEditingPreparation
   } = useInputbarIsland({
     expanded,
     onExpandedChange,
@@ -158,6 +160,16 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     resizeTextArea,
     islandRef,
     capsuleRef
+  })
+
+  // Edit-mode focus lifecycle: the mode decides the default region (the
+  // message-selection root); leaving hands focus back to the composer only
+  // when that region still owns it (expanded → textarea, collapsed → island).
+  useEditModeFocusHandoff({
+    isExpandedRef,
+    focusTextarea,
+    islandRef,
+    cancelPendingPrepare: cancelPendingEditingPreparation
   })
 
   useLayoutEffect(() => {
@@ -553,6 +565,9 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
         <InputBarContainer
           ref={islandRef}
           id="inputbar"
+          // Programmatically focusable (never a Tab stop): entering edit mode
+          // keeps the collapsed island as the explicit handback target.
+          tabIndex={-1}
           $collapsed={!isExpanded}
           onClick={() => {
             if (!isExpanded) expandAndFocus()

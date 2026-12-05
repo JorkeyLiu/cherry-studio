@@ -153,6 +153,7 @@ import { type Message, MessageBlockType } from '@renderer/types/newMessage'
 import { captureScrollableAsBlob, removeSpecialCharactersForFileName } from '@renderer/utils'
 import { saveExportImage } from '@renderer/utils/exportFile'
 import { updateCodeBlock } from '@renderer/utils/markdown'
+import { MESSAGE_SELECTION_ROOT_ATTRIBUTE } from '@renderer/utils/messageSelectionFocus'
 import { getMainTextContent } from '@renderer/utils/messageUtils/find'
 import { isTextLikeBlock } from '@renderer/utils/messageUtils/is'
 import type { CommittedChromeProjection } from '@renderer/utils/routeCommittedChrome'
@@ -1296,6 +1297,10 @@ const MessagesContentInner: React.FC<MessagesContentProps> = ({
         // programmatically focusable as the stable message-selection focus target.
         // No autofocus or custom scroll arithmetic — the existing container-scoped key handler observes native keys.
         tabIndex={isEditMode ? -1 : 0}
+        // In edit mode this scroll host is the functional message-selection focus
+        // landing (a real selection gesture hands focus here). The keyboard-default
+        // policy keeps this landing instead of pointer-releasing it to the composer.
+        {...{ [MESSAGE_SELECTION_ROOT_ATTRIBUTE]: isEditMode ? 'true' : undefined }}
         ref={scrollContainerRef}
         onScroll={handleScrollPosition}
         onWheel={onStabilizerWheel}

@@ -27,7 +27,9 @@ vi.mock('react-i18next', async (importOriginal) => {
 })
 
 vi.mock('@renderer/store', () => ({
-  useAppDispatch: () => mocks.dispatch
+  useAppDispatch: () => mocks.dispatch,
+  useAppSelector: (selector: (state: { editMode: { enabled: boolean } }) => unknown) =>
+    selector({ editMode: { enabled: false } })
 }))
 
 vi.mock('@renderer/store/runtime', () => ({
@@ -148,6 +150,12 @@ function StatefulIslandHarness({
           External Button
         </button>
         <input data-testid="external-input" defaultValue="" />
+        {/* The portaled edit-mode action bar: its X exits the mode. */}
+        <div data-testid="edit-mode-action-bar">
+          <button type="button" data-testid="edit-close-btn">
+            Close
+          </button>
+        </div>
         {/* Models Inputbar's accepted-send handover: the owner of the expanded
             state collapses the island directly, without the hook's collapse(). */}
         <button type="button" data-testid="handover-collapse" onClick={() => setExpanded(false)}>
@@ -225,6 +233,21 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     expect(island.classList.contains('is-collapsed')).toBe(false)
     expect(focusSpy).toHaveBeenCalledTimes(1)
     expect((document.querySelector('#inputbar textarea') as HTMLTextAreaElement).value).toBe('keep my draft')
+  })
+  it('keeps the composer expanded when interacting with the edit-mode action bar', () => {
+    render(<StatefulIslandHarness initialExpanded={true} />)
+    const island = document.getElementById('inputbar')!
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    const textarea = document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+    act(() => textarea.focus())
+
+    // The action bar's X exits the mode and hands focus back deliberately: its
+    // pointerdown and its focus move are not an outside intent.
+    const close = screen.getByTestId('edit-close-btn')
+    fireEvent.pointerDown(close)
+    act(() => close.focus())
+
+    expect(island.classList.contains('is-collapsed')).toBe(false)
   })
   it('does not collapse on dismissal-driven blur to nowhere, but still collapses on focus moving outside', () => {
     render(<StatefulIslandHarness initialExpanded={true} />)

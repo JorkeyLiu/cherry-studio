@@ -10,7 +10,7 @@ export interface UseTextareaResizeOptions {
 export interface UseTextareaResizeReturn {
   textareaRef: React.RefObject<TextAreaRef | null>
   resize: (force?: boolean) => void
-  focus: () => void
+  focus: (options?: { preventScroll?: boolean }) => void
   customHeight: number | undefined
   setCustomHeight: (height: number | undefined) => void
 }
@@ -75,8 +75,8 @@ export function useTextareaResize(options: UseTextareaResizeOptions = {}): UseTe
     [autoResize, customHeight, maxHeight, minHeight]
   )
 
-  const focus = useCallback(() => {
-    textareaRef.current?.focus()
+  const focus = useCallback((options?: { preventScroll?: boolean }) => {
+    textareaRef.current?.focus(options)
   }, [])
 
   return {
