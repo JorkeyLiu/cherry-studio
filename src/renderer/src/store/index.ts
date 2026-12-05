@@ -51,9 +51,17 @@ import migrate from './migrate'
 import newMessagesReducer from './newMessage'
 import { setNotesPath } from './note'
 import note from './note'
+import {
+  type BlockProjectionSnapshot,
+  deriveReclamationPlan,
+  type MessageProjectionSnapshot,
+  pruneBlockProjection,
+  type ReclamationPlan
+} from './projectionReclamation'
 import residentRegistryReducer, {
   JOINT_PUBLISH_COMPLETE,
   RETENTION_EVICT,
+  RETENTION_EVICT_MANY,
   SEGMENT_CATALOG_PUBLISH_COMPLETE,
   shouldDiscardJointPublish,
   shouldDiscardSegmentCatalogPublish
@@ -309,6 +317,43 @@ function maintainTopicActivity(prevState: any, appliedState: any, action: any): 
   }
 }
 
+/**
+ * Snapshot the three tables the reclamation rule reads, so a plan is derived
+ * from explicit pre-commit / post-commit facts instead of from whichever state
+ * a caller happens to hold.
+ */
+function captureProjectionSnapshot(state: any): MessageProjectionSnapshot & BlockProjectionSnapshot {
+  return {
+    messageIdsByTopic: state?.messages?.messageIdsByTopic ?? {},
+    messageEntities: state?.messages?.entities ?? {},
+    blockEntities: state?.messageBlocks?.entities ?? {}
+  }
+}
+
+/**
+ * The single block-cache apply point for a reclamation plan (root post-pass).
+ * Message entities are reclaimed by their own slice; this applies block
+ * entities and their adapter `ids` together, keeping both in sync.
+ */
+function applyReclaimedBlockPlan(nextState: any, plan: ReclamationPlan): any {
+  const pruned = pruneBlockProjection(nextState?.messageBlocks, plan.exclusiveBlockIds)
+  if (!pruned) return nextState
+  return {
+    ...nextState,
+    messageBlocks: {
+      ...nextState?.messageBlocks,
+      entities: pruned.entities,
+      ids: pruned.ids
+    }
+  }
+}
+
+/** Retention victim topic IDs from either the single-topic or batched retention action. */
+function retentionVictimTopicIds(payload: unknown): string[] {
+  const raw = Array.isArray(payload) ? payload : [payload]
+  return raw.filter((topicId): topicId is string => typeof topicId === 'string' && topicId.length > 0)
+}
+
 export const rootReducer: typeof appReducer = (state, action: any) => {
   if (action?.type === JOINT_PUBLISH_COMPLETE) {
     if (shouldDiscardJointPublish(state, action.payload)) {
@@ -354,156 +399,74 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
     }
   }
 
-  // Retention eviction: atomically remove exclusive blocks with full cross-slice visibility
-  // and clear window/closure side-effects in the same dispatch. This is the dedicated
-  // retention generation path, distinct from deletion generation.
-  if (action?.type === RETENTION_EVICT) {
-    const topicId = action.payload as string
-    // Capture prev block ownership before reducer clears messages
-    const prevMessageIds: string[] = (state as any)?.messages?.messageIdsByTopic?.[topicId] ?? []
-    const prevEntities = (state as any)?.messages?.entities ?? {}
-    const prevBlockEntities = (state as any)?.messageBlocks?.entities ?? {}
-    const nextStatePre = appReducer(state, action)
-
-    // Best-effort closure-cache clear (Map outside Redux) — same dispatch
-    // atomicity. The retained read-window boundary is cleared by the retention
-    // action's own slice reducer, never from here.
-    try {
-      clearClosureCache(topicId)
-    } catch {}
-
-    // Exclusive blocks: remove only blocks whose messageId belongs to evicted topic and not shared elsewhere
-    try {
-      const nextMessageIdsByTopic = (nextStatePre as any)?.messages?.messageIdsByTopic ?? {}
-      const nextEntities = (nextStatePre as any)?.messages?.entities ?? {}
-      const nextBlockEntities = (nextStatePre as any)?.messageBlocks?.entities ?? {}
-
-      // Build set of blockIds still referenced by surviving topics
-      const otherTopicBlockIds = new Set<string>()
-      const survivingMessageIds = new Set<string>()
-      for (const [tid, mids] of Object.entries(nextMessageIdsByTopic as Record<string, string[]>)) {
-        if (tid === topicId) continue
-        for (const mid of mids) {
-          survivingMessageIds.add(mid)
-          const msg = nextEntities[mid] ?? prevEntities[mid]
-          // Prefer nextEntities but fallback to prev for orphan detection
-          const blocks = msg?.blocks as string[] | undefined
-          if (Array.isArray(blocks)) {
-            for (const bid of blocks) otherTopicBlockIds.add(bid)
-          }
-        }
-      }
-      // Orphan blocks for surviving topics (partial projection)
-      for (const block of Object.values(nextBlockEntities as Record<string, any>)) {
-        if (block && typeof block.messageId === 'string' && survivingMessageIds.has(block.messageId)) {
-          otherTopicBlockIds.add(block.id)
-        }
-      }
-
-      // Collect evicted blockIds
-      const evictedBlockIds: string[] = []
-      for (const mid of prevMessageIds) {
-        const msg = prevEntities[mid]
-        if (msg?.blocks) evictedBlockIds.push(...(msg.blocks as string[]))
-      }
-      // Orphan blocks whose messageId is in evicted messageIds
-      const evictedSet = new Set(prevMessageIds)
-      for (const block of Object.values(prevBlockEntities as Record<string, any>)) {
-        if (block && typeof block.messageId === 'string' && evictedSet.has(block.messageId)) {
-          evictedBlockIds.push(block.id)
-        }
-      }
-      const exclusive = [...new Set(evictedBlockIds)].filter((bid) => !otherTopicBlockIds.has(bid))
-      if (exclusive.length > 0) {
-        const curEntities = (nextStatePre as any).messageBlocks.entities
-        const curIds = (nextStatePre as any).messageBlocks.ids as string[]
-        const newEntities = { ...curEntities }
-        for (const bid of exclusive) delete newEntities[bid]
-        const newIds = curIds.filter((id) => !exclusive.includes(id))
-        return {
-          ...nextStatePre,
-          messageBlocks: {
-            ...(nextStatePre as any).messageBlocks,
-            entities: newEntities,
-            ids: newIds
-          }
-        } as any
-      }
-    } catch {
-      // best-effort exclusive removal
-    }
-    return nextStatePre as any
-  }
-
-  // Route rebase: atomically drop blocks exclusive to the old route in the
-  // same dispatch (full cross-slice visibility). Messages slice already
-  // removed old-exclusive message entities; here we remove blocks referenced
-  // only by those removed messages and not by the new route or any other
-  // topic, so stale blocks cannot leak via direct block-ID selectors and
-  // block memory stays bounded. Stable-ID reuse preserved:
-  // blocks referenced by the new route are never removed.
-  // Tree clipboard projection commits belong to the same family: their
-  // in-place removals must drop blocks exclusive to the removed rows in the
-  // same dispatch, exactly like a route rebase or a window merge.
-  if (
+  // Projection reclamation — one rule, one block apply.
+  //
+  // Retention eviction (one topic or a whole victim batch), route rebase,
+  // window merge and tree-clipboard projection all release message rows and the
+  // blocks that belonged to them. The rule that decides what may leave the
+  // block cache lives in ./projectionReclamation and reads two explicit
+  // snapshots: `prev` (the candidate side) and `next` (the surviving side).
+  // This post-pass is the single place that applies it to the block cache:
+  // message entities stay owned by their own slice, blocks are reclaimed here
+  // with entities and adapter `ids` kept in sync. Cost is one pass per block
+  // table for the whole batch — a batch of N victims never rescans N times.
+  const isRetentionEvictAction = action?.type === RETENTION_EVICT
+  const isRetentionEvictManyAction = action?.type === RETENTION_EVICT_MANY
+  const isRouteReclamationAction =
     action?.type === 'newMessages/rebaseRouteMessages' ||
     action?.type === 'newMessages/messagesWindowMerged' ||
     action?.type === 'newMessages/applyClipboardTreeProjection'
-  ) {
+
+  if (isRetentionEvictAction || isRetentionEvictManyAction) {
+    const victimTopicIds = retentionVictimTopicIds(action.payload)
+    // Single closure-cache clearing point for retention: the Map lives outside
+    // Redux, so it is cleared here inside the same dispatch instead of in the
+    // retention service. The retained read-window boundary is cleared by the
+    // retention action's own slice reducers, never from here.
+    for (const topicId of victimTopicIds) {
+      try {
+        clearClosureCache(topicId)
+      } catch {}
+    }
+    const prevSnapshot = captureProjectionSnapshot(state)
+    const nextStatePre: any = appReducer(state, action)
+    try {
+      const plan = deriveReclamationPlan({
+        prev: prevSnapshot,
+        next: captureProjectionSnapshot(nextStatePre),
+        removedTopicIds: victimTopicIds
+      })
+      return applyReclaimedBlockPlan(nextStatePre, plan)
+    } catch {
+      // best-effort exclusive removal
+      return nextStatePre
+    }
+  }
+
+  if (isRouteReclamationAction) {
     const topicId = (action.payload as { topicId?: string })?.topicId
     if (typeof topicId === 'string' && topicId.length > 0) {
-      const prevMessageIds: string[] = (state as any)?.messages?.messageIdsByTopic?.[topicId] ?? []
-      const prevEntities = (state as any)?.messages?.entities ?? {}
-      const prevBlockEntities = (state as any)?.messageBlocks?.entities ?? {}
-      const nextStatePre = appReducer(state, action)
+      const prevSnapshot = captureProjectionSnapshot(state)
+      const nextStatePre: any = appReducer(state, action)
       try {
-        const nextIds: string[] = (nextStatePre as any)?.messages?.messageIdsByTopic?.[topicId] ?? []
+        // Candidates: the rows this commit actually drops from the topic's own
+        // listing. Stable IDs another topic still lists survive (the rule reads
+        // the committed table), and blocks referenced by them stay.
+        const prevIds: string[] = (state as any)?.messages?.messageIdsByTopic?.[topicId] ?? []
+        const nextIds: string[] = nextStatePre?.messages?.messageIdsByTopic?.[topicId] ?? []
         const nextSet = new Set(nextIds)
-        const removedIds = prevMessageIds.filter((id) => !nextSet.has(id))
-        if (removedIds.length === 0) return nextStatePre as any
-        // Blocks still referenced by the new route or other topics survive.
-        const liveBlockIds = new Set<string>()
-        const nextEntities = (nextStatePre as any)?.messages?.entities ?? {}
-        const nextIdsByTopic = (nextStatePre as any)?.messages?.messageIdsByTopic ?? {}
-        for (const ids of Object.values(nextIdsByTopic as Record<string, string[]>)) {
-          for (const mid of ids) {
-            const msg = nextEntities[mid]
-            if (Array.isArray(msg?.blocks)) for (const bid of msg.blocks as string[]) liveBlockIds.add(bid)
-          }
+        const removedIds = prevIds.filter((id) => !nextSet.has(id))
+        if (removedIds.length > 0) {
+          const plan = deriveReclamationPlan({
+            prev: prevSnapshot,
+            next: captureProjectionSnapshot(nextStatePre),
+            removedMessageIdsByTopic: { [topicId]: removedIds }
+          })
+          const reclaimed = applyReclaimedBlockPlan(nextStatePre, plan)
+          if (reclaimed !== nextStatePre) return reclaimed
         }
-        for (const block of Object.values((nextStatePre as any)?.messageBlocks?.entities ?? {}) as Array<any>) {
-          if (block && typeof block.messageId === 'string' && nextSet.has(block.messageId)) {
-            liveBlockIds.add(block.id)
-          }
-        }
-        const removedSet = new Set(removedIds)
-        const candidates = new Set<string>()
-        for (const mid of removedIds) {
-          const msg = prevEntities[mid]
-          if (msg && Array.isArray(msg.blocks)) for (const bid of msg.blocks as string[]) candidates.add(bid)
-        }
-        for (const block of Object.values(prevBlockEntities as Record<string, any>)) {
-          if (block && typeof block.messageId === 'string' && removedSet.has(block.messageId)) {
-            candidates.add(block.id)
-          }
-        }
-        const exclusive = [...candidates].filter((bid) => !liveBlockIds.has(bid))
-        if (exclusive.length === 0) return nextStatePre as any
-        const curEntities = (nextStatePre as any).messageBlocks.entities
-        const curIds = (nextStatePre as any).messageBlocks.ids as string[]
-        const newEntities = { ...curEntities }
-        for (const bid of exclusive) delete newEntities[bid]
-        const newIds = curIds.filter((id) => !exclusive.includes(id))
-        return {
-          ...nextStatePre,
-          messageBlocks: {
-            ...(nextStatePre as any).messageBlocks,
-            entities: newEntities,
-            ids: newIds
-          }
-        } as any
       } catch {
-        return nextStatePre as any
+        // best-effort: a malformed commit never breaks the slice commit
       }
     }
   }

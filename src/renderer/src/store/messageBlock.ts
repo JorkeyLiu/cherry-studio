@@ -25,7 +25,7 @@ import { MessageBlockType } from '@renderer/types/newMessage'
 import { MessageBlockStatus } from '@renderer/types/newMessage'
 
 import type { RootState } from './index' // 确认 RootState 从 store/index.ts 导出
-import { publishResidentComplete, retentionEvict } from './residentRegistry'
+import { publishResidentComplete } from './residentRegistry'
 
 const TERMINAL_STATUSES = new Set<string>([MessageBlockStatus.SUCCESS, MessageBlockStatus.ERROR])
 const STALE_STATUSES = new Set<string>([
@@ -152,9 +152,6 @@ export const messageBlocksSlice = createSlice({
         }
       }
     })
-    // Exclusive block removal is handled atomically in rootReducer with full cross-slice visibility
-    // to avoid cross-topic shared block deletion. See store/index.ts RETENTION_EVICT handling.
-    builder.addCase(retentionEvict, () => {})
   }
 })
 

@@ -59,4 +59,35 @@ describe('route rebase entity + block cleanup', () => {
     // shared still listed by t2 → entity kept.
     expect(state.messages.entities['shared']).toBeTruthy()
   })
+
+  it('keeps a reverse-only block of a stable ID another topic still lists when message.blocks is partial', () => {
+    let state: any = undefined
+    state = appReducer(state, { type: '@@INIT' })
+    // t1's old window lists `shared` (its message row carries no block list at
+    // all) and an exclusive row; `shared` is legitimately listed by t2 too and
+    // `b-shared` is owned reverse-wise only (`block.messageId`).
+    state = appReducer(
+      state,
+      newMessagesActions.messagesReceived({ topicId: 't1', messages: [msg('shared', []), msg('mOld', ['b-old'])] })
+    )
+    state = appReducer(
+      state,
+      newMessagesActions.messagesReceived({ topicId: 't2', messages: [{ ...msg('shared', []), topicId: 't2' }] })
+    )
+    state = appReducer(
+      state,
+      messageBlocksSlice.actions.upsertManyBlocks([block('b-old', 'mOld'), block('b-shared', 'shared')])
+    )
+    state = appReducer(state, newMessagesActions.rebaseRouteMessages({ topicId: 't1', messages: [msg('mNew', [])] }))
+
+    // The revised route drops `shared` from t1, but t2 still lists it: the row
+    // and its reverse-only block must survive the commit.
+    expect(state.messages.entities['shared']).toBeTruthy()
+    expect(state.messages.messageIdsByTopic['t2']).toEqual(['shared'])
+    expect(state.messageBlocks.entities['b-shared']).toBeTruthy()
+    expect([...state.messageBlocks.ids].sort()).toEqual(Object.keys(state.messageBlocks.entities).sort())
+    // Exclusive row and its exclusive block still leave.
+    expect(state.messages.entities['mOld']).toBeUndefined()
+    expect(state.messageBlocks.entities['b-old']).toBeUndefined()
+  })
 })

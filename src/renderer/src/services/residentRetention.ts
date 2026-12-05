@@ -15,9 +15,8 @@
 
 import { loggerService } from '@logger'
 import type { Store } from '@reduxjs/toolkit'
-import { clearCachedContextClosure } from '@renderer/services/contextClosure'
 import { setRetentionClearHandler } from '@renderer/services/retentionClearHandler'
-import { retentionEvict } from '@renderer/store/residentRegistry'
+import { retentionEvictMany } from '@renderer/store/residentRegistry'
 import { getTopicPendingRequestCount, hasTopicPendingRequests } from '@renderer/utils/queue'
 import { registerQueueIdleCallback } from '@renderer/utils/queueIdle'
 import { getWindowReadQueueDepth } from '@renderer/utils/windowReadQueue'
@@ -353,28 +352,30 @@ export function enforceRetention(now = Date.now(), storeOverride?: Store): strin
 
   if (plan.victims.length === 0) return []
 
+  // One dispatch for the whole victim set: the reclamation rule then derives
+  // the survivor snapshot once and scans each block table once, instead of once
+  // per victim. Per-topic semantics are unchanged — the batched action applies
+  // the same applicability-generation / read-window / entry clearing to every
+  // victim, and remains renderer-local (never StoreSync'ed). The closure cache
+  // is cleared by the root post-pass of this same dispatch (single owner).
+  try {
+    store.dispatch(retentionEvictMany(plan.victims))
+  } catch (e) {
+    logger.warn('[residentRetention] batched evict failed', e as Error)
+    return []
+  }
+
   for (const topicId of plan.victims) {
     const reason = plan.reasonByTopic[topicId]
-    try {
-      // Dispatch retention-eviction — advances generation via the dedicated
-      // retention path and atomically clears messages/blocks/segments and the
-      // topic's retained read-window boundary via the same slice reducer.
-      store.dispatch(retentionEvict(topicId))
-      try {
-        clearCachedContextClosure(topicId)
-      } catch {}
-      // Clear retention ownership for that topic
-      clearRetentionForTopic(topicId)
-      // Diagnostic counters
-      counters.totalEvicted += 1
-      if (reason === 'ttl') counters.ttlEvicted += 1
-      else if (reason === 'oversized') counters.oversizedEvicted += 1
-      else if (reason === 'lru-count') counters.lruCountEvicted += 1
-      else if (reason === 'lru-bytes') counters.lruByteEvicted += 1
-      logger.silly('[residentRetention] evicted topic', { reason } as any)
-    } catch (e) {
-      logger.warn('[residentRetention] evict failed', e as Error)
-    }
+    // Clear retention ownership for that topic
+    clearRetentionForTopic(topicId)
+    // Diagnostic counters
+    counters.totalEvicted += 1
+    if (reason === 'ttl') counters.ttlEvicted += 1
+    else if (reason === 'oversized') counters.oversizedEvicted += 1
+    else if (reason === 'lru-count') counters.lruCountEvicted += 1
+    else if (reason === 'lru-bytes') counters.lruByteEvicted += 1
+    logger.silly('[residentRetention] evicted topic', { reason } as any)
   }
 
   return plan.victims

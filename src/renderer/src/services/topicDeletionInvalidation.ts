@@ -32,6 +32,11 @@ import { withClosureTopics } from '@renderer/store/closureOwnership'
 import { removeManyBlocks } from '@renderer/store/messageBlock'
 import { newMessagesActions } from '@renderer/store/newMessage'
 import {
+  collectSurvivingLoadedMessageIds,
+  deriveReclamationPlan,
+  selectExclusiveMessageIds
+} from '@renderer/store/projectionReclamation'
+import {
   invalidateForDeletion as invalidateResidentForDeletion,
   resetAllResidentRegistry
 } from '@renderer/store/residentRegistry'
@@ -176,55 +181,44 @@ function purgeResidentProjectionsForTopics(deletedTopicIds: string[]): void {
   if (validIds.length === 0) return
   try {
     const state = store.getState()
-    // Build set of blockIds referenced by non-deleted topics for exclusivity check.
-    // Includes both message.blocks references and orphan blocks whose messageId
-    // belongs to a surviving topic's resident messageIds (partial projection).
-    const otherTopicBlockIds = new Set<string>()
-    const survivingMessageIds = new Set<string>()
-    for (const [tid, mids] of Object.entries(state.messages.messageIdsByTopic)) {
-      if (validIds.includes(tid)) continue
-      for (const mid of mids) {
-        survivingMessageIds.add(mid)
-        const msg = state.messages.entities[mid]
-        if (msg?.blocks) {
-          for (const bid of msg.blocks) otherTopicBlockIds.add(bid)
-        }
-      }
-    }
-    // Include orphan blocks for surviving topics (partial projection).
-    for (const block of Object.values(state.messageBlocks.entities) as Array<
-      { id: string; messageId?: string } | undefined
-    >) {
-      if (block && typeof block.messageId === 'string' && survivingMessageIds.has(block.messageId)) {
-        otherTopicBlockIds.add(block.id)
-      }
-    }
+    // Surviving loaded message IDs: one pass over the ID table for the whole
+    // batch. An entity another loaded topic still lists is a shared stable ID
+    // and must stay — the same reclamation rule every other entry point uses.
+    const survivingMessageIds = collectSurvivingLoadedMessageIds(state.messages.messageIdsByTopic, validIds)
+    // One block-cache derivation for every deleted topic: exclusive block IDs
+    // attributed per topic. `prev` and `next` are the same snapshot here because
+    // no message removal has committed yet in this dispatch sequence.
+    const blockPlan = deriveReclamationPlan({
+      prev: {
+        messageIdsByTopic: state.messages.messageIdsByTopic,
+        messageEntities: state.messages.entities,
+        blockEntities: state.messageBlocks.entities
+      },
+      next: {
+        messageIdsByTopic: state.messages.messageIdsByTopic,
+        messageEntities: state.messages.entities,
+        blockEntities: state.messageBlocks.entities
+      },
+      removedTopicIds: validIds
+    })
 
     for (const topicId of validIds) {
       const messageIds = (state.messages.messageIdsByTopic[topicId] as string[] | undefined) ?? []
       if (messageIds.length > 0) {
-        const blockIdsForTopic: string[] = []
-        for (const mid of messageIds) {
-          const msg = state.messages.entities[mid]
-          if (msg?.blocks) blockIdsForTopic.push(...msg.blocks)
-        }
-        // Also include orphan blocks whose messageId belongs to this deleted topic
-        // even if the message entity is missing (partial projection).
-        const messageIdSet = new Set(messageIds)
-        for (const block of Object.values(state.messageBlocks.entities) as Array<
-          { id: string; messageId?: string } | undefined
-        >) {
-          if (block && typeof block.messageId === 'string' && messageIdSet.has(block.messageId)) {
-            blockIdsForTopic.push(block.id)
-          }
-        }
-        const exclusiveBlockIds = blockIdsForTopic.filter((bid) => !otherTopicBlockIds.has(bid))
-        // Remove messages first (removes from messageIdsByTopic and entities)
-        store.dispatch(newMessagesActions.removeMessages({ topicId, messageIds }))
+        const exclusiveMessageIds = selectExclusiveMessageIds(messageIds, survivingMessageIds)
+        // Remove messages first (removes from messageIdsByTopic and entities):
+        // only IDs no surviving topic lists leave the entity table, while every
+        // deleted-topic row leaves this topic's listing.
+        store.dispatch(
+          newMessagesActions.removeMessages({
+            topicId,
+            messageIds,
+            exclusiveEntityIds: exclusiveMessageIds
+          })
+        )
+        const exclusiveBlockIds = blockPlan.exclusiveBlockIdsByTopic[topicId] ?? []
         if (exclusiveBlockIds.length > 0) {
-          // Deduplicate
-          const unique = [...new Set(exclusiveBlockIds)]
-          store.dispatch(withClosureTopics(removeManyBlocks(unique), topicId))
+          store.dispatch(withClosureTopics(removeManyBlocks(exclusiveBlockIds), topicId))
         }
       }
       // Segments
