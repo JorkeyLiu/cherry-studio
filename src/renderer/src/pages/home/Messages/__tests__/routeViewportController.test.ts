@@ -1650,3 +1650,134 @@ describe('automatic streaming reading (stop only)', () => {
     expect(c.getAnchorFor(displayed('t1', null))).toEqual({ kind: 'message', messageId: 'assistant-2', offset: 0 })
   })
 })
+
+describe('acceptance predicates (one rule shared by preflight and apply)', () => {
+  it('admits exactly the live fetch-hold session for the requested target, and a refusal is inert', () => {
+    const c = new RouteViewportController(displayed('t1', 'A'))
+    const { epoch } = c.request({ kind: 'top', topicId: 't1', targetRoute: 'main', saved: null })
+    expect(c.canAcceptTransitionWindow(epoch, { topicId: 't1', route: 'main' }, wid('1'))).toBe(true)
+    // Preflight and apply agree; a refused apply mutates nothing, so a caller
+    // that preflights cannot publish or dispatch on a session about to refuse.
+    const renderedBefore = c.renderedProvenance
+    expect(c.canAcceptTransitionWindow(epoch + 5, { topicId: 't1', route: 'main' }, wid('1'))).toBe(false)
+    expect(c.applyTransitionWindow(epoch + 5, { topicId: 't1', route: 'main' }, wid('1'))).toBe(false)
+    expect(c.currentPhase).toBe('fetch-hold')
+    expect(c.renderedProvenance).toEqual(renderedBefore)
+    expect(c.applyTransitionWindow(epoch, { topicId: 't1', route: 'main' }, wid('1'))).toBe(true)
+  })
+
+  it('refuses a mismatched target, an empty identity, a wrong phase, and released ownership', () => {
+    const c = new RouteViewportController(displayed('t1', 'A'))
+    const { epoch } = c.request({ kind: 'top', topicId: 't1', targetRoute: 'main', saved: null })
+    expect(c.canAcceptTransitionWindow(epoch, { topicId: 't1', route: 'other' }, wid('1'))).toBe(false)
+    expect(c.canAcceptTransitionWindow(epoch, { topicId: 't2', route: 'main' }, wid('1'))).toBe(false)
+    expect(c.canAcceptTransitionWindow(epoch, { topicId: 't1', route: 'main' }, '')).toBe(false)
+    // An accepted bind moves to `positioning`: the same epoch is no longer
+    // fetch-hold, so a second bind is refused (one window per transition).
+    expect(c.applyTransitionWindow(epoch, { topicId: 't1', route: 'main' }, wid('1'))).toBe(true)
+    expect(c.canAcceptTransitionWindow(epoch, { topicId: 't1', route: 'main' }, wid('2'))).toBe(false)
+    // Stable commit releases ownership while the epoch itself stays current.
+    c.firstPositioned(epoch, 'placed')
+    c.revealed(epoch)
+    c.commitStable(epoch, { messageId: null, intraRowOffset: null, scrollTop: 0, isAtBottom: true })
+    expect(c.currentEpoch).toBe(epoch)
+    expect(c.isSessionCurrent(epoch)).toBe(false)
+    expect(c.canAcceptTransitionWindow(epoch, { topicId: 't1', route: 'main' }, wid('3'))).toBe(false)
+  })
+
+  it('the visible-rebase rule additionally requires the divider/top intent kind', () => {
+    const c = new RouteViewportController(displayed('t1', 'A'))
+    const generic = c.request({ kind: 'generic', topicId: 't1', targetRoute: 'main', saved: null })
+    expect(c.canAcceptVisibleRebaseWindow(generic.epoch, { topicId: 't1', route: 'main' }, wid('1'))).toBe(false)
+    const top = c.request({ kind: 'top', topicId: 't1', targetRoute: 'main', saved: null })
+    expect(c.canAcceptVisibleRebaseWindow(top.epoch, { topicId: 't1', route: 'main' }, wid('1'))).toBe(true)
+    expect(c.applyVisibleRebaseWindow(top.epoch, { topicId: 't1', route: 'main' }, wid('1'))).toBe(true)
+    expect(c.currentPhase).toBe('aligned')
+    const divider = c.request({
+      kind: 'divider',
+      topicId: 't1',
+      targetRoute: 'b1',
+      dividerKey: 'm1::main',
+      clickOffset: 150
+    })
+    expect(c.canAcceptVisibleRebaseWindow(divider.epoch, { topicId: 't1', route: 'b1' }, wid('1'))).toBe(true)
+  })
+})
+
+describe('transition-window handover — a refused or abandoned window never strands the session', () => {
+  it('a render-target refusal before the apply mutates nothing and keeps the previous lawful view', () => {
+    const c = new RouteViewportController(displayed('t1', 'A'))
+    const { epoch } = c.request({ kind: 'generic', topicId: 't1', targetRoute: 'B' })
+    expect(c.currentPhase).toBe('fetch-hold')
+    const before = {
+      phase: c.currentPhase,
+      rendered: c.renderedProvenance,
+      owned: c.programmaticOwned,
+      releases: c.releaseCount,
+      generation: c.windowGeneration,
+      displayed: c.displayedRoute,
+      epoch: c.currentEpoch
+    }
+    // The render body already moved the selection while the effect that would
+    // re-request the controller has not run yet: the session is STILL current,
+    // so the controller's own rule alone would accept the stale window. The
+    // caller's render-target preflight is what refuses it — and because it runs
+    // BEFORE the apply, nothing is mutated.
+    expect(c.isSessionCurrent(epoch)).toBe(true)
+    expect(c.canAcceptTransitionWindow(epoch, displayed('t1', 'B'), wid('stale'))).toBe(true)
+    expect(c.currentPhase).toBe(before.phase)
+    expect(c.renderedProvenance).toEqual(before.rendered)
+    expect(c.programmaticOwned).toBe(before.owned)
+    expect(c.windowGeneration).toBe(before.generation)
+    expect(c.currentEpoch).toBe(before.epoch)
+    // The controller's own refusals are equally inert: stale epoch, mismatched
+    // target, empty identity, and (after an accepted bind) a wrong phase.
+    expect(c.applyTransitionWindow(epoch + 1, displayed('t1', 'B'), wid('stale'))).toBe(false)
+    expect(c.applyTransitionWindow(epoch, displayed('t1', 'A'), wid('stale'))).toBe(false)
+    expect(c.applyTransitionWindow(epoch, displayed('t2', 'B'), wid('stale'))).toBe(false)
+    expect(c.applyTransitionWindow(epoch, displayed('t1', 'B'), '')).toBe(false)
+    expect(c.currentPhase).toBe(before.phase)
+    expect(c.renderedProvenance).toEqual(before.rendered)
+    expect(c.releaseCount).toBe(before.releases)
+    // The caller's refusal branch: explicit terminal for THIS epoch, exactly
+    // one release, no commit, and the previous lawful snapshot's route stays
+    // displayed (the aborted window never became provenance or a snapshot).
+    expect(c.terminate(epoch, 'fail-visible')).toEqual({ terminated: true, didRelease: true })
+    expect(c.currentPhase).toBe('terminal')
+    expect(c.lastTerminalReason).toBe('fail-visible')
+    expect(c.releaseCount).toBe(before.releases + 1)
+    expect(c.displayedRoute).toEqual(displayed('t1', 'A'))
+    expect(c.isSessionCurrent(epoch)).toBe(false)
+    // The transition slot is not stranded: the next genuine request starts a
+    // fresh fetch-hold session that can accept its own window.
+    const next = c.request({ kind: 'generic', topicId: 't2', targetRoute: null })
+    expect(c.currentPhase).toBe('fetch-hold')
+    expect(c.isSessionCurrent(next.epoch)).toBe(true)
+    expect(c.applyTransitionWindow(next.epoch, displayed('t2', null), wid('fresh'))).toBe(true)
+    expect(c.currentPhase).toBe('positioning')
+    expect(c.renderedProvenance).toEqual({
+      topicId: 't2',
+      routeId: null,
+      epoch: next.epoch,
+      windowId: wid('fresh')
+    })
+  })
+
+  it('giving up after an accepted visible rebase terminates that epoch once and keeps the previous displayed route', () => {
+    const c = new RouteViewportController(displayed('t1', null))
+    const { epoch } = c.request({ kind: 'top', topicId: 't1', targetRoute: 'b1', saved: null })
+    expect(c.applyVisibleRebaseWindow(epoch, displayed('t1', 'b1'), wid('1'))).toBe(true)
+    expect(c.currentPhase).toBe('aligned')
+    // A give-up after acceptance must terminate THIS epoch explicitly: an
+    // accepted apply already advanced the phase, so leaving it would strand an
+    // epoch whose window was never dispatched and whose plan was never armed.
+    expect(c.terminate(epoch, 'fail-visible')).toEqual({ terminated: true, didRelease: true })
+    expect(c.currentPhase).toBe('terminal')
+    expect(c.releaseCount).toBe(1)
+    expect(c.displayedRoute).toEqual(displayed('t1', null))
+    // Terminal never commits: the previous lawful snapshot is what stands.
+    expect(
+      c.commitStable(epoch, { messageId: 'x', intraRowOffset: 0, scrollTop: -10, isAtBottom: false }).committed
+    ).toBe(false)
+  })
+})

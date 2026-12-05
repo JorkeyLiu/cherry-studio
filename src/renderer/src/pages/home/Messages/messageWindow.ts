@@ -103,6 +103,32 @@ export interface MessageWindow {
 export const isHistoryHeadLoaded = (window: MessageWindow | null | undefined): boolean =>
   window?.authoritativeHasMoreBefore === false && window.hasMoreOlder === false
 
+/**
+ * Window identity: the single derivation of the rendered-provenance
+ * `windowId` every route-transition / retained-continuation / readiness owner
+ * compares against. Provenance is a text identity, never an object reference
+ * (windows are re-created on most commits), so two windows with the same
+ * boundaries and the same rendered length are the SAME rendered identity.
+ *
+ * `null` = not a window (missing, or `displayMessages` is not an array): an
+ * unprovable identity no owner may bind. Callers therefore keep their own
+ * handling of the unproven case (refuse, wait, or their existing fallback
+ * identity) — this function never invents one.
+ */
+export const windowIdentityKey = (
+  window:
+    | {
+        readonly oldestMessageId?: unknown
+        readonly newestMessageId?: unknown
+        readonly displayMessages?: readonly unknown[]
+      }
+    | null
+    | undefined
+): string | null => {
+  if (!window || !Array.isArray(window.displayMessages)) return null
+  return `${String(window.oldestMessageId ?? '')}::${String(window.newestMessageId ?? '')}::${window.displayMessages.length}`
+}
+
 const createWindowFromRange = (
   model: MessageViewportGroupModel,
   range: MessageGroupRange | null,

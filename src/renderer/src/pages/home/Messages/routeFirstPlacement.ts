@@ -20,6 +20,7 @@
  */
 import type { HistoryReferenceMeta } from '@shared/chatDb'
 
+import { windowIdentityKey } from './messageWindow'
 import type { RouteViewportController } from './routeViewportController'
 import {
   applyViewportFirstPosition,
@@ -140,9 +141,6 @@ export interface TargetProjectionReadinessInput {
  */
 export type TargetProjectionReadiness = 'ready' | 'waiting' | 'observed-empty'
 
-const targetProjectionWindowIdentity = (window: TargetProjectionWindow): string =>
-  `${String(window.oldestMessageId ?? '')}::${String(window.newestMessageId ?? '')}::${window.displayMessages.length}`
-
 /** Main's materialized reference layers, nearest first, or null when untrusted. */
 const resolveReferenceLayers = (
   reference: HistoryReferenceMeta | null | undefined,
@@ -262,7 +260,7 @@ export const resolveTargetProjectionReadiness = (input: TargetProjectionReadines
   if (rendered.epoch !== input.pending.epoch) return 'waiting'
   if (rendered.topicId !== input.pending.topicId) return 'waiting'
   if (rendered.routeId !== input.pending.routeId) return 'waiting'
-  if (rendered.windowId !== targetProjectionWindowIdentity(win)) return 'waiting'
+  if (rendered.windowId !== windowIdentityKey(win)) return 'waiting'
   if (!isCurrentProjectedWindow(win, input.pending.topicId, input.reference)) return 'waiting'
   if (win.displayMessages.length > 0) return 'ready'
   if (input.windowReadBusy) return 'waiting'

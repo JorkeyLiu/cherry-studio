@@ -48,6 +48,10 @@ describe('Messages chrome co-commit wiring (structural)', () => {
     sliceOf('const commitDividerVisibleAtomic = useCallback(', 'const commitTopVisibleAtomic = useCallback(')
   const topCommitSlice = (): string =>
     sliceOf('const commitTopVisibleAtomic = useCallback(', 'const endDividerSearchTerminal = useCallback(')
+  const bootstrapCommitSlice = (): string =>
+    sliceOf('const commitBootstrapPositioningPlan = useCallback(', 'const commitDisplayedStable = useCallback(')
+  const planDeliverySlice = (): string =>
+    sliceOf('const armTransitionPlanDelivery = useCallback(', 'const isRenderTargetCurrent = useCallback(')
 
   it('forwards to the provider-owned writer without a second projection or local state', () => {
     // The thin `publishCommittedChrome` wrapper seam is gone: every pipeline
@@ -70,34 +74,122 @@ describe('Messages chrome co-commit wiring (structural)', () => {
     expect(source).not.toContain('listSegments')
   })
 
-  it('the single route-window entry refuses stale sessions before publish and applies the window after', () => {
+  it('the single route-window entry preflights the render target before the controller apply and still publishes before the window apply', () => {
     const slice = windowCommitSlice()
-    const staleIdx = slice.indexOf('if (!controller.isSessionCurrent(fetchEpoch))')
-    const intentIdx = slice.indexOf('if (!intent || intent.topicId !== topicIdAtStart')
-    const phaseIdx = slice.indexOf("if (controller.currentPhase !== 'fetch-hold')")
+    const preflightIdx = slice.indexOf('isRenderTargetCurrent(fetchEpoch, topicIdAtStart, routeAtStart)')
+    const applyIdx = slice.indexOf('controller.applyTransitionWindow(')
+    const okIdx = slice.indexOf('if (!ok) {')
     const publishIdx = slice.indexOf('onPublish()')
-    const applyIdx = slice.indexOf("viewportDispatch({ type: 'window/apply', window })")
-    for (const [name, index] of Object.entries({ staleIdx, intentIdx, phaseIdx, publishIdx, applyIdx })) {
+    const windowApplyIdx = slice.indexOf("viewportDispatch({ type: 'window/apply', window })")
+    const armIdx = slice.indexOf('armTransitionPlanDelivery(fetchEpoch')
+    for (const [name, index] of Object.entries({ preflightIdx, applyIdx, okIdx, publishIdx, windowApplyIdx, armIdx })) {
       expect(index, `${name} must be present`).toBeGreaterThanOrEqual(0)
     }
-    expect(staleIdx).toBeLessThan(publishIdx)
-    expect(intentIdx).toBeLessThan(publishIdx)
-    expect(phaseIdx).toBeLessThan(publishIdx)
-    // The publish runs inside the commit, synchronously before the window is applied.
-    expect(publishIdx).toBeLessThan(applyIdx)
+    // Session currency, `fetch-hold`, and target match are the controller's ONE
+    // acceptance rule (`canAcceptTransitionWindow`); this entry must not restate
+    // them and must refuse on the apply's own result.
+    expect(slice).not.toContain("controller.currentPhase !== 'fetch-hold'")
+    expect(slice).not.toContain('const intent = controller.currentIntent')
+    // The render-layer fact the controller cannot see (selected topic/route,
+    // mount, session currency) is decided BEFORE the apply: an accepted apply
+    // advances the phase, so a post-apply refusal would strand the epoch.
+    expect(preflightIdx).toBeGreaterThanOrEqual(0)
+    expect(preflightIdx).toBeLessThan(applyIdx)
+    expect(applyIdx).toBeLessThan(okIdx)
+    expect(okIdx).toBeLessThan(publishIdx)
+    // The publish still runs synchronously inside the commit, after acceptance
+    // and before the window is applied; the plan is armed through the one
+    // shared handoff rule only after the window dispatch.
+    expect(publishIdx).toBeLessThan(windowApplyIdx)
+    expect(windowApplyIdx).toBeLessThan(armIdx)
+    // One definition, two call sites (route commit + bootstrap commit).
+    expect((source.match(/armTransitionPlanDelivery\(/g) ?? []).length).toBe(2)
   })
 
-  it('both visible fast paths refuse stale sessions before publish and apply the window after', () => {
-    for (const [name, slice] of Object.entries({ divider: dividerCommitSlice(), top: topCommitSlice() })) {
-      const staleIdx = slice.indexOf('if (!controller.isSessionCurrent(fetchEpoch))')
+  it('both visible fast paths preflight the render target before the controller apply and still publish before the window apply', () => {
+    for (const [name, slice, kind] of [
+      ['divider', dividerCommitSlice(), 'divider'],
+      ['top', topCommitSlice(), 'top']
+    ] as const) {
+      const preflightIdx = slice.indexOf('isRenderTargetCurrent(fetchEpoch, topicIdAtStart, routeAtStart)')
+      const applyIdx = slice.indexOf('controller.applyVisibleRebaseWindow(')
+      const okIdx = slice.indexOf('if (!ok) return null')
       const publishIdx = slice.indexOf('onPublish()')
-      const applyIdx = slice.indexOf("viewportDispatch({ type: 'window/apply', window })")
-      for (const [entry, index] of Object.entries({ staleIdx, publishIdx, applyIdx })) {
+      const windowApplyIdx = slice.indexOf("viewportDispatch({ type: 'window/apply', window })")
+      for (const [entry, index] of Object.entries({ preflightIdx, applyIdx, okIdx, publishIdx, windowApplyIdx })) {
         expect(index, `${name}: ${entry} must be present`).toBeGreaterThanOrEqual(0)
       }
-      expect(staleIdx, `${name}: stale guard before publish`).toBeLessThan(publishIdx)
-      expect(publishIdx, `${name}: publish before window/apply`).toBeLessThan(applyIdx)
+      // Session currency / `fetch-hold` / target match live in the controller.
+      expect(slice, `${name}: no restated phase check`).not.toContain("controller.currentPhase !== 'fetch-hold'")
+      expect(slice, `${name}: no restated target match`).not.toContain('intent.topicId !== topicIdAtStart')
+      // Kind narrowing AND render-target currency run BEFORE the apply: an
+      // accepted apply already advances the session to `aligned`, so a
+      // post-apply refusal would strand an epoch with no window and no plan.
+      const kindIdx = slice.indexOf(`intent.kind !== '${kind}'`)
+      expect(kindIdx, `${name}: local kind narrowing`).toBeGreaterThanOrEqual(0)
+      expect(kindIdx, `${name}: kind before preflight`).toBeLessThan(preflightIdx)
+      expect(preflightIdx, `${name}: preflight before apply`).toBeLessThan(applyIdx)
+      expect(okIdx, `${name}: refuse on apply result`).toBeGreaterThan(applyIdx)
+      expect(okIdx, `${name}: acceptance before publish`).toBeLessThan(publishIdx)
+      expect(publishIdx, `${name}: publish before window/apply`).toBeLessThan(windowApplyIdx)
     }
+  })
+
+  it('the bootstrap plan entry cannot arm a plan before a successful controller apply', () => {
+    const slice = bootstrapCommitSlice()
+    const preflightIdx = slice.indexOf('isRenderTargetCurrent(epoch, topicIdAtStart, routeAtStart)')
+    const windowIdx = slice.indexOf('const window = viewportStateRef.current.window')
+    const applyIdx = slice.indexOf('controller.applyTransitionWindow(')
+    const armIdx = slice.indexOf('armTransitionPlanDelivery(epoch, topicIdAtStart, routeAtStart, plan)')
+    for (const [name, index] of Object.entries({ preflightIdx, windowIdx, applyIdx, armIdx })) {
+      expect(index, `${name} must be present`).toBeGreaterThanOrEqual(0)
+    }
+    // Same-domain narrowing stays before the apply: render-target currency
+    // first, then the non-empty window identity the apply requires.
+    expect(preflightIdx).toBeLessThan(windowIdx)
+    expect(windowIdx).toBeLessThan(applyIdx)
+    // Exactly one arm, and it is reachable only after the apply accepted:
+    // the refusal returns between the two.
+    expect((slice.match(/armTransitionPlanDelivery\(/g) ?? []).length).toBe(1)
+    expect(applyIdx).toBeLessThan(armIdx)
+    const refusalIdx = slice.indexOf('return false', applyIdx)
+    expect(refusalIdx, 'apply refusal must return before the arm').toBeGreaterThan(applyIdx)
+    expect(refusalIdx).toBeLessThan(armIdx)
+  })
+
+  it('plan delivery writes the plan ref, settles the previous ack, creates the new ack, then advances the sequence', () => {
+    const slice = planDeliverySlice()
+    const planRefIdx = slice.indexOf('transitionPlanRef.current = {')
+    const oldAckIdx = slice.indexOf('settlePlanAck(null, false)')
+    const ackPromiseIdx = slice.indexOf('const ackPromise = new Promise<boolean>(')
+    const newAckIdx = slice.indexOf('planAckRef.current = {')
+    const seqIdx = slice.indexOf('planSeqRef.current += 1')
+    const setSeqIdx = slice.indexOf('setPlanSeq(planSeqRef.current)')
+    for (const [name, index] of Object.entries({
+      planRefIdx,
+      oldAckIdx,
+      ackPromiseIdx,
+      newAckIdx,
+      seqIdx,
+      setSeqIdx
+    })) {
+      expect(index, `${name} must be present`).toBeGreaterThanOrEqual(0)
+    }
+    // The old plan's ack settles BEFORE the new ack exists (a replacement never
+    // leaves the previous delivery hanging), and the plan ref is written first.
+    expect(planRefIdx).toBeLessThan(oldAckIdx)
+    expect(oldAckIdx).toBeLessThan(ackPromiseIdx)
+    expect(ackPromiseIdx).toBeLessThan(newAckIdx)
+    expect(newAckIdx).toBeLessThan(seqIdx)
+    expect(seqIdx).toBeLessThan(setSeqIdx)
+  })
+
+  it('derives window identity from the one shared implementation', () => {
+    expect(source).toContain("} from './messageWindow'")
+    expect(source).toContain('  windowIdentityKey,')
+    // No hand-rolled identity template left in Messages.
+    expect(source).not.toContain('oldestMessageId ?? ')
+    expect(source).not.toContain('::${window.displayMessages.length}')
   })
 
   it('the divider pipeline carries the bundled structure on the same receipt and publishes it first in the deferred batch', () => {

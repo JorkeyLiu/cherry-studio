@@ -1121,6 +1121,31 @@ export class RouteViewportController {
   }
 
   /**
+   * THE route-transition window acceptance rule (side-effect-free).
+   *
+   * Accept requires all four facts at once: this epoch is the live session
+   * (same epoch AND ownership still held), the session is still in
+   * `fetch-hold`, a live intent targets exactly the requested topic/route,
+   * and the identity being bound is a non-empty string. Nothing is written —
+   * a refusal leaves epoch/phase/intent/ownership/rendered untouched.
+   *
+   * This is the SINGLE statement of the rule: `applyTransitionWindow` and
+   * `applyVisibleRebaseWindow` use it as their only accept condition, and
+   * callers may consult it as a preflight when something observable (a
+   * publish, a dispatch) must not happen on a session that will be refused.
+   * Preflight and apply therefore cannot disagree.
+   */
+  canAcceptTransitionWindow(epoch: number, target: RouteRef, windowId: string): boolean {
+    if (!this.checkSession(epoch)) return false
+    if (this.phase !== 'fetch-hold') return false
+    const intent = this.intent
+    if (!intent) return false
+    if (intent.topicId !== target.topicId || intent.targetRoute !== target.route) return false
+    if (typeof windowId !== 'string' || windowId.length === 0) return false
+    return true
+  }
+
+  /**
    * Atomic route-window bind: record session epoch + target route + window
    * identity as rendered, move fetch-hold → positioning (still hidden).
    * The ONLY route-switch window path — Messages calls it in the same sync
@@ -1129,12 +1154,7 @@ export class RouteViewportController {
    * route windowId refresh, never a provenance switch).
    */
   applyTransitionWindow(epoch: number, target: RouteRef, windowId: string): boolean {
-    if (!this.checkSession(epoch)) return false
-    if (this.phase !== 'fetch-hold') return false
-    const intent = this.intent
-    if (!intent) return false
-    if (intent.topicId !== target.topicId || intent.targetRoute !== target.route) return false
-    if (typeof windowId !== 'string' || windowId.length === 0) return false
+    if (!this.canAcceptTransitionWindow(epoch, target, windowId)) return false
     this.rendered = { topicId: target.topicId, routeId: target.route, epoch, windowId }
     this.windowGenerationSeq += 1
     this.phase = 'positioning'
@@ -1157,17 +1177,30 @@ export class RouteViewportController {
    * identities, and stale epochs refuse with no effect.
    */
   validateRetainedContinuation(epoch: number, target: RouteRef, windowId: string): boolean {
-    if (!this.checkSession(epoch)) return false
-    if (this.phase !== 'fetch-hold') return false
+    if (!this.canAcceptTransitionWindow(epoch, target, windowId)) return false
     if (!this.activationSession) return false
-    const intent = this.intent
-    if (!intent) return false
-    if (intent.kind === 'divider') return false
-    if (intent.topicId !== target.topicId || intent.targetRoute !== target.route) return false
-    if (typeof windowId !== 'string' || windowId.length === 0) return false
+    if (this.intent?.kind === 'divider') return false
     this.rendered = { topicId: target.topicId, routeId: target.route, epoch, windowId }
     this.phase = 'aligned'
     this.continuationEpoch = epoch
+    return true
+  }
+
+  /**
+   * Visible-rebase acceptance rule (side-effect-free): the transition-window
+   * rule PLUS the fast-path intent kind. A visible rebase enters `aligned`
+   * with no positioning, so it is legal only for the two explicit
+   * visible-target intents (`divider`, `top`) — a generic intent must take
+   * the hidden atomic path instead. Nothing is written on refusal, so callers
+   * may preflight here before a publish/dispatch. Divider and top callers keep
+   * their own domain narrowing (kind-specific anchor/offset facts) — that is
+   * not part of this rule.
+   */
+  canAcceptVisibleRebaseWindow(epoch: number, target: RouteRef, windowId: string): boolean {
+    if (!this.canAcceptTransitionWindow(epoch, target, windowId)) return false
+    const intent = this.intent
+    if (!intent) return false
+    if (intent.kind !== 'divider' && intent.kind !== 'top') return false
     return true
   }
 
@@ -1185,13 +1218,7 @@ export class RouteViewportController {
    * session.
    */
   applyVisibleRebaseWindow(epoch: number, target: RouteRef, windowId: string): boolean {
-    if (!this.checkSession(epoch)) return false
-    if (this.phase !== 'fetch-hold') return false
-    const intent = this.intent
-    if (!intent) return false
-    if (intent.kind !== 'divider' && intent.kind !== 'top') return false
-    if (intent.topicId !== target.topicId || intent.targetRoute !== target.route) return false
-    if (typeof windowId !== 'string' || windowId.length === 0) return false
+    if (!this.canAcceptVisibleRebaseWindow(epoch, target, windowId)) return false
     this.rendered = { topicId: target.topicId, routeId: target.route, epoch, windowId }
     this.windowGenerationSeq += 1
     this.phase = 'aligned'
