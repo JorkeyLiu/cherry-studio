@@ -145,5 +145,8 @@ export function addImageFileToContents(messages: Message[]) {
 }
 
 export function formatQuotedText(text: string) {
-  return '<blockquote>\n\n' + text + '\n</blockquote>\n'
+  return text
+    .split('\n')
+    .map((line) => `> ${line}`)
+    .join('\n')
 }

@@ -493,13 +493,29 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     (quoted: string) => {
       const formatted = formatQuotedText(quoted)
       setText((prevText) => {
-        const next = prevText ? `${prevText}\n${formatted}\n` : `${formatted}\n`
-        setTimeoutTimer('onQuote', () => resizeTextArea(), 0)
-        return next
+        if (!prevText) return `${formatted}\n\n`
+        // Supplement the existing trailing newline run up to two so the quote
+        // starts as its own block; extra blank lines the user typed stay.
+        const trailingNewlines = prevText.match(/\n*$/)?.[0].length ?? 0
+        const separator = '\n'.repeat(Math.max(0, 2 - trailingNewlines))
+        return `${prevText}${separator}${formatted}\n\n`
       })
       expandAndFocus()
+      setTimeoutTimer(
+        'onQuote',
+        () => {
+          const textArea = textareaRef.current?.resizableTextArea?.textArea
+          if (textArea) {
+            const end = textArea.value.length
+            focusTextarea()
+            textArea.setSelectionRange(end, end)
+          }
+          resizeTextArea(true)
+        },
+        0
+      )
     },
-    [expandAndFocus, resizeTextArea, setText, setTimeoutTimer]
+    [expandAndFocus, focusTextarea, resizeTextArea, setText, setTimeoutTimer, textareaRef]
   )
 
   useEffect(() => {

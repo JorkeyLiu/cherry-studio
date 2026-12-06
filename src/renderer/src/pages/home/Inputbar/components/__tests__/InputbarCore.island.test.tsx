@@ -15,7 +15,18 @@ const mocks = vi.hoisted(() => ({
   dispatch: vi.fn(),
   setExtensions: vi.fn(),
   setFiles: vi.fn(),
-  setTimeoutTimer: vi.fn()
+  // Delayed composer work is queued rather than dropped: a test flushes it
+  // after the render that carries the new text, like the real timer does.
+  composerTimers: new Map<string, Array<() => void>>(),
+  setTimeoutTimer: vi.fn((key: string, callback: () => void) => {
+    const queue = mocks.composerTimers.get(key) ?? []
+    queue.push(callback)
+    mocks.composerTimers.set(key, queue)
+    return () => {}
+  }),
+  // The main-process quote push reaches the composer only through the real
+  // registered callback, so tests resolve the listener by channel.
+  ipcListeners: new Map<string, (event: unknown, ...args: unknown[]) => void>()
 }))
 
 vi.mock('react-i18next', async (importOriginal) => {
@@ -118,6 +129,7 @@ import {
 } from '@renderer/nativeKeyboardDefaultPolicy'
 import { LayoutCoordinatorProvider } from '@renderer/pages/home/layout/LayoutCoordinator'
 import { TopicType } from '@renderer/types'
+import { IpcChannel } from '@shared/IpcChannel'
 import React, { useState } from 'react'
 
 import { InputbarCore } from '../InputbarCore'
@@ -188,7 +200,16 @@ function StatefulIslandHarness({
 }
 
 beforeEach(() => {
-  ;(window as any).electron = { ipcRenderer: { on: vi.fn(() => vi.fn()) } }
+  mocks.composerTimers.clear()
+  mocks.ipcListeners.clear()
+  ;(window as any).electron = {
+    ipcRenderer: {
+      on: vi.fn((channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+        mocks.ipcListeners.set(channel, listener)
+        return () => mocks.ipcListeners.delete(channel)
+      })
+    }
+  }
   // jsdom lacks PointerEvent; motion's keyboard-press synthesis (whileTap +
   // focus) constructs one on Enter keydown. Shim it so focused-container
   // keyboard tests exercise the production path instead of throwing.
@@ -889,5 +910,67 @@ describe('InputbarCore collapsed editing surface', () => {
     hasFocus.mockRestore()
     first.remove()
     second.remove()
+  })
+})
+
+describe('InputbarCore quoted selection insertion', () => {
+  const composerTextarea = () => document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+
+  // Quoting arrives only as the real main-process push: resolve the callback
+  // the component actually registered and emit through it.
+  const emitQuote = (selectedText: string) => {
+    const listener = mocks.ipcListeners.get(IpcChannel.App_QuoteToMain)
+    if (!listener) throw new Error(`no listener registered for ${IpcChannel.App_QuoteToMain}`)
+    act(() => {
+      listener({}, selectedText)
+    })
+  }
+
+  // The composer's delayed work runs after React commits the new text, exactly
+  // like the real timer, so the caret lands on the updated value.
+  const flushComposerTimers = (key: string) => {
+    act(() => {
+      for (const callback of mocks.composerTimers.get(key) ?? []) callback()
+      mocks.composerTimers.delete(key)
+    })
+  }
+
+  it.each([
+    ['an empty composer', '', '> 引用内容\n\n'],
+    ['text without a trailing newline', '正文', '正文\n\n> 引用内容\n\n'],
+    ['one trailing newline', '正文\n', '正文\n\n> 引用内容\n\n'],
+    ['two trailing newlines', '正文\n\n', '正文\n\n> 引用内容\n\n'],
+    ['extra trailing blank lines', '正文\n\n\n', '正文\n\n\n> 引用内容\n\n']
+  ])('supplements the spacing before the markdown quote for %s', (_, initialText, expected) => {
+    render(<StatefulIslandHarness initialText={initialText} />)
+    emitQuote('引用内容')
+    expect(composerTextarea().value).toBe(expected)
+  })
+
+  it('prefixes every selected line and keeps consecutive quotes as separate blocks', () => {
+    render(<StatefulIslandHarness initialText="" />)
+    emitQuote('第一行\n第二行')
+    expect(composerTextarea().value).toBe('> 第一行\n> 第二行\n\n')
+
+    emitQuote('第二段引用')
+    expect(composerTextarea().value).toBe('> 第一行\n> 第二行\n\n> 第二段引用\n\n')
+  })
+
+  it('focuses the textarea and leaves the caret at the end so typing stays outside the quote', () => {
+    const focusSpy = vi.fn()
+    render(<StatefulIslandHarness initialText="正文" focusSpy={focusSpy} />)
+    emitQuote('引用内容')
+    flushComposerTimers('onQuote')
+
+    const textarea = composerTextarea()
+    expect(focusSpy).toHaveBeenCalled()
+    expect(textarea).toHaveFocus()
+    expect(textarea.selectionStart).toBe(textarea.value.length)
+    expect(textarea.selectionEnd).toBe(textarea.value.length)
+
+    // Typing at the caret continues on the plain line after the quote's blank
+    // line instead of continuing the blockquote.
+    fireEvent.change(textarea, { target: { value: `${textarea.value}后续正文` } })
+    expect(textarea.value).toBe('正文\n\n> 引用内容\n\n后续正文')
   })
 })

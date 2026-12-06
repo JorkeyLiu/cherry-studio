@@ -8,6 +8,7 @@ import {
   encodeHTML,
   escapeDollarNumber,
   extractHtmlTitle,
+  formatQuotedText,
   getFileNameFromHtmlTitle,
   removeSvgEmptyLines,
   withGenerateImage
@@ -396,6 +397,22 @@ describe('formats', () => {
       const result = addImageFileToContents(messages)
       expect((result[0] as any).images).toBeUndefined() // First assistant message should not be modified
       expect((result[2] as any).images).toEqual(['new.png'])
+    })
+  })
+
+  describe('formatQuotedText', () => {
+    it.each([
+      ['a single line', 'hello', '> hello'],
+      ['multiple lines', 'first\nsecond', '> first\n> second'],
+      ['a blank paragraph between lines', 'first\n\nsecond', '> first\n> \n> second'],
+      [
+        'existing markdown and a nested quote',
+        '> already quoted\n\n**bold** text',
+        '> > already quoted\n> \n> **bold** text'
+      ],
+      ['empty text', '', '> ']
+    ])('should quote %s', (_, input, expected) => {
+      expect(formatQuotedText(input)).toBe(expected)
     })
   })
 })
