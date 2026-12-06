@@ -87,7 +87,7 @@ describe('weak boundary presentation', () => {
     ;(window as any).toast = { success: vi.fn(), error: vi.fn() }
   })
 
-  it('fork and history-reference dividers share one pill surface and one rule-free centered row', () => {
+  it('history-reference keeps the BoundaryPill surface while fork renders a compact centered textless row', () => {
     const fork = render(forkDivider())
     const ref = render(referenceDivider())
 
@@ -95,22 +95,15 @@ describe('weak boundary presentation', () => {
     // on the row is a hidden alias, so select the explicit anchor+parent id.
     const forkRow = screen.getByTestId('branch-fork-divider-m1-main')
     const refRow = screen.getByTestId('history-reference-divider')
-    // One shared surface component: identical class and identical rendered
-    // metrics in both families, so a boundary never looks like two designs.
-    expect(surfaceOf(forkRow).className).toBe(surfaceOf(refRow).className)
-    for (const prop of ['borderRadius', 'fontSize', 'lineHeight', 'backgroundColor', 'color'] as const) {
-      expect(getComputedStyle(surfaceOf(forkRow))[prop]).toBe(getComputedStyle(surfaceOf(refRow))[prop])
-    }
-    // Compact centered pill: fixed radius, 12px label; centered rule-free row
-    // with the unchanged min-height in both families.
-    expect(getComputedStyle(surfaceOf(forkRow)).borderRadius).toBe('999px')
-    expect(getComputedStyle(surfaceOf(forkRow)).fontSize).toBe('12px')
-    for (const prop of ['justifyContent', 'minHeight', 'paddingTop', 'marginTop'] as const) {
-      expect(getComputedStyle(forkRow)[prop]).toBe(getComputedStyle(refRow)[prop])
-    }
+    expect(getComputedStyle(surfaceOf(refRow)).borderRadius).toBe('999px')
+    expect(getComputedStyle(surfaceOf(refRow)).fontSize).toBe('12px')
+    expect(getComputedStyle(refRow).justifyContent).toBe('center')
+    expect(getComputedStyle(refRow).minHeight).toBe('36px')
+
     expect(getComputedStyle(forkRow).justifyContent).toBe('center')
-    expect(getComputedStyle(forkRow).minHeight).toBe('36px')
-    // No left/right through-rules survive: each row paints exactly one child.
+    expect(getComputedStyle(forkRow).minHeight).toBe('24px')
+    expect(forkRow.querySelectorAll('[data-fork-node="available"] [data-fork-dot="available"]')).toHaveLength(3)
+    // Untaken fork has no left/right through-rules; reference renders its pill.
     expect(visibleChildren(forkRow)).toHaveLength(1)
     expect(visibleChildren(refRow)).toHaveLength(1)
 
@@ -147,13 +140,13 @@ describe('weak boundary presentation', () => {
     expect(onNavigateSource).toHaveBeenCalledTimes(1)
   })
 
-  it('the fork boundary keeps its click-to-expand hit target inside the pill', async () => {
+  it('the fork boundary keeps its click-to-expand hit target inside the minimalist node', async () => {
     render(forkDivider())
     const toggle = screen.getByTestId('branch-fork-toggle-m1')
     expect(toggle.tagName).toBe('BUTTON')
     toggle.focus()
     expect(document.activeElement).toBe(toggle)
-    expect(toggle.querySelector('[data-boundary-pill="surface"]')).not.toBeNull()
+    expect(toggle.querySelector('[data-fork-node="available"]')).not.toBeNull()
     fireEvent.click(toggle)
     expect(await screen.findByTestId('branch-fork-list-m1')).toBeInTheDocument()
   })
@@ -253,23 +246,17 @@ describe('long-label width constraint', () => {
     expect(button).toHaveAttribute('title', refLabelText)
   })
 
-  it('the fork pill takes the same bound from the shared surface and keeps its chevron box', () => {
+  it('the fork node keeps its fixed non-shrinking dot boxes inside the button shell', () => {
     const view = render(forkDivider())
-    const row = screen.getByTestId('branch-fork-divider-m1-main')
     const button = screen.getByTestId('branch-fork-toggle-m1')
-    const pill = surfaceOf(row)
-    const chevron = view.container.querySelector('[data-boundary-pill="surface"] > svg') as SVGElement
+    const node = view.container.querySelector('[data-fork-node="available"]') as HTMLElement
+    const dots = view.container.querySelectorAll('[data-fork-node="available"] [data-fork-dot="available"]')
 
     expect(getComputedStyle(button).maxWidth).toBe('100%')
     expect(getComputedStyle(button).minWidth).toBe('0')
-    expect(getComputedStyle(pill).maxWidth).toBe('100%')
-    expect(getComputedStyle(pill).minWidth).toBe('0')
-    expect(getComputedStyle(pill).overflow).toBe('hidden')
-    expect(getComputedStyle(pill).textOverflow).toBe('ellipsis')
-    // `flex: none` keeps the icon at its own size instead of letting it be the
-    // part that overflows or disappears.
-    expect(chevron).not.toBeNull()
-    expect(getComputedStyle(chevron).flex).toBe('0 0 auto')
+    expect(node).not.toBeNull()
+    expect(dots).toHaveLength(3)
+    expect(getComputedStyle(dots[0] as HTMLElement).flex).toBe('0 0 auto')
   })
 
   it('a long missing-reference label keeps the identical bounded surface', () => {

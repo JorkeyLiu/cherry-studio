@@ -3,13 +3,12 @@ import { branchRowKey, buildForkScopeIndex } from '@renderer/pages/home/Messages
 import { BranchTreePanel } from '@renderer/pages/home/Messages/branchSelector/BranchTreePanel'
 import type { TopicBranchWire } from '@renderer/services/db/types'
 import type { Message } from '@renderer/types/newMessage'
-import { Popover } from 'antd'
-import { ChevronDown } from 'lucide-react'
+import { Popover, Tooltip } from 'antd'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
-import { BoundaryLabel, BoundaryPill, BoundaryPillButton, BoundaryRow, BoundaryRule } from './BoundaryPill'
+import { BoundaryLabel, BoundaryPillButton, BoundaryRule } from './BoundaryPill'
 import { forkMarkerLabel } from './forkPlacement'
 
 /**
@@ -17,26 +16,19 @@ import { forkMarkerLabel } from './forkPlacement'
  *
  * `displayMessages` arrive oldest→newest; the render loop iterates groups
  * newest→oldest and the flow build reverses once into normal-flow DOM order. A
- * divider is a centered, rule-free flow row (no left-side absolute content), so
- * it never overlaps TopicSegmentLine's pointer region. A divider renders AFTER
- * its anchor group in DOM order (visually directly below the anchor message).
+ * divider is a centered flow row (no left-side absolute content), so it never
+ * overlaps TopicSegmentLine's pointer region. A divider renders AFTER its
+ * anchor group in DOM order (visually directly below the anchor message).
  *
- * The row shares the weak-boundary presentation used by the
- * history-reference divider (`BoundaryPill`): one compact neutral pill with no
- * left/right through-rules. The context-window boundary keeps its own strong
- * rule and is not part of this family. The row keeps the same box model, the
- * stable `dividerRowTestId` identity and the `data-divider-*` anchors, so the
- * captured divider offsets keep measuring the same row.
- *
- * Two forms per the UI contract:
+ * Two forms sharing one background-free minimalist resting surface (`ForkMarkerNode`):
  * - Untaken fork (main route, or a fork in the viewed route no child was
- *   taken at): the branch-count label followed by the chevron icon that marks
- *   the row as expandable. The popup includes the current route plus the
- *   direct child branches at the anchor.
+ *   taken at): three muted centered dots (`• • •`) with no horizontal rules
+ *   and no inline prose; the branch-count label lives in the hover `Tooltip`
+ *   and `data-fork-label`.
  * - Taken fork (the viewed route passes through `taken` at the anchor): the
- *   taken branch name followed by the same chevron icon. The popup switches
- *   among the original/parent route at that fork and the sibling branches,
- *   with the current one selected.
+ *   current branch name in the same background-free muted surface, flanked by
+ *   themed dashed `BoundaryRule` lines on both sides. Hover/focus/open reveals
+ *   the soft pill wash.
  *
  * Popup binding: the same shared tree panel as the top selector (same rows,
  * current marker and copy/rename/delete handling; the fork entry hides the header),
@@ -362,18 +354,29 @@ export const ForkDivider = ({
           setOpen(false)
         }}
         destroyOnHidden>
-        <ForkDividerNameButton
-          data-testid={taken ? `branch-fork-selected-${anchorMessageId}` : `branch-fork-toggle-${anchorMessageId}`}
-          type="text"
-          size="small"
-          autoInsertSpace={false}
-          aria-expanded={open}
-          aria-label={t(open ? 'chat.topics.branch.collapse' : 'chat.topics.branch.expand')}>
-          <BoundaryPill data-boundary-pill="surface">
-            <BoundaryLabel data-boundary-label>{dividerLabel}</BoundaryLabel>
-            <ChevronDown size={14} aria-hidden />
-          </BoundaryPill>
-        </ForkDividerNameButton>
+        <Tooltip title={dividerLabel} open={open ? false : undefined} mouseEnterDelay={0.25}>
+          <ForkDividerNameButton
+            data-testid={taken ? `branch-fork-selected-${anchorMessageId}` : `branch-fork-toggle-${anchorMessageId}`}
+            data-fork-state={taken ? 'taken' : 'available'}
+            data-fork-label={dividerLabel}
+            type="text"
+            size="small"
+            autoInsertSpace={false}
+            aria-expanded={open}
+            aria-label={t(open ? 'chat.topics.branch.collapse' : 'chat.topics.branch.expand')}>
+            <ForkMarkerNode $open={open} data-fork-node={taken ? 'taken' : 'available'}>
+              {taken ? (
+                <BoundaryLabel data-boundary-label>{dividerLabel}</BoundaryLabel>
+              ) : (
+                <ForkAvailableDots aria-hidden>
+                  <ForkDot data-fork-dot="available" />
+                  <ForkDot data-fork-dot="available" />
+                  <ForkDot data-fork-dot="available" />
+                </ForkAvailableDots>
+              )}
+            </ForkMarkerNode>
+          </ForkDividerNameButton>
+        </Tooltip>
       </Popover>
       {crossOwner ? <BoundaryRule data-boundary-rule="dash" aria-hidden /> : null}
     </ForkDividerRow>
@@ -389,10 +392,79 @@ export const ForkDivider = ({
 const FORK_PANEL_MIN_WIDTH = 220
 const FORK_PANEL_MAX_WIDTH = 300
 
-/** Flow row of a fork divider: shared weak-boundary row, same height as before. */
-const ForkDividerRow = styled(BoundaryRow)`
-  min-height: 36px;
+/** Flow row of a fork divider: compact centered row that never interrupts reading. */
+const ForkDividerRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 2px 16px;
+  margin: 2px 0;
+  min-height: 24px;
 `
 
-/** The shared weak-boundary surface wrapped in its interactive shell. */
-const ForkDividerNameButton = BoundaryPillButton
+/** Minimalist fork surface: transparent and borderless at rest, pill wash on hover/open. */
+const ForkMarkerNode = styled.span<{ $open: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: ${({ $open }) => ($open ? 'var(--color-hover)' : 'transparent')};
+  border: 0.5px solid ${({ $open }) => ($open ? 'var(--color-border-soft)' : 'transparent')};
+  color: ${({ $open }) => ($open ? 'var(--color-text-1)' : 'var(--color-text-3)')};
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+
+  > [data-boundary-label] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+`
+
+const ForkAvailableDots = styled.span`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 2px;
+  flex: none;
+`
+
+const ForkDot = styled.span`
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+`
+
+/** Transparent interactive shell around `ForkMarkerNode`. */
+const ForkDividerNameButton = styled(BoundaryPillButton)`
+  &&:not(:disabled):not(.ant-btn-disabled):hover > ${ForkMarkerNode},
+  &&:not(:disabled):not(.ant-btn-disabled):active > ${ForkMarkerNode} {
+    background: var(--color-hover);
+    border-color: var(--color-border-soft);
+    color: var(--color-text-1);
+  }
+
+  &&:not(:disabled):not(.ant-btn-disabled):focus-visible > ${ForkMarkerNode} {
+    background: var(--color-hover);
+    border-color: var(--color-border-soft);
+    color: var(--color-text-1);
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+  }
+`

@@ -139,7 +139,7 @@ describe('ForkDivider', () => {
     await waitFor(() => expect(screen.getByTestId(listTestId)).toBeInTheDocument())
   }
 
-  it('untaken fork renders the count form; popup shows the shared tree scoped to parent/original plus children', async () => {
+  it('untaken fork renders a textless node without rules; popup shows the shared tree scoped to parent/original plus children', async () => {
     const onSelectRoute = vi.fn()
     render(
       <ForkDivider
@@ -150,8 +150,14 @@ describe('ForkDivider', () => {
         {...baseProps}
       />
     )
+    const row = screen.getByTestId('branch-fork-divider-m1-main')
+    const toggle = screen.getByTestId('branch-fork-toggle-m1')
     expect(screen.getByTestId('branch-fork-divider-m1')).toBeInTheDocument()
-    expect(screen.getByTestId('branch-fork-toggle-m1')).toHaveTextContent('此处有 2 条分支')
+    expect(toggle).toHaveTextContent('')
+    expect(toggle).toHaveAttribute('data-fork-state', 'available')
+    expect(toggle).toHaveAttribute('data-fork-label', '此处有 2 条分支')
+    expect(toggle.querySelectorAll('[data-fork-node="available"] [data-fork-dot="available"]')).toHaveLength(3)
+    expect(row.querySelectorAll('[data-boundary-rule="dash"]')).toHaveLength(0)
 
     await openPopup('branch-fork-toggle-m1', 'branch-fork-list-m1')
     // Same panel, same rows as the top selector: display root plus children.
@@ -168,7 +174,7 @@ describe('ForkDivider', () => {
     ).toEqual(['__main', 'b-1', 'b-2'])
   })
 
-  it('taken fork renders the selected branch name; popup switches among parent/original and siblings', async () => {
+  it('taken fork renders the current branch name on a background-free node flanked by dashed rules; popup switches among parent/original and siblings', async () => {
     const onSelectRoute = vi.fn()
     render(
       <ForkDivider
@@ -180,7 +186,15 @@ describe('ForkDivider', () => {
         activeBranchId="b-2"
       />
     )
-    expect(screen.getByTestId('branch-fork-selected-m1')).toHaveTextContent('B2')
+    const row = screen.getByTestId('branch-fork-divider-m1-main')
+    const selected = screen.getByTestId('branch-fork-selected-m1')
+    const node = selected.querySelector('[data-fork-node="taken"]') as HTMLElement
+    expect(selected).toHaveTextContent('B2')
+    expect(selected).toHaveAttribute('data-fork-state', 'taken')
+    expect(selected).toHaveAttribute('data-fork-label', 'B2')
+    expect(node).not.toBeNull()
+    expect(getComputedStyle(node).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(row.querySelectorAll('[data-boundary-rule="dash"]')).toHaveLength(2)
 
     await openPopup('branch-fork-selected-m1', 'branch-fork-list-m1')
     // The taken child carries the current marker.

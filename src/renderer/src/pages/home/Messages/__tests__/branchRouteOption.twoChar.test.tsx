@@ -106,9 +106,7 @@ describe('ForkDivider main button two-char Chinese name (real Antd Button)', () 
       />
     )
     const btn = screen.getByTestId('branch-fork-selected-m1')
-    // Main button text is `<name> ▾`; the name itself must stay two adjacent chars.
-    expect(btn.textContent).toContain('分支')
-    expect(btn.textContent?.replace(' ▾', '')).toBe('分支')
+    expect(btn.textContent).toBe('分支')
     expect(btn.innerHTML).not.toMatch(/分\s+支/)
   })
 
