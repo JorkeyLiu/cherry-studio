@@ -105,7 +105,13 @@ describe('resident lifecycle integration — real reducers', () => {
     expect(state.topicSegments.segmentsByTopic['t-int']).toEqual(['seg-int-1'])
     expect(state.topicSegments.segments.entities['seg-int-1']).toBeDefined()
     // window completeness (via rootReducer side effect)
-    expect(selectWindowBoundary('t-int', store)).toEqual({ hasMoreBefore: true, hasMoreAfter: false })
+    expect(selectWindowBoundary('t-int', store)).toEqual({
+      hasMoreBefore: true,
+      hasMoreAfter: false,
+      route: null,
+      oldestMessageId: 'm-int-1',
+      newestMessageId: 'm-int-2'
+    })
     // registry
     const entry = state.residentRegistry.entries['t-int']
     expect(entry.chatData).toBe(true)
@@ -170,7 +176,7 @@ describe('resident lifecycle integration — real reducers', () => {
     // empty but loaded: the published window boundary is retained (not a
     // whole-topic claim — hasMoreBefore/After are the Main-declared window
     // flags), while a never-published topic reads as missing (undefined)
-    expect(selectWindowBoundary('t-empty', store)).toEqual({ hasMoreBefore: true, hasMoreAfter: false })
+    expect(selectWindowBoundary('t-empty', store)).toEqual({ hasMoreBefore: true, hasMoreAfter: false, route: null })
     expect(selectWindowBoundary('t-never-published', store)).toBeUndefined()
   })
 
@@ -201,7 +207,19 @@ describe('resident lifecycle integration — real reducers', () => {
       })
     )
     // each topic reads exactly the boundary its own publication carried — no cross-write
-    expect(selectWindowBoundary('t-a', store)).toEqual({ hasMoreBefore: true, hasMoreAfter: false })
-    expect(selectWindowBoundary('t-b', store)).toEqual({ hasMoreBefore: false, hasMoreAfter: true })
+    expect(selectWindowBoundary('t-a', store)).toEqual({
+      hasMoreBefore: true,
+      hasMoreAfter: false,
+      route: null,
+      oldestMessageId: 'm-a',
+      newestMessageId: 'm-a'
+    })
+    expect(selectWindowBoundary('t-b', store)).toEqual({
+      hasMoreBefore: false,
+      hasMoreAfter: true,
+      route: null,
+      oldestMessageId: 'm-b',
+      newestMessageId: 'm-b'
+    })
   })
 })

@@ -50,7 +50,13 @@ describe('joint publish dedup', () => {
       messageCount: 1
     }
     store.dispatch(publishResidentComplete({ topicId, generation: gen, windowResponse: wr, segments: [seg] }))
-    expect(selectWindowBoundary(topicId, store)).toEqual({ hasMoreBefore: false, hasMoreAfter: false })
+    expect(selectWindowBoundary(topicId, store)).toEqual({
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+      route: null,
+      oldestMessageId: 'm-1',
+      newestMessageId: 'm-1'
+    })
     const beforeState = store.getState()
     const beforeIdsRef = (beforeState as any).topicSegments.segmentsByTopic[topicId]
     store.dispatch({
@@ -83,7 +89,13 @@ describe('joint publish dedup', () => {
     const wr: any = makeWindowResponse(topicId, ['m-1'])
     store.dispatch(publishResidentComplete({ topicId, generation: gen, windowResponse: wr, segments: [] }))
     const first = selectWindowBoundary(topicId, store)
-    expect(first).toEqual({ hasMoreBefore: false, hasMoreAfter: false })
+    expect(first).toEqual({
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+      route: null,
+      oldestMessageId: 'm-1',
+      newestMessageId: 'm-1'
+    })
     store.dispatch(publishResidentComplete({ topicId, generation: gen, windowResponse: wr, segments: [] }))
     expect(selectWindowBoundary(topicId, store)).toBe(first)
   })

@@ -259,10 +259,12 @@ describe('loadTopicMessagesThunk latest in-flight deletion race (focused)', () =
       const { bumpDeletionGeneration, getDeletionGeneration } = await import(
         '@renderer/services/topicDeletionInvalidation'
       )
-      const { selectTopicWindowCompleteness } = await import('@renderer/store/residentRegistry')
+      // The retained boundary is asserted through the registry state directly:
+      // production reads are route-scoped, so no route-blind selector exists.
+      const retainedBoundary = () => storeState.residentRegistry.entries['t1']?.windowCompleteness
 
       expect(getDeletionGeneration('t1')).toBe(0)
-      expect(selectTopicWindowCompleteness(storeState, 't1')).toBeUndefined()
+      expect(retainedBoundary()).toBeUndefined()
 
       let resolveFetch: (v: FetchMessagesWindowResponse) => void
       mocks.fetchMessagesWindow.mockImplementation(
@@ -294,7 +296,7 @@ describe('loadTopicMessagesThunk latest in-flight deletion race (focused)', () =
       const genAfterBump = bumpDeletionGeneration('t1')
       expect(genAfterBump).toBe(1)
       expect(getDeletionGeneration('t1')).toBe(1)
-      expect(selectTopicWindowCompleteness(storeState, 't1')).toBeUndefined()
+      expect(retainedBoundary()).toBeUndefined()
 
       // Resolve with an otherwise-valid latest window (would have published if not stale)
       const validRes = makeWindowResponse(req, [
@@ -311,7 +313,7 @@ describe('loadTopicMessagesThunk latest in-flight deletion race (focused)', () =
       // Fail-closed: stale response discarded/not re-published — no joint publication, no anchor
       expect(mocks.publishResidentComplete).not.toHaveBeenCalled()
       expect(mocks.ensureTopicAnchorEstablished).not.toHaveBeenCalled()
-      expect(selectTopicWindowCompleteness(storeState, 't1')).toBeUndefined()
+      expect(retainedBoundary()).toBeUndefined()
 
       // Projection remains empty — stale valid payload was discarded/not re-published (no resurrection)
       expect(storeState.messages.messageIdsByTopic['t1']).toEqual([])

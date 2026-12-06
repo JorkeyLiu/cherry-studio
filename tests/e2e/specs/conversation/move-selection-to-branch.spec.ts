@@ -32,9 +32,9 @@ import { activateTopic, pad, prepareAssistant, seedSourceTopic } from '../../uti
 
 const esc = (v: string): string => v.replace(/'/g, "''")
 
-async function messageIdsOnRoute(page: Page, topicId: string, branchId: string | null): Promise<string[]> {
+async function messageIdsOnRoute(page: Page, topicId: string, branchId: string | null, limit = 50): Promise<string[]> {
   return page.evaluate(
-    async ({ tid, bid }: { tid: string; bid: string | null }) => {
+    async ({ tid, bid, lim }: { tid: string; bid: string | null; lim: number }) => {
       const win = window as unknown as {
         api: { chatDb: { fetchMessagesWindow: (req: unknown) => Promise<unknown> } }
       }
@@ -42,14 +42,14 @@ async function messageIdsOnRoute(page: Page, topicId: string, branchId: string |
         kind: 'latest',
         topicId: tid,
         branchId: bid,
-        limit: 50
+        limit: lim
       })) as { ok: boolean; value?: { messages?: Array<{ id: string }> } }
       if (!res || res.ok !== true || !res.value || !Array.isArray(res.value.messages)) {
         throw new Error('window read failed')
       }
       return res.value.messages.map((m) => m.id)
     },
-    { tid: topicId, bid: branchId }
+    { tid: topicId, bid: branchId, lim: limit }
   )
 }
 
@@ -1438,6 +1438,163 @@ test.describe('Move selected turns to new branch (focused)', () => {
     )
     expect(await messageIdsOnRoute(page, topicId, b2)).toEqual(slice(0, 11))
     await expectOwnership(page, topicId, { [ids[10]]: b2, [ids[11]]: b2, [pastedIds[0]]: null })
+    expect(assistantId).toBeTruthy()
+  })
+
+  /**
+   * Upward pagination on a freshly moved branch, after the SOURCE route had
+   * already reached its authoritative head.
+   *
+   * The source route is browsed up to its head first (Main then reports no
+   * older page for that route, so every row is resident), and only then is a
+   * mid-route selection moved into a new branch. The new branch's effective
+   * route is the inherited prefix (turns 1..29, unloaded after the bounded
+   * rebase) plus the moved suffix, so upward pagination must stay available
+   * immediately, must reach the true inherited head, must stop at that true
+   * end, and must still work after a same-topic renderer reload (no topic
+   * switch). Regression for the reported "after moving turns into a new
+   * branch the newer branch cannot page upward".
+   */
+  test('moving a mid-route selection after the source head is loaded keeps upward pagination on the new branch, immediately and after a same-topic reload', async ({
+    mainWindow
+  }) => {
+    test.setTimeout(600000)
+    const page = mainWindow
+    await waitForAppReady(page)
+    const assistantId = await prepareAssistant(page, 20)
+    const topicId = `move-page-${Date.now()}`
+    const TOTAL_MESSAGES = 80 // 40 whole turns
+    const MOVE_START_INDEX = 58 // turn 30 user row (turn 29 is the owned anchor)
+    const MOVED_MESSAGES = 4 // turns 30..31, user + assistant each
+    // The branch effective route is the inherited prefix up to and including the
+    // anchor turn (rows 0..57) plus the moved suffix; the source route keeps the
+    // rows after the selection, which the branch never inherits.
+    const EXPECTED_BRANCH_LENGTH = MOVE_START_INDEX + MOVED_MESSAGES
+    const ids = await seedSourceTopic(page, {
+      assistantId,
+      topicId,
+      name: 'Move Pagination E2E',
+      total: TOTAL_MESSAGES,
+      messageIdForIndex: (i: number) => `${topicId}-msg-${pad(i, 5)}`,
+      contentPrefix: 'movepage-'
+    })
+    await activateTopic(page, topicId, 20)
+    const readIds = (): Promise<string[]> => loadedMessageIds(page, topicId)
+
+    // Browse the source route up to its authoritative head.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const step = await wheelLoadOlder(page, topicId)
+      if (step.after <= step.before) break
+    }
+    expect((await readIds()).length, 'source route must reach its head before the move').toBe(TOTAL_MESSAGES)
+
+    // Mid-route selection: turns 30..31 (user ids at index 58/60); Main
+    // resolves the owned preceding turn (29) as the branch anchor.
+    await ensureEditMode(page)
+    await selectTurns(page, [ids[MOVE_START_INDEX], ids[MOVE_START_INDEX + 2]])
+    await moveSelectedToNewBranch(page, ids[MOVE_START_INDEX])
+
+    // The move itself selects the new route (no manual route switch here).
+    await page.waitForFunction(
+      (tid: string) => {
+        const s = (window as unknown as { store: { getState: () => any } }).store.getState()
+        const list = s.topicBranch?.branchesByTopic?.[tid]
+        const active = s.topicBranch?.activeBranchIdByTopic?.[tid] ?? null
+        return Array.isArray(list) && list.length === 1 && active === list[0].id
+      },
+      topicId,
+      { timeout: 60000 }
+    )
+    const branchId = (await page.evaluate((tid: string) => {
+      const s = (window as unknown as { store: { getState: () => any } }).store.getState()
+      return (s.topicBranch?.activeBranchIdByTopic?.[tid] ?? null) as string | null
+    }, topicId)) as string | null
+    expect(branchId, 'new branch route must be active').toBeTruthy()
+    await page.waitForFunction(
+      (tid: string) => {
+        const s = (window as unknown as { store: { getState: () => any } }).store.getState()
+        const list = s.messages?.messageIdsByTopic?.[tid]
+        return Array.isArray(list) && list.length > 0 && s.messages?.loadingByTopic?.[tid] !== true
+      },
+      topicId,
+      { timeout: 60000 }
+    )
+    // Main's effective route for the branch: inherited prefix + moved suffix.
+    const expectedRouteIds = await messageIdsOnRoute(page, topicId, branchId, 100)
+    expect(expectedRouteIds.length).toBe(EXPECTED_BRANCH_LENGTH)
+    expect(expectedRouteIds[0]).toBe(ids[0])
+
+    const immediate = await wheelLoadOlder(page, topicId)
+    expect(
+      immediate.after,
+      `upward pagination must work immediately after the move (loaded ${immediate.before} -> ${immediate.after})`
+    ).toBeGreaterThan(immediate.before)
+
+    // Continue to the inherited head and stop there.
+    let reachedHead = (await readIds())[0] === ids[0]
+    for (let attempt = 0; attempt < 10 && !reachedHead; attempt++) {
+      const step = await wheelLoadOlder(page, topicId)
+      if (step.after <= step.before) break
+      reachedHead = (await readIds())[0] === ids[0]
+    }
+    const afterUpward = await readIds()
+    expect(afterUpward[0], 'upward pagination must reach the inherited head').toBe(ids[0])
+    expect(afterUpward.length, 'the branch route keeps its own effective-route length').toBe(expectedRouteIds.length)
+    const atHead = await wheelLoadOlder(page, topicId)
+    expect(atHead.after, 'no older page may be fabricated at the true inherited head').toBe(atHead.before)
+
+    // Same topic, same route: reload the renderer exactly as a user refresh.
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForFunction(
+      () => Boolean((window as unknown as { store?: { getState?: () => any } }).store?.getState?.()?.messages),
+      { timeout: 60000 }
+    )
+    try {
+      await page.waitForFunction(
+        (tid: string) => {
+          const s = (window as unknown as { store: { getState: () => any } }).store.getState()
+          const list = s.messages?.messageIdsByTopic?.[tid]
+          return Array.isArray(list) && list.length > 0 && s.messages?.loadingByTopic?.[tid] !== true
+        },
+        topicId,
+        { timeout: 30000 }
+      )
+    } catch {
+      const topicItem = page.locator(`[data-testid="topic-item"][data-topic-id="${topicId}"]`)
+      await topicItem.waitFor({ state: 'visible', timeout: 15000 })
+      await topicItem.click()
+      await page.waitForFunction(
+        (tid: string) => {
+          const s = (window as unknown as { store: { getState: () => any } }).store.getState()
+          const list = s.messages?.messageIdsByTopic?.[tid]
+          return Array.isArray(list) && list.length > 0 && s.messages?.loadingByTopic?.[tid] !== true
+        },
+        topicId,
+        { timeout: 30000 }
+      )
+    }
+    // No topic switch: the persisted active route is still the moved branch.
+    const routeAfterReload = await page.evaluate((tid: string) => {
+      const s = (window as unknown as { store: { getState: () => any } }).store.getState()
+      return (s.topicBranch?.activeBranchIdByTopic?.[tid] ?? null) as string | null
+    }, topicId)
+    expect(routeAfterReload).toBe(branchId)
+
+    const afterReload = await wheelLoadOlder(page, topicId)
+    expect(
+      afterReload.after,
+      `upward pagination must still work after a same-topic refresh (loaded ${afterReload.before} -> ${afterReload.after})`
+    ).toBeGreaterThan(afterReload.before)
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const step = await wheelLoadOlder(page, topicId)
+      if (step.after <= step.before) break
+    }
+    const reloadedIds = await readIds()
+    expect(reloadedIds[0], 'post-refresh pagination must reach the inherited head').toBe(ids[0])
+    expect(reloadedIds.length).toBe(expectedRouteIds.length)
+    console.log(
+      `[E2E] movePagination branch=${String(branchId)} immediate=${immediate.before}->${immediate.after} head=${afterUpward.length} reload=${reloadedIds.length}`
+    )
     expect(assistantId).toBeTruthy()
   })
 })

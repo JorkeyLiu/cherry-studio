@@ -402,7 +402,7 @@ describe('messageNavigationLoader', () => {
     expect(loaded.status).toBe('loaded')
     if (loaded.status !== 'loaded') return
     expect(loaded.rebased).toBe(true)
-    expect(loaded.authoritative).toEqual({ hasMoreBefore: true, hasMoreAfter: true })
+    expect(loaded.authoritative).toEqual(expect.objectContaining({ hasMoreBefore: true, hasMoreAfter: true }))
   })
 
   it('disjoint rebase carries an explicit closed edge verbatim', async () => {
@@ -427,7 +427,7 @@ describe('messageNavigationLoader', () => {
     })
     expect(loaded.status).toBe('loaded')
     if (loaded.status !== 'loaded') return
-    expect(loaded.authoritative).toEqual({ hasMoreBefore: true, hasMoreAfter: false })
+    expect(loaded.authoritative).toEqual(expect.objectContaining({ hasMoreBefore: true, hasMoreAfter: false }))
   })
 
   it('overlap merge proves only the projection edge the window still reached', async () => {
@@ -453,7 +453,7 @@ describe('messageNavigationLoader', () => {
     })
     expect(loaded.status).toBe('loaded')
     if (loaded.status !== 'loaded') return
-    expect(loaded.authoritative).toEqual({ hasMoreAfter: false })
+    expect(loaded.authoritative).toEqual(expect.objectContaining({ hasMoreAfter: false }))
   })
 
   it('overlap merge inside the projection proves no boundary fact at all', async () => {

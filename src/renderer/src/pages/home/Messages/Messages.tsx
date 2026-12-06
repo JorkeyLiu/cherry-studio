@@ -128,7 +128,7 @@ import {
   selectLoadedMessagesForTopic,
   selectReferenceSourceNames
 } from '@renderer/store/newMessage'
-import { type ResidentWindowCompleteness, selectTopicWindowCompleteness } from '@renderer/store/residentRegistry'
+import { publishWindowBoundary, selectRouteWindowBoundary } from '@renderer/store/residentRegistry'
 import { requireIdsMutableForRoute, selectRouteCapability } from '@renderer/store/routeAnswerGroup'
 import {
   type DeferredRouteWindowReceipt,
@@ -159,6 +159,7 @@ import { isTextLikeBlock } from '@renderer/utils/messageUtils/is'
 import type { CommittedChromeProjection } from '@renderer/utils/routeCommittedChrome'
 import { runTopicWindowRead } from '@renderer/utils/windowReadQueue'
 import type {
+  FetchMessagesWindowMeta,
   FetchMessagesWindowRequest,
   FetchMessagesWindowResponse,
   FetchMessagesWindowStructure,
@@ -235,7 +236,9 @@ import {
   isLoadedRouteCurrent,
   isTopRestoreNotFoundError,
   isTopStableCommittable,
+  localWindowAuthority,
   markLoadedRouteFailed,
+  readWindowAuthority,
   windowIdentityKey,
   type WindowTransitionAuthority
 } from './messageWindow'
@@ -795,6 +798,32 @@ export const suspendKeeperForAppendedTailBottom = (controller: RouteViewportCont
     return controller.beginSendBottom(target)
   } catch {
     return false
+  }
+}
+
+/**
+ * Publish the boundary of a route window read that was just committed.
+ *
+ * A deferred route read publishes no projection itself, so its commit site
+ * publishes the read's own declaration (route + route generation + first/last
+ * row) next to the rebase it commits. One writer for every Main window read
+ * keeps the retained boundary describing the displayed route instead of the
+ * route that happened to read last, so first-load assembly never inherits
+ * another route's paging end and needs no later repair.
+ */
+const publishCommittedRouteWindowBoundary = (
+  dispatch: (action: unknown) => unknown,
+  topicId: string,
+  route: string | null,
+  responseWindow: FetchMessagesWindowMeta | null | undefined,
+  routeGeneration?: number
+): void => {
+  if (!responseWindow) return
+  try {
+    dispatch(publishWindowBoundary({ topicId, route, routeGeneration, window: responseWindow }))
+  } catch {
+    // fail-closed: the projection commit already landed; the boundary record
+    // stays at its previous value and is repaired by the next committed read.
   }
 }
 /**
@@ -3388,16 +3417,33 @@ const Messages = ({
     // next reconcilation.
 
     try {
-      // Scenario 1: First load — authoritative completeness retained from the
-      // last validated window publication for this topic (projection-owned
-      // resident-registry metadata, read from the same state that carries the
-      // loaded projection; never a whole-topic claim, never the viewport window).
+      // Scenario 1: First load — the read boundary retained for the DISPLAYED
+      // route (projection-owned resident-registry metadata, read from the same
+      // state that carries the loaded projection; never a whole-topic claim,
+      // never the viewport window).
+      //
+      // The record is usable only for the route (and route generation) the read
+      // addressed: after a route change without a re-publish, another route's
+      // boundary is not a paging end for this projection. Endpoint
+      // correspondence rides the record's own first/last row, so the transition
+      // applies each flag only on the projection edge that read declared.
       if (!viewportStateRef.current.window?.displayMessages.length) {
-        const completeness = selectTopicWindowCompleteness(store.getState(), topic.id)
-        const authoritative: ResidentWindowCompleteness | undefined =
-          completeness !== undefined
-            ? { hasMoreBefore: completeness.hasMoreBefore, hasMoreAfter: completeness.hasMoreAfter }
-            : undefined
+        const boundaryRecord = selectRouteWindowBoundary(
+          store.getState(),
+          topic.id,
+          routeRef.current ?? null,
+          captureRouteGeneration(() => store.getState(), topic.id)
+        )
+        // The retained record is a caller-derived declaration, not a read fact:
+        // its rows are the projection boundary the flags were recorded on.
+        const authoritative: WindowTransitionAuthority | undefined = boundaryRecord
+          ? localWindowAuthority({
+              hasMoreBefore: boundaryRecord.hasMoreBefore,
+              hasMoreAfter: boundaryRecord.hasMoreAfter,
+              oldestMessageId: boundaryRecord.oldestMessageId,
+              newestMessageId: boundaryRecord.newestMessageId
+            })
+          : undefined
         const initialTransition = applyWindowTransition({
           kind: 'initial',
           messages,
@@ -5137,15 +5183,16 @@ const Messages = ({
               loadRouteMessagesThunk(topicIdAtCreate, newRoute, { kind: 'latest' })
             )) as unknown as FetchMessagesWindowResponse | void
             if (topicIdRef.current !== topicIdAtCreate || routeRef.current !== newRoute) return true
-            let newRouteAuthoritative: { hasMoreBefore: boolean; hasMoreAfter: boolean } | undefined = undefined
+            let newRouteAuthoritative: WindowTransitionAuthority | undefined = undefined
             try {
               const loaded = (selectLoadedMessagesForTopic(store.getState(), topicIdAtCreate) ?? []) as Message[]
               if (loaded.length > 0) {
-                const authoritative = routeWindow?.window
-                  ? {
-                      hasMoreBefore: routeWindow.window.hasMoreBefore,
-                      hasMoreAfter: routeWindow.window.hasMoreAfter
-                    }
+                // The read's own declaration, carrying the rows it declared:
+                // applied through the same edge-scoping gate as every other
+                // authority source, so a tail that changed since the read never
+                // borrows this read's paging end.
+                const authoritative: WindowTransitionAuthority | undefined = routeWindow?.window
+                  ? readWindowAuthority(routeWindow.window)
                   : undefined
                 newRouteAuthoritative = authoritative
                 const landingTransition = applyWindowTransition({
@@ -5193,11 +5240,13 @@ const Messages = ({
             if (topicIdRef.current === topicIdAtCreate && routeRef.current === newRoute) {
               // The explicit bottom navigate above rebuilds its window via the
               // generic navigation path (derived flags only) and would discard
-              // the authoritative paging flags just published. Re-assert the
-              // latest authority response's hasMoreBefore/After over the same
-              // tail so genuine oldest-edge load-more can fire. Same
-              // displayMessages identity (tail), flags only; stale guards above
-              // already ensure route currency.
+              // the authoritative paging flags just published. This is a
+              // navigation re-assert, not a read: re-declare the same read's
+              // declaration (its flags AND the rows it declared) through the
+              // shared edge-scoping gate, so a tail that changed in between
+              // keeps derived traversal instead of borrowing this read's end.
+              // Same displayMessages identity (tail), flags only; stale guards
+              // above already ensure route currency.
               try {
                 if (newRouteAuthoritative) {
                   const reloaded = (selectLoadedMessagesForTopic(store.getState(), topicIdAtCreate) ?? []) as Message[]
@@ -6169,7 +6218,7 @@ const Messages = ({
               messages: acceptedMessages,
               currentWindow: windowAtCommit,
               additionalGroupCount: LOAD_MORE_COUNT,
-              responseWindow: response.window,
+              responseWindow: readWindowAuthority(response.window),
               retainMessageId: precommit?.messageId ?? null
             })
             const transition =
@@ -8391,6 +8440,17 @@ const Messages = ({
             reference: deferredReference ?? null
           })
         )
+        // Same batch as the projection: the read's own boundary record (route +
+        // generation + the rows this read declared), so the retained boundary
+        // describes the route this commit displayed — never the outgoing route
+        // that happened to read last. Same rule as the top/deletion commits.
+        publishCommittedRouteWindowBoundary(
+          dispatch,
+          topicIdAtStart,
+          branchId,
+          deferredReceipt?.response.window,
+          deferredReceipt?.routeGeneration
+        )
         // Accept the same receipt's structure AFTER the joint publication is
         // dispatched, so the owner rebaselines catalog/reference from committed
         // store state; still inside onPublish before window/apply.
@@ -8407,12 +8467,7 @@ const Messages = ({
         // due to deferPublish) so target viewport build is deterministic.
         const loaded = deferredMessages
         const routeWindow = deferredReceipt !== null ? deferredReceipt.response : null
-        const authoritative = routeWindow
-          ? {
-              hasMoreBefore: routeWindow.window.hasMoreBefore,
-              hasMoreAfter: routeWindow.window.hasMoreAfter
-            }
-          : undefined
+        const authoritative = routeWindow ? readWindowAuthority(routeWindow.window) : undefined
         const dividerRestore = applyWindowTransition({
           kind: 'restore',
           loaded,
@@ -8478,7 +8533,10 @@ const Messages = ({
                     targetId: anchorMessageId,
                     older: unionForkGroupIndex + 1,
                     newer: unionModel.groups.length - unionForkGroupIndex - 1,
-                    authoritative: { hasMoreBefore: visiblePlan.hasMoreBefore, hasMoreAfter: visiblePlan.hasMoreAfter }
+                    authoritative: localWindowAuthority({
+                      hasMoreBefore: visiblePlan.hasMoreBefore,
+                      hasMoreAfter: visiblePlan.hasMoreAfter
+                    })
                   })
                   const unionWindow = unionTransition.kind === 'window' ? unionTransition.window : null
                   // Fail-closed union gate: the built visible window must
@@ -8851,10 +8909,7 @@ const Messages = ({
           kind: 'latest',
           messages: deletionJoint.messages,
           budget: displayCount,
-          authoritative: {
-            hasMoreBefore: deletionReceipt.response.window.hasMoreBefore,
-            hasMoreAfter: deletionReceipt.response.window.hasMoreAfter
-          }
+          authoritative: readWindowAuthority(deletionReceipt.response.window)
         })
         if (latestTransition.kind !== 'window') return
         const latestWindow = latestTransition.window
@@ -8876,6 +8931,14 @@ const Messages = ({
               mutableMessageIds: [...deletionJoint.mutableMessageIds],
               reference: deletionJoint.reference ?? null
             })
+          )
+          // Same batch as the projection: the read's own boundary record.
+          publishCommittedRouteWindowBoundary(
+            dispatch,
+            topicIdAtEffect,
+            routeAtEffect,
+            deletionReceipt?.response.window,
+            deletionReceipt?.routeGeneration
           )
           acceptCommittedStructure(
             topicIdAtEffect,
@@ -9806,7 +9869,9 @@ const Messages = ({
             kind: 'latest',
             messages: [],
             budget: 1,
-            authoritative: { hasMoreBefore: false, hasMoreAfter: false }
+            // Synthetic local clear: there was no read, so this claims no read
+            // fact — it only says the (now empty) display has no page either way.
+            authoritative: localWindowAuthority({ hasMoreBefore: false, hasMoreAfter: false })
           })
           const emptyWindow = emptyTransition.kind === 'window' ? emptyTransition.window : null
           if (!emptyWindow) throw new Error('empty route window')
@@ -9863,6 +9928,16 @@ const Messages = ({
             mutableMessageIds: [...topJoint.mutableMessageIds],
             reference: topJoint.reference ?? null
           })
+        )
+        // The committed read's boundary rides the same sync batch as its
+        // projection, so the retained record stays this route's own read fact
+        // (route + generation + the rows the read declared).
+        publishCommittedRouteWindowBoundary(
+          dispatch,
+          topicIdAtEffect,
+          routeAtEffect,
+          topReceipt?.response.window,
+          topReceipt?.routeGeneration
         )
         acceptCommittedStructure(
           topicIdAtEffect,
@@ -9921,10 +9996,7 @@ const Messages = ({
           return
         }
         const anchor = routeSavedRowAnchor ?? null
-        const authoritative = {
-          hasMoreBefore: topReceipt.response.window.hasMoreBefore,
-          hasMoreAfter: topReceipt.response.window.hasMoreAfter
-        }
+        const authoritative: WindowTransitionAuthority = readWindowAuthority(topReceipt.response.window)
         const restoreTransition = applyWindowTransition({
           kind: 'restore',
           loaded,
@@ -10013,7 +10085,10 @@ const Messages = ({
                       targetId: routeSavedRowAnchor,
                       older: unionAnchorGroupIndex + 1,
                       newer: unionModel.groups.length - unionAnchorGroupIndex - 1,
-                      authoritative: { hasMoreBefore: topPlan.hasMoreBefore, hasMoreAfter: topPlan.hasMoreAfter }
+                      authoritative: localWindowAuthority({
+                        hasMoreBefore: topPlan.hasMoreBefore,
+                        hasMoreAfter: topPlan.hasMoreAfter
+                      })
                     })
                     const unionWindow = unionTransition.kind === 'window' ? unionTransition.window : null
                     const unionExact =

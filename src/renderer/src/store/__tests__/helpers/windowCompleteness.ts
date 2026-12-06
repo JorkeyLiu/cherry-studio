@@ -3,16 +3,17 @@
  *
  * There is no test-only writer and no test-only global map: priming establishes
  * the metadata exactly as production does — `bumpGeneration` then
- * `publishResidentComplete` on the store under test — and verification reads
- * the real selector. The publication re-uses the messages/segments the state
- * already holds, so priming contributes only the resident-registry entry and
- * its boundary metadata (the joint publication is what establishes both).
+ * `publishResidentComplete` on the store under test — and verification reads the
+ * retained record those publications leave in registry state. The publication
+ * re-uses the messages/segments the state already holds, so priming contributes
+ * only the resident-registry entry and its boundary metadata (the joint
+ * publication is what establishes both).
  */
 import store from '@renderer/store'
 import {
   bumpGeneration,
   publishResidentComplete,
-  selectTopicWindowCompleteness
+  type ResidentWindowCompleteness
 } from '@renderer/store/residentRegistry'
 import type { FetchMessagesWindowResponse } from '@shared/chatDb'
 
@@ -28,9 +29,20 @@ export interface WindowBoundary {
 
 const defaultStore: StoreLike = store
 
-/** Real selector read; `undefined` = no window publication retained for this topic. */
-export function selectWindowBoundary(topicId: string, target: StoreLike = defaultStore): WindowBoundary | undefined {
-  return selectTopicWindowCompleteness(target.getState(), topicId)
+/**
+ * Boundary read straight from the registry state.
+ *
+ * The production read is route-scoped (`selectRouteWindowBoundary`: a record
+ * only counts for the same route and generation), so this helper deliberately
+ * does not re-expose a route-blind selector — it returns the retained record the
+ * assertions are about, identity included. `undefined` = no window publication
+ * retained.
+ */
+export function selectWindowBoundary(
+  topicId: string,
+  target: StoreLike = defaultStore
+): ResidentWindowCompleteness | undefined {
+  return target.getState()?.residentRegistry?.entries?.[topicId]?.windowCompleteness
 }
 
 /**

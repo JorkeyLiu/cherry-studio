@@ -1,4 +1,5 @@
 import type { Message } from '@renderer/types/newMessage'
+import type { FetchMessagesWindowMeta } from '@shared/chatDb'
 
 import {
   createMessageViewportGroupModel,
@@ -62,6 +63,14 @@ export interface MessageWindow {
   /** Authoritative completeness from validated Main window, retained for pagination. */
   authoritativeHasMoreBefore?: boolean
   authoritativeHasMoreAfter?: boolean
+  /**
+   * Projection row the retained `authoritativeHasMoreBefore` / `...After` fact
+   * was declared on. A derived window may carry the fact only while the same
+   * row is still that edge of the projection it is derived from; an absent
+   * row keeps the historic verbatim carry (no provenance recorded).
+   */
+  authoritativeOldestMessageId?: string
+  authoritativeNewestMessageId?: string
   /**
    * Renderer-local bounded viewport observability (B-06 calibration, disposable).
    * Lightweight metadata for testing/observability without logging subsystem.
@@ -134,7 +143,7 @@ const createWindowFromRange = (
   range: MessageGroupRange | null,
   groupCapacity: number,
   edge: MessageWindow['edge'],
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean },
+  authoritative?: WindowTransitionAuthority,
   observability?: MessageWindow['boundedViewportObservability']
 ): MessageWindow => {
   const boundedCapacity = clampViewportCapacity(groupCapacity)
@@ -175,13 +184,39 @@ const createWindowFromRange = (
   const groups = model.groups.slice(oldestGroupIndex, newestGroupIndex + 1)
   const chronologicalMessages = groups.flatMap((group) => group.messages)
 
+  // One edge-scoping gate for every construction: a declared flag is applied
+  // only on the projection boundary row it was declared on.
+  // - A read declaration (`provenance: 'read'`) names its rows and is scoped
+  //   strictly: a read that returned no row (`'read-empty'`) names none, so it
+  //   states nothing about a non-empty projection (fail-closed, never pinned).
+  // - A caller/local declaration describes the range the caller is building,
+  //   so its flags are pinned to this projection's own boundary row; that is
+  //   the historic compatibility contract and it claims no read provenance.
+  // Either way a row that is no longer this projection's boundary is unknown
+  // here — never a paging end for rows the declaration never spoke about.
+  const projectionOldestId = model.groups[0]?.messages[0]?.id
+  const projectionNewestId = model.groups.at(-1)?.messages.at(-1)?.id
+  const readDeclared = authoritative?.provenance === 'read' || authoritative?.provenance === 'read-empty'
+  const scopedHasMoreBefore = boundaryScopedFlag(
+    projectionOldestId,
+    authoritative?.oldestMessageId,
+    authoritative?.hasMoreBefore,
+    readDeclared
+  )
+  const scopedHasMoreAfter = boundaryScopedFlag(
+    projectionNewestId,
+    authoritative?.newestMessageId,
+    authoritative?.hasMoreAfter,
+    readDeclared
+  )
+
   // Authoritative-defined precedence when no bounded trim occurred: explicit false is preserved.
   // When bounded trimming creates a traversable local edge, derived true may surface only on the trimmed edge.
   const derivedHasMoreOlder = oldestGroupIndex > 0
   const derivedHasMoreNewer = newestGroupIndex < model.groups.length - 1
   const hasMoreOlder = (() => {
-    if (authoritative?.hasMoreBefore === true) return true
-    if (authoritative?.hasMoreBefore === false) {
+    if (scopedHasMoreBefore === true) return true
+    if (scopedHasMoreBefore === false) {
       return observability?.didTrim === true && observability?.trimmedEdge === 'older' && derivedHasMoreOlder
         ? true
         : false
@@ -189,8 +224,8 @@ const createWindowFromRange = (
     return derivedHasMoreOlder
   })()
   const hasMoreNewer = (() => {
-    if (authoritative?.hasMoreAfter === true) return true
-    if (authoritative?.hasMoreAfter === false) {
+    if (scopedHasMoreAfter === true) return true
+    if (scopedHasMoreAfter === false) {
       return observability?.didTrim === true && observability?.trimmedEdge === 'newer' && derivedHasMoreNewer
         ? true
         : false
@@ -209,8 +244,10 @@ const createWindowFromRange = (
     hasMoreNewer,
     oldestMessageId: chronologicalMessages[0]?.id,
     newestMessageId: chronologicalMessages.at(-1)?.id,
-    authoritativeHasMoreBefore: authoritative?.hasMoreBefore,
-    authoritativeHasMoreAfter: authoritative?.hasMoreAfter,
+    authoritativeHasMoreBefore: scopedHasMoreBefore,
+    authoritativeHasMoreAfter: scopedHasMoreAfter,
+    authoritativeOldestMessageId: scopedHasMoreBefore === undefined ? undefined : projectionOldestId,
+    authoritativeNewestMessageId: scopedHasMoreAfter === undefined ? undefined : projectionNewestId,
     boundedViewportObservability: observability ?? buildObservability(false, 0, null)
   }
 }
@@ -237,7 +274,7 @@ const createWindowFromRange = (
 const createLatestWindowFromModel = (
   model: MessageViewportGroupModel,
   groupCapacity: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+  authoritative?: WindowTransitionAuthority
 ): MessageWindow => {
   const rawCapacity = Math.max(0, groupCapacity)
   const boundedCapacity = clampViewportCapacity(rawCapacity)
@@ -271,7 +308,7 @@ const createLatestWindowFromModel = (
 export const createLatestMessageWindow = (
   messages: Message[],
   groupCapacity: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+  authoritative?: WindowTransitionAuthority
 ): MessageWindow => createLatestWindowFromModel(createMessageViewportGroupModel(messages), groupCapacity, authoritative)
 
 /**
@@ -281,7 +318,7 @@ export const createLatestMessageWindow = (
 export const createOldestMessageWindow = (
   messages: Message[],
   groupCapacity: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+  authoritative?: WindowTransitionAuthority
 ): MessageWindow => {
   const model = createMessageViewportGroupModel(messages)
   const rawCapacity = Math.max(0, groupCapacity)
@@ -302,34 +339,87 @@ export const createOldestMessageWindow = (
 }
 
 /**
- * One completeness flag, valid only for the projection boundary edge it was
+ * One completeness flag, valid only for the projection boundary row it was
  * declared for.
  *
- * A Main `hasMoreBefore`/`hasMoreAfter` flag describes the edge of the window
- * that was read, and that is the same fact as the resident projection's
- * boundary only when the edge row IS the projection's own boundary row.
- * Applied to a window whose edge sits inside the resident projection the flag
- * would describe an unrelated, narrower range: `false` hides resident rows the
- * route provably still holds, and `true` claims a page the authority never
- * declared. Edge identity is therefore the whole test, and both authority
- * sources (a fresh read and a committed window) pass through this one gate.
+ * A `hasMoreBefore`/`hasMoreAfter` flag describes one edge of the window that
+ * was read, and that is the same fact as this projection's boundary only when
+ * the declared row IS this projection's own boundary row. Applied to a
+ * projection whose boundary row differs, the flag would describe an unrelated,
+ * narrower range: `false` hides resident rows the route provably still holds,
+ * and `true` claims a page nobody declared. Edge identity is therefore the
+ * whole test.
+ *
+ * `readDeclared` selects the read rule: a Main read declaration names its rows
+ * and is never pinned — a read that named no row for this projection states
+ * nothing here. A caller/local declaration describes the range its caller is
+ * building, so it is pinned to this projection's boundary (compatibility), and
+ * that is recorded as the row the resulting window's flag applies to.
  */
 const boundaryScopedFlag = (
   edgeRowId: string | undefined,
   boundaryRowId: string | undefined,
-  flag: boolean | undefined
-): boolean | undefined => (edgeRowId !== undefined && edgeRowId === boundaryRowId ? flag : undefined)
+  flag: boolean | undefined,
+  readDeclared = false
+): boolean | undefined => {
+  const declaredRow = boundaryRowId ?? (readDeclared ? undefined : edgeRowId)
+  return edgeRowId !== undefined && declaredRow !== undefined && edgeRowId === declaredRow ? flag : undefined
+}
 
 const boundaryScopedAuthority = (
   oldestEdgeRowId: string | undefined,
   newestEdgeRowId: string | undefined,
   messages: readonly Message[],
-  authoritative: { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined
-): { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined => {
+  authoritative: WindowTransitionAuthority | undefined
+): WindowTransitionAuthority | undefined => {
   if (!authoritative) return undefined
   const hasMoreBefore = boundaryScopedFlag(oldestEdgeRowId, messages[0]?.id, authoritative.hasMoreBefore)
   const hasMoreAfter = boundaryScopedFlag(newestEdgeRowId, messages.at(-1)?.id, authoritative.hasMoreAfter)
-  return hasMoreBefore === undefined && hasMoreAfter === undefined ? undefined : { hasMoreBefore, hasMoreAfter }
+  return hasMoreBefore === undefined && hasMoreAfter === undefined
+    ? undefined
+    : localWindowAuthority({ hasMoreBefore, hasMoreAfter })
+}
+
+/**
+ * A committed window's retained completeness as a declaration, carrying the
+ * projection boundary row each flag was recorded on. A window records that row
+ * whenever it applied a flag (a read row that matched, or a caller declaration
+ * pinned to the range being built), so the retained declaration names its rows
+ * and is scoped on the way back in. An absent row is not "verbatim by default":
+ * it means the fact was never established for an edge (an empty projection, or
+ * a read fact dropped because its row was no longer this projection's
+ * boundary), and it stays unknown rather than being re-pinned.
+ */
+const retainedAuthorityDeclaration = (window: MessageWindow): WindowTransitionAuthority | undefined => {
+  if (window.authoritativeHasMoreBefore === undefined && window.authoritativeHasMoreAfter === undefined) {
+    return undefined
+  }
+  return localWindowAuthority({
+    hasMoreBefore: window.authoritativeHasMoreBefore,
+    hasMoreAfter: window.authoritativeHasMoreAfter,
+    oldestMessageId: window.authoritativeOldestMessageId,
+    newestMessageId: window.authoritativeNewestMessageId
+  })
+}
+
+/**
+ * One composition for every derived window: a fresh declaration (`primary`)
+ * wins per edge, the committed window's retained declaration (`fallback`) fills
+ * the other edge, and each edge keeps its own declaring row. Mixing rows would
+ * let one edge's fact speak for the other edge's projection. The result is a
+ * composed caller declaration: each edge keeps its own provenance row, and no
+ * edge is re-pinned when its row is absent.
+ */
+const overlayAuthority = (
+  primary: WindowTransitionAuthority | undefined,
+  fallback: WindowTransitionAuthority | undefined
+): WindowTransitionAuthority | undefined => {
+  const hasMoreBefore = primary?.hasMoreBefore ?? fallback?.hasMoreBefore
+  const hasMoreAfter = primary?.hasMoreAfter ?? fallback?.hasMoreAfter
+  if (hasMoreBefore === undefined && hasMoreAfter === undefined) return undefined
+  const oldestMessageId = primary?.hasMoreBefore !== undefined ? primary.oldestMessageId : fallback?.oldestMessageId
+  const newestMessageId = primary?.hasMoreAfter !== undefined ? primary.newestMessageId : fallback?.newestMessageId
+  return localWindowAuthority({ hasMoreBefore, hasMoreAfter, oldestMessageId, newestMessageId })
 }
 
 /**
@@ -344,7 +434,7 @@ const createTargetWindowFromModel = (
   targetMessageId: string,
   visuallyOlderGroupCount: number,
   visuallyNewerGroupCount: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean },
+  authoritative?: WindowTransitionAuthority,
   boundaryScoped = false
 ): MessageWindow => {
   const rawCapacity = Math.max(0, visuallyOlderGroupCount) + 1 + Math.max(0, visuallyNewerGroupCount)
@@ -397,7 +487,7 @@ export const createTargetMessageWindow = (
   targetMessageId: string,
   visuallyOlderGroupCount: number,
   visuallyNewerGroupCount: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+  authoritative?: WindowTransitionAuthority
 ): MessageWindow =>
   createTargetWindowFromModel(
     createMessageViewportGroupModel(messages),
@@ -424,7 +514,7 @@ export const createNavigationTargetMessageWindow = (
   targetMessageId: string,
   visuallyOlderGroupCount: number,
   visuallyNewerGroupCount: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+  authoritative?: WindowTransitionAuthority
 ): MessageWindow =>
   createTargetWindowFromModel(
     createMessageViewportGroupModel(messages),
@@ -550,7 +640,7 @@ type PaginationGroupModelProvider = () => MessageViewportGroupModel
 const expandOlderWindowInternal = (
   currentWindow: MessageWindow,
   additionalGroupCount: number,
-  authoritative: { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined,
+  authoritative: WindowTransitionAuthority | undefined,
   options: MessageWindowExpansionOptions | undefined,
   getGroupModel: PaginationGroupModelProvider
 ): { window: MessageWindow; paged: boolean } => {
@@ -562,12 +652,10 @@ const expandOlderWindowInternal = (
       ? null
       : getRangeFromDisplayMessages(getGroupModel(), currentWindow.displayMessages)
   if (!currentRange) {
-    const fallbackAuth = {
-      hasMoreBefore: authoritative?.hasMoreBefore ?? currentWindow.authoritativeHasMoreBefore,
-      hasMoreAfter: authoritative?.hasMoreAfter ?? currentWindow.authoritativeHasMoreAfter
-    }
-    const cleanAuth =
-      fallbackAuth.hasMoreBefore === undefined && fallbackAuth.hasMoreAfter === undefined ? undefined : fallbackAuth
+    // Retained boundary + this read's declaration, each edge scoped to the row
+    // it was declared on (one composition, no verbatim copy across a changed
+    // projection).
+    const cleanAuth = overlayAuthority(authoritative, retainedAuthorityDeclaration(currentWindow))
     // The committed rows do not resolve in the loaded projection, so the
     // requested older page cannot be produced: this is a newest-capacity
     // rebuild, explicitly NOT a paged range.
@@ -575,12 +663,7 @@ const expandOlderWindowInternal = (
   }
 
   const addedCount = Math.max(0, additionalGroupCount)
-  const effectiveAuth = {
-    hasMoreBefore: authoritative?.hasMoreBefore ?? currentWindow.authoritativeHasMoreBefore,
-    hasMoreAfter: authoritative?.hasMoreAfter ?? currentWindow.authoritativeHasMoreAfter
-  }
-  const cleanAuth =
-    effectiveAuth.hasMoreBefore === undefined && effectiveAuth.hasMoreAfter === undefined ? undefined : effectiveAuth
+  const cleanAuth = overlayAuthority(authoritative, retainedAuthorityDeclaration(currentWindow))
   const calibrationDefault = MESSAGE_WINDOW_VIEWPORT_CAPACITY_CALIBRATION_DEFAULT
   const desiredOldest = Math.max(0, currentRange.oldestGroupIndex - addedCount)
   const provisionalOldest = desiredOldest
@@ -644,7 +727,7 @@ const expandOlderWindow = (
   messages: Message[],
   currentWindow: MessageWindow,
   additionalGroupCount: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean },
+  authoritative?: WindowTransitionAuthority,
   options?: MessageWindowExpansionOptions
 ): { window: MessageWindow; paged: boolean } => {
   let groupModel: MessageViewportGroupModel | null = null
@@ -668,14 +751,14 @@ export const expandMessageWindowOlder = (
   messages: Message[],
   currentWindow: MessageWindow,
   additionalGroupCount: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean },
+  authoritative?: WindowTransitionAuthority,
   options?: MessageWindowExpansionOptions
 ): MessageWindow => expandOlderWindow(messages, currentWindow, additionalGroupCount, authoritative, options).window
 
 const expandMessageWindowNewerInternal = (
   currentWindow: MessageWindow,
   additionalGroupCount: number,
-  authoritative: { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined,
+  authoritative: WindowTransitionAuthority | undefined,
   options: MessageWindowExpansionOptions | undefined,
   getGroupModel: PaginationGroupModelProvider
 ): MessageWindow => {
@@ -687,22 +770,15 @@ const expandMessageWindowNewerInternal = (
       ? null
       : getRangeFromDisplayMessages(getGroupModel(), currentWindow.displayMessages)
   if (!currentRange) {
-    const fallbackAuth = {
-      hasMoreBefore: authoritative?.hasMoreBefore ?? currentWindow.authoritativeHasMoreBefore,
-      hasMoreAfter: authoritative?.hasMoreAfter ?? currentWindow.authoritativeHasMoreAfter
-    }
-    const cleanAuth =
-      fallbackAuth.hasMoreBefore === undefined && fallbackAuth.hasMoreAfter === undefined ? undefined : fallbackAuth
+    // Retained boundary + this read's declaration, each edge scoped to the row
+    // it was declared on (one composition, no verbatim copy across a changed
+    // projection).
+    const cleanAuth = overlayAuthority(authoritative, retainedAuthorityDeclaration(currentWindow))
     return createLatestWindowFromModel(getGroupModel(), additionalGroupCount, cleanAuth)
   }
 
   const addedCount = Math.max(0, additionalGroupCount)
-  const effectiveAuth = {
-    hasMoreBefore: authoritative?.hasMoreBefore ?? currentWindow.authoritativeHasMoreBefore,
-    hasMoreAfter: authoritative?.hasMoreAfter ?? currentWindow.authoritativeHasMoreAfter
-  }
-  const cleanAuth =
-    effectiveAuth.hasMoreBefore === undefined && effectiveAuth.hasMoreAfter === undefined ? undefined : effectiveAuth
+  const cleanAuth = overlayAuthority(authoritative, retainedAuthorityDeclaration(currentWindow))
   const calibrationDefault = MESSAGE_WINDOW_VIEWPORT_CAPACITY_CALIBRATION_DEFAULT
   const desiredNewest = Math.min(getGroupModel().groups.length - 1, currentRange.newestGroupIndex + addedCount)
   const provisionalOldest = currentRange.oldestGroupIndex
@@ -763,7 +839,7 @@ export const expandMessageWindowNewer = (
   messages: Message[],
   currentWindow: MessageWindow,
   additionalGroupCount: number,
-  authoritative?: { hasMoreBefore?: boolean; hasMoreAfter?: boolean },
+  authoritative?: WindowTransitionAuthority,
   options?: MessageWindowExpansionOptions
 ): MessageWindow => {
   let groupModel: MessageViewportGroupModel | null = null
@@ -890,7 +966,7 @@ export const canAdvancePaginationWindow = (input: PaginationWindowGuardInput): P
  */
 export interface PaginationWindowTransitionInput extends PaginationWindowGuardInput {
   /** Completeness flags of the validated Main response window. */
-  responseWindow: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+  responseWindow: WindowTransitionAuthority
 }
 
 export type PaginationWindowTransition =
@@ -915,13 +991,31 @@ export const derivePaginationWindow = (input: PaginationWindowTransitionInput): 
   // resolved in the loaded projection). Only the former may carry the committed
   // target marker; a rebuilt latest range is not a browsing target and must keep
   // following the latest groups.
+  // Both edges travel with their own declaring row: the loaded page edge is the
+  // read's own row (the read declaration names it), the untouched edge is this
+  // projection's boundary row. Composing them keeps each edge scoped on its own
+  // row, so a page whose rows no longer are this projection's boundary keeps
+  // derived traversal instead of borrowing the read's end.
+  const projectionOldestId = input.messages[0]?.id
+  const projectionNewestId = input.messages.at(-1)?.id
+  // Only a read that named rows contributes a declared row. A row-less
+  // (`read-empty`) or caller-local declaration carries no read endpoint, so the
+  // constructor pins it to the range being built (documented local compat) and
+  // no read fact is invented for it.
+  const declaredOldestId = responseWindow.provenance === 'read' ? responseWindow.oldestMessageId : undefined
+  const declaredNewestId = responseWindow.provenance === 'read' ? responseWindow.newestMessageId : undefined
   let window: MessageWindow
   let olderPaged = false
   if (direction === 'older') {
     const expansion = expandOlderWindowInternal(
       currentWindow,
       additionalGroupCount,
-      { hasMoreBefore: responseWindow.hasMoreBefore, hasMoreAfter: currentWindow.hasMoreNewer },
+      localWindowAuthority({
+        hasMoreBefore: responseWindow.hasMoreBefore,
+        oldestMessageId: declaredOldestId,
+        hasMoreAfter: currentWindow.hasMoreNewer,
+        newestMessageId: projectionNewestId
+      }),
       options,
       getGroupModel
     )
@@ -931,7 +1025,12 @@ export const derivePaginationWindow = (input: PaginationWindowTransitionInput): 
     window = expandMessageWindowNewerInternal(
       currentWindow,
       additionalGroupCount,
-      { hasMoreBefore: currentWindow.hasMoreOlder, hasMoreAfter: responseWindow.hasMoreAfter },
+      localWindowAuthority({
+        hasMoreBefore: currentWindow.hasMoreOlder,
+        oldestMessageId: projectionOldestId,
+        hasMoreAfter: responseWindow.hasMoreAfter,
+        newestMessageId: declaredNewestId
+      }),
       options,
       getGroupModel
     )
@@ -1122,7 +1221,7 @@ const expandParkedTailWindow = (
   previousMessages: Message[],
   currentWindow: MessageWindow,
   capacity: number,
-  cleanAuth: { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined
+  cleanAuth: WindowTransitionAuthority | undefined
 ): MessageWindow | null => {
   if (!isPureTailAppend(messages, previousMessages)) return null
   const previousTailId = previousMessages.at(-1)?.id ?? null
@@ -1320,14 +1419,9 @@ const reconcileInternal = (
   if (refreshed) return { window: refreshed, followsAppendedTail: false }
   const rawCapacity = currentWindow.groupCapacity
   const capacity = clampViewportCapacity(rawCapacity)
-  const auth =
-    currentWindow.authoritativeHasMoreBefore !== undefined || currentWindow.authoritativeHasMoreAfter !== undefined
-      ? {
-          hasMoreBefore: currentWindow.authoritativeHasMoreBefore,
-          hasMoreAfter: currentWindow.authoritativeHasMoreAfter
-        }
-      : undefined
-  const cleanAuth = auth?.hasMoreBefore === undefined && auth?.hasMoreAfter === undefined ? undefined : auth
+  // Retained boundary as an edge-scoped declaration: a flag survives only while
+  // the derived projection still starts/ends on the row it was declared on.
+  const cleanAuth = retainedAuthorityDeclaration(currentWindow)
   const boundedCapacity = clampViewportCapacity(capacity)
   // ONE group model per reconcile, built on first use only: both derivations
   // resolve their range against it and a zero-capacity window never needs it.
@@ -1569,14 +1663,9 @@ const appendTailWindow = (
   options?: MessageWindowExpansionOptions
 ): ReconciledWindowOutcome => {
   const model = createMessageViewportGroupModel(messages)
-  const auth =
-    currentWindow.authoritativeHasMoreBefore !== undefined || currentWindow.authoritativeHasMoreAfter !== undefined
-      ? {
-          hasMoreBefore: currentWindow.authoritativeHasMoreBefore,
-          hasMoreAfter: currentWindow.authoritativeHasMoreAfter
-        }
-      : undefined
-  const cleanAuth = auth?.hasMoreBefore === undefined && auth?.hasMoreAfter === undefined ? undefined : auth
+  // Retained boundary as an edge-scoped declaration: a flag survives only while
+  // the derived projection still starts/ends on the row it was declared on.
+  const cleanAuth = retainedAuthorityDeclaration(currentWindow)
   const capacity = clampViewportCapacity(currentWindow.groupCapacity)
   const fallback = (): ReconciledWindowOutcome => ({
     window: createLatestWindowFromModel(model, capacity, cleanAuth),
@@ -1701,7 +1790,7 @@ export function projectMergedWindowAuthority(
   merged: readonly Message[],
   incoming: readonly { id: string }[],
   windowMeta: { hasMoreBefore: boolean; hasMoreAfter: boolean }
-): { hasMoreBefore?: boolean; hasMoreAfter?: boolean } | undefined {
+): WindowTransitionAuthority | undefined {
   return boundaryScopedAuthority(incoming[0]?.id, incoming.at(-1)?.id, merged, windowMeta)
 }
 /**
@@ -2165,15 +2254,14 @@ export function chooseTopFirstPositionPlan(input: {
 export function buildRouteViewport(
   loaded: readonly Message[],
   anchorCandidates: readonly (string | null | undefined)[],
-  authoritative: { hasMoreBefore: boolean; hasMoreAfter: boolean } | undefined,
+  authoritative: WindowTransitionAuthority | undefined,
   visuallyOlderGroupCount: number,
   visuallyNewerGroupCount: number
 ): { window: MessageWindow | null; empty: boolean } {
   if (loaded.length === 0) {
-    const emptyWindow = createLatestMessageWindow([], 1, {
-      hasMoreBefore: authoritative?.hasMoreBefore ?? false,
-      hasMoreAfter: authoritative?.hasMoreAfter ?? false
-    })
+    // The declaration travels unchanged: an empty projection is its only valid
+    // receiver, and the empty-range constructor applies the flags verbatim.
+    const emptyWindow = createLatestMessageWindow([], 1, authoritative)
     return { window: emptyWindow, empty: true }
   }
   const loadedIds = new Set(loaded.map((m) => m.id))
@@ -2208,12 +2296,105 @@ export function buildRouteViewport(
  *   `clampViewportCapacity`; pagination page size (20), navigation quotas
  *   (older 10 / newer 19) and the window-request clamp (1..100) live with
  *   their own callers and are passed through untouched.
- * - Group identity comes from the route (never the viewport); authority flags
- *   are carried verbatim, never derived from viewport geometry. The one
- *   exception is a navigation target (`boundaryScopedAuthority`), which applies
- *   a carried flag only on the projection boundary edge it was declared for.
+ * - Group identity comes from the route (never the viewport); an authority
+ *   flag is applied only on the projection boundary row it was declared for.
+ *   One declaration vocabulary covers three provenances, never merged:
+ *   `provenance: 'read'` is a Main window read's own declaration and always
+ *   names both rows it was declared on (the adapter is the only producer, so a
+ *   read declaration can never degrade into flags-only input); `'read-empty'`
+ *   is a Main read that returned no row, so it names none and is strictly not
+ *   applicable to a non-empty projection; `'local'`/absent is a caller
+ *   declaration derived from the loaded projection itself (retained window,
+ *   local rebase plan) — it describes the range the caller is building, so the
+ *   constructor pins it to that projection's own boundary row. No provenance is
+ *   invented in either direction: a local declaration is never recorded as a
+ *   Main read fact, and a read declaration whose row is no longer the
+ *   projection's boundary is unknown here, never a paging end
+ *   (`boundaryScopedAuthority` is the same rule for navigation reads).
  */
-export type WindowTransitionAuthority = { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+export type WindowTransitionAuthority =
+  | {
+      /** Main window read (`readWindowAuthority`): its own rows, always named. */
+      provenance: 'read'
+      hasMoreBefore: boolean
+      hasMoreAfter: boolean
+      /** The read's first row: the projection boundary `hasMoreBefore` speaks about. */
+      oldestMessageId: string
+      /** The read's last row: the projection boundary `hasMoreAfter` speaks about. */
+      newestMessageId: string
+    }
+  | {
+      /** Main window read that returned no row: only an empty projection can receive it. */
+      provenance: 'read-empty'
+      hasMoreBefore: boolean
+      hasMoreAfter: boolean
+      /**
+       * A read that returned no row names no row: declaring the property absent
+       * keeps the union's row read honest (`undefined`) instead of forcing every
+       * consumer to special-case this member.
+       */
+      oldestMessageId?: never
+      newestMessageId?: never
+    }
+  | {
+      /** Caller-derived declaration (loaded projection / retained window). */
+      provenance?: 'local'
+      hasMoreBefore?: boolean
+      hasMoreAfter?: boolean
+      /** Projection boundary row the caller declared its older flag on. */
+      oldestMessageId?: string
+      /** Projection boundary row the caller declared its newer flag on. */
+      newestMessageId?: string
+    }
+
+/**
+ * ONE adapter from a Main `FetchMessagesWindowMeta` to a scoped declaration.
+ *
+ * This is the only way a read fact enters the viewport vocabulary, and it
+ * translates all three field names Main uses (`hasMoreBefore` / `hasMoreAfter`
+ * plus `firstMessageId` / `lastMessageId`) into the projection boundary rows
+ * those flags were declared on — so a caller can never hand over Main flags
+ * without their endpoints, and the single field bridging never has to happen
+ * at a call site. An empty read names no row: `provenance: 'read-empty'` says
+ * exactly that, and the constructors refuse to apply it to a non-empty
+ * projection instead of silently pinning it to some unrelated edge.
+ */
+export const readWindowAuthority = (meta: FetchMessagesWindowMeta): WindowTransitionAuthority => {
+  const oldestMessageId =
+    typeof meta.firstMessageId === 'string' && meta.firstMessageId.length > 0 ? meta.firstMessageId : null
+  const newestMessageId =
+    typeof meta.lastMessageId === 'string' && meta.lastMessageId.length > 0 ? meta.lastMessageId : null
+  if (oldestMessageId === null || newestMessageId === null) {
+    return { provenance: 'read-empty', hasMoreBefore: !!meta.hasMoreBefore, hasMoreAfter: !!meta.hasMoreAfter }
+  }
+  return {
+    provenance: 'read',
+    hasMoreBefore: !!meta.hasMoreBefore,
+    hasMoreAfter: !!meta.hasMoreAfter,
+    oldestMessageId,
+    newestMessageId
+  }
+}
+
+/**
+ * A declaration the caller derived from the loaded projection itself (retained
+ * window facts, a local rebase plan's own edges). Never a Main read fact: the
+ * constructor pins these flags to the projection boundary being built, and a
+ * retained window records that boundary as where they apply — nothing claims a
+ * read declared them.
+ */
+export const localWindowAuthority = (declaration: {
+  hasMoreBefore?: boolean
+  hasMoreAfter?: boolean
+  oldestMessageId?: string
+  newestMessageId?: string
+}): WindowTransitionAuthority => ({
+  provenance: 'local',
+  ...(declaration.hasMoreBefore === undefined ? {} : { hasMoreBefore: declaration.hasMoreBefore }),
+  ...(declaration.hasMoreAfter === undefined ? {} : { hasMoreAfter: declaration.hasMoreAfter }),
+  ...(declaration.oldestMessageId === undefined ? {} : { oldestMessageId: declaration.oldestMessageId }),
+  ...(declaration.newestMessageId === undefined ? {} : { newestMessageId: declaration.newestMessageId })
+})
 
 export type WindowTransitionIntent =
   | { kind: 'initial'; messages: Message[]; budget: number; authoritative?: WindowTransitionAuthority }
@@ -2242,7 +2423,8 @@ export type WindowTransitionIntent =
       anchors: readonly (string | null | undefined)[]
       older: number
       newer: number
-      authoritative?: { hasMoreBefore: boolean; hasMoreAfter: boolean }
+      /** Read or caller declaration, provenance intact (never a bare flag pair). */
+      authoritative?: WindowTransitionAuthority
     }
   | {
       kind: 'reconcile'
@@ -2263,7 +2445,7 @@ export type WindowTransitionIntent =
       messages: Message[]
       currentWindow: MessageWindow
       additionalGroupCount: number
-      responseWindow: { hasMoreBefore?: boolean; hasMoreAfter?: boolean }
+      responseWindow: WindowTransitionAuthority
       retainMessageId?: string | null
     }
 

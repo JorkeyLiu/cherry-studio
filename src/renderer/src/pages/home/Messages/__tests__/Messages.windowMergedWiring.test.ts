@@ -53,7 +53,9 @@ describe('Messages window-merge wiring (atomic capability)', () => {
     // response's authoritative completeness flag.
     expect(slice).toMatch(/canAdvancePaginationWindow/)
     expect(slice).toMatch(/applyWindowTransition\(\{\s*kind: 'paginate'/)
-    expect(slice).toMatch(/responseWindow:\s*response\.window/)
+    // The read's own declaration enters through the single Main-meta adapter,
+    // so its flags keep the rows they were declared on.
+    expect(slice).toMatch(/responseWindow:\s*readWindowAuthority\(response\.window\)/)
   })
 
   it('navigation around-merge publishes via the same atomic action', () => {

@@ -91,6 +91,7 @@ import { runTopicWindowRead } from '@renderer/utils/windowReadQueue'
 import type {
   AppendMessageResponse,
   DeleteMessagesWithDependentsResponse,
+  FetchMessagesWindowMeta,
   FetchMessagesWindowRequest,
   FetchMessagesWindowResponse,
   FetchMessagesWindowStructure,
@@ -118,7 +119,13 @@ import {
 import type { AppDispatch, RootState } from '../index'
 import { removeManyBlocks, updateOneBlock, upsertManyBlocks, upsertOneBlock } from '../messageBlock'
 import { newMessagesActions, selectLoadedMessagesForTopic } from '../newMessage'
-import { bumpGeneration, publishResidentComplete, selectGeneration, selectResidentEntry } from '../residentRegistry'
+import {
+  bumpGeneration,
+  publishResidentComplete,
+  publishWindowBoundary,
+  selectGeneration,
+  selectResidentEntry
+} from '../residentRegistry'
 import {
   isMutableForActiveRoute,
   requireAnswerGroupForMember,
@@ -4189,7 +4196,8 @@ export const loadTopicMessagesThunk =
           generation,
           windowResponse: response!,
           segments,
-          route: activeRouteOf(getState, topicId)
+          route: activeRouteOf(getState, topicId),
+          routeGeneration: bootstrapRouteGenerationAtStart
         })
       )
       // Preserve existing topicSegments/ StoreSync projection behavior when joint publication
@@ -4412,6 +4420,19 @@ export const loadRouteMessagesThunk =
             route,
             mutableMessageIds,
             reference: (response as { reference?: HistoryReferenceMeta | null }).reference ?? null
+          })
+        )
+        // The committed read's own boundary, published in the same tick as the
+        // projection it describes: route + route generation + the read's
+        // first/last row. Route loads keep the retained boundary current
+        // without a separate repair pass, so an empty-viewport assembly can
+        // never inherit another route's paging end.
+        dispatch(
+          publishWindowBoundary({
+            topicId,
+            route,
+            routeGeneration: routeGenAtStart,
+            window: (response as unknown as { window: FetchMessagesWindowMeta }).window
           })
         )
         return response

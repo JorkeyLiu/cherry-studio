@@ -18,6 +18,14 @@ import type { FetchMessagesWindowResponse } from '@shared/chatDb'
  * publish their own `hasMoreBefore` / `hasMoreAfter`; these are never relabeled
  * as older/newer traversal facts.
  *
+ * Route and endpoint scope: the record also carries the route the read
+ * addressed, the existing route-generation token, and the first/last row of
+ * the read window those two flags describe. A boundary is only usable for the
+ * same topic + route (and the same route generation) and only for the
+ * projection edge it was declared on: a `false` declared at row A never speaks
+ * about a projection whose oldest row is not A. Consumers apply each flag
+ * through the viewport's edge-scoping gate, so a retained record can never
+ * claim a page the read did not declare.
  * Non-persistent and never StoreSync'ed (resident-registry slice contract): a
  * projection record that is discardable and rebuildable, never a second
  * authority.
@@ -25,6 +33,17 @@ import type { FetchMessagesWindowResponse } from '@shared/chatDb'
 export interface ResidentWindowCompleteness {
   hasMoreBefore: boolean
   hasMoreAfter: boolean
+  /** Route the read addressed (null = main route). */
+  route: string | null
+  /**
+   * Existing route-generation token (`topicBranch/routeGenerationByTopic`)
+   * captured when the read was committed. Absent = unrecorded (legacy record).
+   */
+  routeGeneration?: number
+  /** First row of the read window `hasMoreBefore` was declared for. */
+  oldestMessageId?: string
+  /** Last row of the read window `hasMoreAfter` was declared for. */
+  newestMessageId?: string
 }
 
 export interface ResidentEntry {
@@ -59,11 +78,88 @@ export interface JointPublishPayload {
    * backward compatibility; absent clears capability fail-closed.
    */
   route?: string | null
+  /** Route-generation token captured for the published read (optional). */
+  routeGeneration?: number
 }
 
 export const JOINT_PUBLISH_COMPLETE = 'resident/jointPublishComplete'
 
 export const publishResidentComplete = createAction<JointPublishPayload>(JOINT_PUBLISH_COMPLETE)
+
+/**
+ * Window-boundary publication for a committed Main window read.
+ *
+ * The joint publication installs residency and carries the read's boundary;
+ * a route window read (`loadRouteMessagesThunk` and its deferred commit sites)
+ * installs the projection WITHOUT a residency claim, so it publishes its own
+ * boundary here. Both publishers write the same record through the same
+ * reducer helper, so route loads, initial assembly and restore all read one
+ * route/endpoint-scoped fact instead of relying on a later repair.
+ *
+ * No applicability-generation fence: this record is a route-tagged read fact,
+ * never a residency claim. Currency is enforced by the reading thunk's own
+ * supersession/deletion/route guards, and a foreign route (or an advanced
+ * route generation) is rejected by the selector.
+ */
+export const WINDOW_BOUNDARY_PUBLISH = 'resident/windowBoundaryPublish'
+
+/** The Main window meta a boundary declaration is taken from. */
+export interface WindowBoundarySource {
+  hasMoreBefore?: boolean
+  hasMoreAfter?: boolean
+  firstMessageId?: string | null
+  lastMessageId?: string | null
+}
+
+export interface WindowBoundaryPublishPayload {
+  topicId: string
+  /** Route the read addressed (null = main route). */
+  route: string | null
+  /** Route-generation token captured at dispatch (absent = unrecorded). */
+  routeGeneration?: number
+  window: WindowBoundarySource
+}
+
+export const publishWindowBoundary = createAction<WindowBoundaryPublishPayload>(WINDOW_BOUNDARY_PUBLISH)
+
+/**
+ * Single boundary writer shared by both publications. An absent window payload
+ * leaves the retained boundary untouched (only a present window response
+ * writes). Identical values keep the existing object reference.
+ */
+const writeWindowBoundary = (
+  entry: ResidentEntry,
+  window: WindowBoundarySource | null | undefined,
+  route: string | null,
+  routeGeneration?: number
+): void => {
+  if (!window) return
+  const oldestMessageId =
+    typeof window.firstMessageId === 'string' && window.firstMessageId.length > 0 ? window.firstMessageId : undefined
+  const newestMessageId =
+    typeof window.lastMessageId === 'string' && window.lastMessageId.length > 0 ? window.lastMessageId : undefined
+  const next: ResidentWindowCompleteness = {
+    hasMoreBefore: !!window.hasMoreBefore,
+    hasMoreAfter: !!window.hasMoreAfter,
+    route: route ?? null,
+    ...(typeof routeGeneration === 'number' && Number.isFinite(routeGeneration) ? { routeGeneration } : {}),
+    ...(oldestMessageId ? { oldestMessageId } : {}),
+    ...(newestMessageId ? { newestMessageId } : {})
+  }
+  const prev = entry.windowCompleteness
+  if (
+    prev &&
+    prev.hasMoreBefore === next.hasMoreBefore &&
+    prev.hasMoreAfter === next.hasMoreAfter &&
+    (prev.route ?? null) === next.route &&
+    prev.routeGeneration === next.routeGeneration &&
+    prev.oldestMessageId === next.oldestMessageId &&
+    prev.newestMessageId === next.newestMessageId
+  ) {
+    return
+  }
+  entry.windowCompleteness = next
+}
 
 /**
  * Authority-backed local segment-catalog publication (segment-only).
@@ -362,20 +458,20 @@ const residentRegistrySlice = createSlice({
       entry.residentTopic = true
       // The read-window boundary rides the publication that installs the
       // resident window, so it is written only after the generation guard
-      // passed: a discarded/stale publication never touches it. An absent
-      // window payload leaves the retained boundary untouched (only a present
-      // window response writes). Identical values keep the existing object
-      // reference, so consumers see no spurious change.
-      const window = windowResponse?.window
-      if (window) {
-        const prev = entry.windowCompleteness
-        if (!prev || prev.hasMoreBefore !== !!window.hasMoreBefore || prev.hasMoreAfter !== !!window.hasMoreAfter) {
-          entry.windowCompleteness = {
-            hasMoreBefore: !!window.hasMoreBefore,
-            hasMoreAfter: !!window.hasMoreAfter
-          }
-        }
-      }
+      // passed: a discarded/stale publication never touches it. Route,
+      // route generation and the read's own first/last row are part of the
+      // record, so it can never be applied to a different route or projection.
+      // An absent window payload leaves the retained boundary untouched.
+      writeWindowBoundary(entry, windowResponse?.window, action.payload.route ?? null, action.payload.routeGeneration)
+    })
+    builder.addCase(publishWindowBoundary, (state, action) => {
+      const { topicId, route, routeGeneration, window } = action.payload
+      const entry = state.entries[topicId]
+      // A boundary is a read fact about a resident projection, never a reason
+      // to create residency: a topic without an entry (never registered or
+      // evicted) publishes nothing and stays fail-closed.
+      if (!entry) return
+      writeWindowBoundary(entry, window, route ?? null, routeGeneration)
     })
     builder.addCase(publishSegmentCatalogComplete, (state, action) => {
       // Slice-local guard (generation only; full window provenance is enforced
@@ -437,19 +533,42 @@ export const selectGeneration = (state: { residentRegistry: ResidentRegistryStat
   state.residentRegistry.entries[topicId]?.applicabilityGeneration ?? 0
 
 /**
- * Pure typed read of the topic's retained read-window boundary.
+ * Route-scoped read of the topic's retained read-window boundary.
  *
- * `undefined` means "no window response has been published for this topic
- * since the last clear" — the caller must then fall back to its own default,
- * never to a whole-topic assumption. An empty topic that was published has
- * metadata (`hasMoreBefore`/`hasMoreAfter` false), which is not the same fact
- * as "not loaded". The returned object keeps its identity while the published
- * values are unchanged, so callers comparing references see no spurious change.
+ * The record is usable only for the same route (branch key; null = main) and,
+ * when the record carries one, the same existing route-generation token. A
+ * record written by another route's read — the direct case after a route
+ * switch (e.g. moving messages into a new branch) — is not authority for the
+ * displayed projection and must fall back to the caller's own default instead
+ * of claiming a paging end. Endpoint correspondence is applied by the viewport
+ * edge-scoping gate (a flag never speaks for an edge the read did not declare).
  */
-export const selectTopicWindowCompleteness = (
-  state: { residentRegistry: ResidentRegistryState },
-  topicId: string
-): ResidentWindowCompleteness | undefined => state.residentRegistry.entries[topicId]?.windowCompleteness
+export const selectRouteWindowBoundary = (
+  state: {
+    residentRegistry: ResidentRegistryState
+    topicBranch?: { routeGenerationByTopic?: Record<string, number> }
+  },
+  topicId: string,
+  route: string | null,
+  routeGeneration?: number
+): ResidentWindowCompleteness | undefined => {
+  const record = state.residentRegistry.entries[topicId]?.windowCompleteness
+  if (!record) return undefined
+  if ((record.route ?? null) !== (route ?? null)) return undefined
+  if (record.routeGeneration !== undefined) {
+    // Caller-supplied current token wins; a store read is the fallback so the
+    // selector also works from a plain state argument.
+    const current =
+      typeof routeGeneration === 'number' && Number.isFinite(routeGeneration)
+        ? routeGeneration
+        : (() => {
+            const raw = state.topicBranch?.routeGenerationByTopic?.[topicId]
+            return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0
+          })()
+    if (current !== record.routeGeneration) return undefined
+  }
+  return record
+}
 
 // Helpers for non-Redux contexts (tests) — direct map access is via Redux state
 export const isResidentTopic = (entry: ResidentEntry | undefined): boolean => !!entry?.residentTopic
