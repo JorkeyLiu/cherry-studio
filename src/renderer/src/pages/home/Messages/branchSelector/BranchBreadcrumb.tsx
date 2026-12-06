@@ -1,4 +1,3 @@
-import { frostedGlassSplitRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import styled from 'styled-components'
 
@@ -127,7 +126,7 @@ export const BranchBreadcrumb = ({ segments, fullLabel, segmentTestId, onSelect 
 
   return (
     <Slot ref={slotRef} data-testid="branch-crumb-slot">
-      <Plate>
+      <Plate data-testid="branch-crumb-plate">
         <nav data-testid="branch-selector-breadcrumb" title={fullLabel} aria-label={fullLabel}>
           <List>
             {rendered.map((entry, position) => {
@@ -198,12 +197,13 @@ const Slot = styled.div`
 `
 
 /**
- * The accepted navigation base: hugs the breadcrumb path with a seamless
- * frosted-glass pill right cap and a delicate vertical hairline separating it
- * from the branch button.
+ * The accepted navigation base: hugs the breadcrumb path inside the unified
+ * frosted-glass pill, carrying a delicate vertical hairline separating it from
+ * the branch button.
  */
 const Plate = styled.div`
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   box-sizing: border-box;
@@ -214,8 +214,7 @@ const Plate = styled.div`
   padding: 0 ${PLATE_PADDING_RIGHT}px 0 ${PLATE_PADDING_LEFT}px;
   border: none;
   border-radius: 0 9999px 9999px 0;
-  ${frostedPillSurface}
-  ${frostedGlassSplitRim('right')}
+  background: transparent;
   overflow: hidden;
   // The plate is the pill's own hit target: the slot around it is
   // hit-transparent, and this box — never wider than the pill — restores the

@@ -172,6 +172,11 @@ describe('chat top-chrome layout contracts', () => {
     expect(codeOnly(floatsSrc())).toMatch(/frostedPillSurface/)
     expect(codeOnly(floatsSrc())).toMatch(/frostedGlassRim/)
     expect(floatsSrc()).not.toMatch(/72%, transparent/)
+    expect(codeOnly(topicContentSrc())).toMatch(/frostedPillSurface/)
+    expect(codeOnly(topicContentSrc())).toMatch(/frostedGlassRim/)
+    expect(codeOnly(topicContentSrc())).not.toMatch(/frostedGlassSplitRim/)
+    expect(codeOnly(crumbSrc())).not.toMatch(/frostedPillSurface/)
+    expect(codeOnly(crumbSrc())).not.toMatch(/frostedGlassSplitRim/)
   })
 
   it('(6) slots declare no pointer/app-region of their own; the 26px plate lives one level inside', () => {

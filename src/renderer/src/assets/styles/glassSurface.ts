@@ -80,15 +80,3 @@ export const frostedGlassRim = css`
     mask-composite: exclude;
   }
 `
-
-/**
- * Inset-shadow specular rim derived from the same Input Island rim tokens for
- * split segmented pills (left/right cap) where a closed 4-sided mask ring
- * would create a double seam.
- */
-export const frostedGlassSplitRim = (edge: 'left' | 'right') => css`
-  box-shadow:
-    inset 0 1px 0 0 var(--glass-rim-top),
-    inset ${edge === 'left' ? '1px' : '-1px'} 0 0 0 var(--glass-rim-side),
-    inset 0 -1px 0 0 var(--glass-rim-bottom);
-`

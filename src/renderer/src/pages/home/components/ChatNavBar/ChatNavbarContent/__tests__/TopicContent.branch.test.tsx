@@ -1224,6 +1224,46 @@ describe('TopicContent unified branch selector', () => {
     expect(plate?.querySelector('[data-testid="navbar-tools-right"]')).toBeNull()
     expect(plate?.querySelector('[data-testid="mock-model-btn"]')).toBeNull()
   })
+
+  it('backs the entry and breadcrumb with one unified glass capsule and preserves button hover contrast', () => {
+    setTree([b1(), b3()], [b1(), b3()], 'b-3')
+    renderTopicContent()
+
+    const pillGlass = screen.getByTestId('branch-pill-glass')
+    const entry = screen.getByTestId('branch-selector-entry')
+    const plate = screen.getByTestId('branch-crumb-plate')
+    expect(pillGlass.getAttribute('aria-hidden')).toBe('true')
+    expect(entry).toBeInTheDocument()
+    expect(plate).toBeInTheDocument()
+
+    const css = styleText()
+    const glassClass = Array.from(pillGlass.classList).find(
+      (cls) => css.includes(`.${cls}{`) || css.includes(`.${cls} `)
+    )
+    const entryClass = Array.from(entry.classList).find(
+      (cls) =>
+        cls !== 'shrink-0' && !cls.startsWith('ant-') && !cls.startsWith('css-') && css.includes(`.${cls}.${cls}`)
+    )
+    const plateClass = Array.from(plate.classList).find((cls) => css.includes(`.${cls}{`) || css.includes(`.${cls} `))
+    expect(glassClass).toBeTruthy()
+    expect(entryClass).toBeTruthy()
+    expect(plateClass).toBeTruthy()
+
+    const glassRule = css.match(new RegExp(`\\.${glassClass}\\{[^}]*\\}`))?.[0] ?? ''
+    const entryRule = css.match(new RegExp(`\\.${entryClass}(?:\\.${entryClass})+\\{[^}]*\\}`))?.[0] ?? ''
+    const plateRule = css.match(new RegExp(`\\.${plateClass}\\{[^}]*\\}`))?.[0] ?? ''
+
+    expect(glassRule).toMatch(/backdrop-filter:\s*blur\(18px\)/)
+    expect(glassRule).toMatch(/border-radius:\s*9999px/)
+    expect(glassRule).toMatch(/overflow:\s*clip/)
+    expect(entryRule).toMatch(/background:\s*transparent/)
+    expect(entryRule).not.toMatch(/backdrop-filter:/)
+    expect(plateRule).toMatch(/background:\s*transparent/)
+    expect(plateRule).not.toMatch(/backdrop-filter:/)
+    expect(css).toMatch(
+      /:not\(:disabled\):not\(\.ant-btn-disabled\):not\(\[aria-expanded='true'\]\):hover[^{]*\{[^}]*background:\s*var\(--color-list-item\)/
+    )
+  })
 })
 
 /**

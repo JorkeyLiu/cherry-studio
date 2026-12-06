@@ -1,4 +1,4 @@
-import { frostedGlassSplitRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
+import { frostedGlassRim, frostedPillSurface } from '@renderer/assets/styles/glassSurface'
 import {
   BranchBreadcrumb,
   type BranchCrumbSegment
@@ -125,6 +125,9 @@ const TopicContent = ({ activeTopic }: TopicContentProps) => {
    */
   const [popoverFit, setPopoverFit] = useState<BranchPopoverFit | null>(null)
   const entryRef = useRef<HTMLButtonElement>(null)
+  const groupRef = useRef<HTMLDivElement>(null)
+  const pillGlassRef = useRef<HTMLDivElement>(null)
+  const pillRimRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<GetRef<typeof Popover>>(null)
 
   const planFit = useCallback((): void => {
@@ -218,6 +221,40 @@ const TopicContent = ({ activeTopic }: TopicContentProps) => {
   // A never-branched topic keeps the plain navbar: no path, no branch tool.
   const hasBranches = branches.length > 0
 
+  /**
+   * Keep the single unified frosted-glass backdrop and specular rim matched to
+   * the combined entry + breadcrumb plate width so backdrop-filter blurs across
+   * the whole pill without a vertical seam.
+   */
+  const syncPillWidth = useCallback((): void => {
+    const entry = entryRef.current
+    const plate = groupRef.current?.querySelector<HTMLElement>('[data-testid="branch-crumb-plate"]') ?? null
+    if (!entry || !plate) return
+    const entryRect = entry.getBoundingClientRect()
+    const plateRect = plate.getBoundingClientRect()
+    const measured =
+      plateRect.right > entryRect.left ? plateRect.right - entryRect.left : entryRect.width + plateRect.width
+    const widthPx = `${Math.max(0, measured)}px`
+    if (pillGlassRef.current) pillGlassRef.current.style.width = widthPx
+    if (pillRimRef.current) pillRimRef.current.style.width = widthPx
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!hasBranches) return
+    syncPillWidth()
+  }, [hasBranches, fullLabel, syncPillWidth])
+
+  useLayoutEffect(() => {
+    if (!hasBranches) return
+    const entry = entryRef.current
+    const plate = groupRef.current?.querySelector<HTMLElement>('[data-testid="branch-crumb-plate"]') ?? null
+    if (!entry || !plate || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => syncPillWidth())
+    observer.observe(entry)
+    observer.observe(plate)
+    return () => observer.disconnect()
+  }, [hasBranches, syncPillWidth])
+
   const content = (
     <BranchTreePanel
       key={openCount}
@@ -244,9 +281,10 @@ const TopicContent = ({ activeTopic }: TopicContentProps) => {
   // path may never decide how much room the path gets.
   return (
     <div className="flex w-full min-w-0 items-center">
-      {/* The branch selector trigger and breadcrumb in a segmented pill group */}
+      {/* The branch selector trigger and breadcrumb in a unified frosted-glass pill */}
       {hasBranches ? (
-        <BranchSegmentedGroup data-testid="branch-segmented-group">
+        <BranchSegmentedGroup ref={groupRef} data-testid="branch-segmented-group">
+          <BranchPillGlass ref={pillGlassRef} data-testid="branch-pill-glass" aria-hidden="true" />
           <Popover
             ref={popoverRef}
             content={content}
@@ -306,6 +344,7 @@ const TopicContent = ({ activeTopic }: TopicContentProps) => {
             segmentTestId={(branchId) => `branch-crumb-${branchId ?? 'main'}`}
             onSelect={switchRoute}
           />
+          <BranchPillRim ref={pillRimRef} aria-hidden="true" />
         </BranchSegmentedGroup>
       ) : null}
     </div>
@@ -324,6 +363,7 @@ const TopicContent = ({ activeTopic }: TopicContentProps) => {
  * still reach the drag root.
  */
 const BranchSegmentedGroup = styled.div`
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -332,32 +372,68 @@ const BranchSegmentedGroup = styled.div`
 `
 
 /**
- * The branch tool: left half of the unified frosted-glass branch pill (26px tall,
- * full left pill radius, seamless top/bottom specular inset matching the breadcrumb
- * plate). While the panel is open it steps up to the elevated neutral glass
- * surface and high-contrast glyph, keeping the segmented pill cohesive.
+ * Single continuous frosted-glass capsule backing both the branch button and
+ * the breadcrumb plate so `backdrop-filter` samples and blurs across the whole
+ * pill without an optical seam at the divider.
+ */
+const BranchPillGlass = styled.div`
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 26px;
+  border-radius: 9999px;
+  overflow: clip;
+  pointer-events: none;
+  z-index: 0;
+  ${frostedPillSurface}
+`
+
+/**
+ * Continuous 1px directional specular glass rim overlaid across the unified pill
+ * perimeter, matching `TitlebarChipRight` without splitting at the divider.
+ */
+const BranchPillRim = styled.div`
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 26px;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 2;
+  ${frostedGlassRim}
+`
+
+/**
+ * The branch tool: left interactive segment inside the unified frosted-glass
+ * branch pill (26px tall, full left pill radius, transparent by default so the
+ * shared glass backdrop shines through continuously). While the panel is open it
+ * steps up to the elevated neutral glass surface and high-contrast glyph.
  */
 const BranchIconButton = styled(Button)`
-   &&& {
-     display: inline-flex;
-     align-items: center;
-     justify-content: center;
-     height: 26px;
-     padding: 0 7px 0 9px;
+  &&&& {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    padding: 0 7px 0 9px;
     // Interactive entry inside the hit-transparent branch float: restore the
     // hits the float gives up and keep the click out of the window drag.
     pointer-events: auto;
     -webkit-app-region: no-drag;
     border: none;
-     border-radius: 9999px 0 0 9999px;
-     ${frostedPillSurface}
-     ${frostedGlassSplitRim('left')}
-     color: var(--color-icon);
-     transition:
-       background 0.18s cubic-bezier(0.22, 1, 0.36, 1),
-       color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    border-radius: 9999px 0 0 9999px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--color-icon);
+    transition:
+      background 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+      color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 
-    &:hover {
+    &:not(:disabled):not(.ant-btn-disabled):not([aria-expanded='true']):hover,
+    &:not(:disabled):not(.ant-btn-disabled):not([aria-expanded='true']):active {
+      background: var(--color-list-item);
       color: var(--color-text-1);
     }
 
