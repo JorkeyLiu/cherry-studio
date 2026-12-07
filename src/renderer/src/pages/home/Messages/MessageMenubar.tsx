@@ -1457,12 +1457,52 @@ const buttonRenderers: Record<MessageMenubarButtonId, MessageMenubarButtonRender
 }
 
 /**
- * Fail-closed guard: a missing assistant (impossible in production; possible
- * in isolated tests) renders no toolbar instead of throwing on `.id`.
+ * Shared fail-closed precondition: a message row whose assistant is not in the
+ * current assistant projection (transiently during assistant deletion before
+ * the async topic/message cleanup, cross-window sync, or inconsistent local
+ * data) renders no toolbar instead of throwing on `.id`. The lazy shell must
+ * use the same precondition, otherwise it would invent footer geometry where
+ * the real menubar renders nothing.
  */
+const hasResolvedAssistant = (assistant: Props['assistant']): assistant is MessageAssistantConfig => Boolean(assistant)
+
 const MessageMenubar: FC<Props> = (props) => {
-  if (!props.assistant) return null
-  return <MessageMenubarInner {...props} assistant={props.assistant} />
+  const assistant = props.assistant
+  if (!hasResolvedAssistant(assistant)) return null
+  return <MessageMenubarInner {...props} assistant={assistant} />
 }
+
+/**
+ * Geometry-identical, interaction-free stand-in for the menubar before the
+ * row's support layer is mounted. It reuses the real layout primitives
+ * (FooterMetadata / MenusBar / ActionButton) so the footer footprint is
+ * derived from the same CSS as the real toolbar instead of a hard-coded
+ * height: the metadata row keeps its fixed 26px, the menus bar keeps one
+ * 24px action-slot, and the bubble-style margin stays conditional exactly
+ * as in MessageMenubarInner.
+ */
+export const MessageMenubarShell: FC<{
+  message: Message
+  isAssistantMessage: boolean
+  assistant: Props['assistant']
+}> = memo(({ message, isAssistantMessage, assistant }) => {
+  const { isBubbleStyle } = useMessageStyle()
+  if (!hasResolvedAssistant(assistant)) return null
+  // Mirror the real menubar exactly: role is derived from the message, not
+  // from !isAssistantMessage (a system row is neither user nor assistant).
+  const isUserMessage = message.role === 'user'
+  const isUserBubbleStyleMessage = isBubbleStyle && isUserMessage
+  const showMessageTokens = !isBubbleStyle || isAssistantMessage || isUserBubbleStyleMessage
+  return (
+    <>
+      {showMessageTokens && <FooterMetadata className="message-footer-metadata" aria-hidden="true" />}
+      <MenusBar
+        className={classNames({ menubar: true, 'user-bubble-style': isUserBubbleStyleMessage })}
+        aria-hidden="true">
+        <ActionButton aria-hidden="true" />
+      </MenusBar>
+    </>
+  )
+})
 
 export default memo(MessageMenubar)

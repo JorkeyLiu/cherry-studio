@@ -237,7 +237,8 @@ vi.mock('../MessageHeader', () => ({
 }))
 
 vi.mock('../MessageMenubar', () => ({
-  default: mocks.MessageMenubar
+  default: mocks.MessageMenubar,
+  MessageMenubarShell: () => <div className="message-menubar-shell" />
 }))
 
 const { default: MessageGroup } = await import('../MessageGroup')

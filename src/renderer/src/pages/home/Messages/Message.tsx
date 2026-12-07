@@ -18,14 +18,15 @@ import { scrollIntoView } from '@renderer/utils/dom'
 import { isMessageProcessing } from '@renderer/utils/messageUtils/is'
 import type { SnapshotBlockMap } from '@renderer/utils/messageUtils/snapshotBlocks'
 import type { Dispatch, FC, SetStateAction } from 'react'
-import React, { memo, useCallback, useEffect, useRef } from 'react'
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import styled from 'styled-components'
 
 import MessageContent from './MessageContent'
 import MessageEditor from './MessageEditor'
 import MessageErrorBoundary from './MessageErrorBoundary'
 import MessageHeader from './MessageHeader'
-import MessageMenubar from './MessageMenubar'
+import MessageMenubar, { MessageMenubarShell } from './MessageMenubar'
+import { useMessageSupportKeyboardModality } from './messageSupportModality'
 import { areProjectedMessagesEqual, areTopicsViewportEqual, isSameViewportPosition } from './messageViewportProjection'
 import {
   captureInteractionIntent,
@@ -111,6 +112,23 @@ const MessageItem: FC<Props> = ({
   // notification (native key repeats included) for no rendered output.
   const routeViewport = useOptionalRouteViewportCommands()
   const viewportController = routeViewport?.controller ?? null
+
+  // Per-row support lifetime: the interaction toolbar is mounted on first
+  // intent instead of eagerly per visible row. The latch never resets for the
+  // row's lifetime, so an open menu, a focused button or a pending edit can
+  // never be unmounted by pointer leave. Keyboard modality mounts every row so
+  // the DOM tab order stays identical to the eager layout.
+  const [supportMounted, setSupportMounted] = useState(false)
+  const keyboardModality = useMessageSupportKeyboardModality()
+  const mountSupport = useCallback(() => setSupportMounted(true), [])
+  useEffect(() => {
+    if (keyboardModality) setSupportMounted(true)
+  }, [keyboardModality])
+  useLayoutEffect(() => {
+    // A row can mount under an already-focused element (route restore,
+    // virtualization). Never blank the focused row's toolbar.
+    if (messageContainerRef.current?.contains(document.activeElement)) setSupportMounted(true)
+  }, [])
 
   // Edit open/cancel never smooth-centers: the shared interaction hold keeps
   // the footer ↔ action-bar region stationary through the editor swap, and
@@ -282,7 +300,10 @@ const MessageItem: FC<Props> = ({
           'edit-mode-message': isEditMode
         })}
         ref={messageContainerRef}
-        onContextMenu={isEditMode ? handleContextMenu : undefined}>
+        onContextMenu={isEditMode ? handleContextMenu : undefined}
+        onPointerEnter={supportMounted ? undefined : mountSupport}
+        onPointerDownCapture={supportMounted ? undefined : mountSupport}
+        onFocusCapture={supportMounted ? undefined : mountSupport}>
         <MessageHeader
           message={message}
           assistant={assistant}
@@ -324,18 +345,26 @@ const MessageItem: FC<Props> = ({
                       shouldReverseFooter ? 'flex-row-reverse' : 'flex-row'
                     )
                   }}>
-                  <MessageMenubar
-                    message={message}
-                    assistant={assistant}
-                    model={model}
-                    topic={topic}
-                    isLastMessage={isLastMessage}
-                    isAssistantMessage={isAssistantMessage}
-                    isGrouped={isGrouped}
-                    messageContainerRef={messageContainerRef as React.RefObject<HTMLDivElement>}
-                    setModel={setModel}
-                    onUpdateUseful={onUpdateUseful}
-                  />
+                  {supportMounted ? (
+                    <MessageMenubar
+                      message={message}
+                      assistant={assistant}
+                      model={model}
+                      topic={topic}
+                      isLastMessage={isLastMessage}
+                      isAssistantMessage={isAssistantMessage}
+                      isGrouped={isGrouped}
+                      messageContainerRef={messageContainerRef as React.RefObject<HTMLDivElement>}
+                      setModel={setModel}
+                      onUpdateUseful={onUpdateUseful}
+                    />
+                  ) : (
+                    <MessageMenubarShell
+                      message={message}
+                      isAssistantMessage={isAssistantMessage}
+                      assistant={assistant}
+                    />
+                  )}
                 </HorizontalScrollContainer>
               </MessageFooter>
             )}

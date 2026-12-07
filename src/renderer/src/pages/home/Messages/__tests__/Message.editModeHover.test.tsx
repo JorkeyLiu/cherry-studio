@@ -186,6 +186,7 @@ vi.mock('../MessageErrorBoundary', () => ({
 }))
 vi.mock('../MessageHeader', () => ({ default: () => <div>header</div> }))
 vi.mock('../MessageMenubar', () => ({
+  MessageMenubarShell: () => <div data-testid="menubar-shell" />,
   default: () => (
     <div data-testid="menubar-stub">
       menubar
@@ -225,14 +226,15 @@ describe('MessageItem edit-mode toolbar hiding', () => {
     expect(window.getComputedStyle(messageEl).cursor).toBe('pointer')
   })
 
-  it('menubar stays mounted and visibly owned by the outer turn in edit mode (no hiding here)', () => {
+  it('toolbar region stays mounted and visibly owned by the outer turn in edit mode (no hiding here)', () => {
     const { container } = render(<MessageItem message={makeMessage()} topic={topic} isEditMode />)
-    // Same node the non-edit render produces, with no hiding treatment at
-    // this level — the outer EditTurn shield hides it (proven in
-    // messageEditSelectionLayout against the real turn container).
+    // The support lifetime renders the geometry shell until intent; in edit
+    // mode the outer EditTurn shield hides the whole footer anyway (proven in
+    // messageEditSelectionLayout against the real turn container). This level
+    // applies no hiding treatment of its own.
     const footer = container.querySelector('.MessageFooter') as HTMLElement
     expect(footer).not.toBeNull()
-    expect(footer.querySelector('[data-testid="menubar-stub"]')).not.toBeNull()
+    expect(footer.querySelector('[data-testid="menubar-shell"]')).not.toBeNull()
     expect(footer.classList.contains('edit-mode-toolbar-hidden')).toBe(false)
     expect(footer.hasAttribute('inert')).toBe(false)
     expect(footer.hasAttribute('aria-hidden')).toBe(false)

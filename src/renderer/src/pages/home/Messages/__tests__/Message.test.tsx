@@ -181,7 +181,10 @@ vi.mock('../MessageErrorBoundary', () => ({
   default: ({ children }: { children: ReactNode }) => <>{children}</>
 }))
 vi.mock('../MessageHeader', () => ({ default: () => <div>header</div> }))
-vi.mock('../MessageMenubar', () => ({ default: () => <div>menubar</div> }))
+vi.mock('../MessageMenubar', () => ({
+  default: () => <div>menubar</div>,
+  MessageMenubarShell: () => <div>menubar-shell</div>
+}))
 
 // Grouping never changes user-bubble body width: the message container
 // carries NO headed-first mark — the group label clamps to the free gap

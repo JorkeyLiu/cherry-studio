@@ -27,6 +27,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest' // ── Mocks (h
 const { mocks } = vi.hoisted(() => ({
   mocks: {
     selectLoadedMessagesForTopic: vi.fn(() => [] as Message[]),
+    isBubbleStyle: false,
     resolveContextClosure: vi.fn(),
     buildContextTurns: vi.fn((..._args: unknown[]) => [] as unknown[]),
     getStateAssistants: [] as any[]
@@ -74,7 +75,7 @@ vi.mock('@renderer/hooks/useMessageOperations', () => ({
 }))
 
 vi.mock('@renderer/hooks/useSettings', () => ({
-  useMessageStyle: () => ({ isBubbleStyle: false }),
+  useMessageStyle: () => ({ isBubbleStyle: mocks.isBubbleStyle }),
   useEnableDeveloperMode: () => ({ enableDeveloperMode: false }),
   useSettings: () => ({ confirmDeleteMessage: false, confirmRegenerateMessage: false })
 }))
@@ -226,7 +227,7 @@ const updateAssistantSettingsMock = vi.fn()
 
 // ── Import real MessageMenubar (after mocks) ───────────────────────────────
 const { AnchorGroupProvider } = await import('../anchorGroupContext')
-const { default: MessageMenubar } = await import('../MessageMenubar')
+const { default: MessageMenubar, MessageMenubarShell } = await import('../MessageMenubar')
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -604,5 +605,118 @@ describe('MessageMenubar context-anchor button', () => {
 
     const anchorBtn = screen.getByTestId('context-anchor-btn')
     expect(anchorBtn.getAttribute('data-context-anchor-active')).toBe('false')
+  })
+})
+
+/**
+ * The lazy shell must occupy EXACTLY the same footer geometry as the real
+ * menubar for every role, because the row's height is what the viewport
+ * placement depends on. Height is derived from the authoritative CSS:
+ * FooterMetadata is 26px, the bubble-style MenusBar has margin-top 4px, and
+ * the action bar is 24px.
+ */
+describe('MessageMenubarShell role geometry parity', () => {
+  const footprint = (container: HTMLElement) => {
+    const footer = container.querySelector('.message-footer-metadata')
+    const bar = container.querySelector('.menubar')
+    const bubble = !!bar?.classList.contains('user-bubble-style')
+    return { footer: !!footer, bubble, height: (footer ? 26 : 0) + (bubble ? 4 : 0) + 24 }
+  }
+
+  const roleMessage = (role: Message['role'], overrides?: Partial<Message>): Message =>
+    ({
+      id: `m-${role}`,
+      topicId: 'topic-1',
+      role,
+      assistantId: 'asst-1',
+      blocks: [],
+      status: 'success',
+      ...overrides
+    }) as unknown as Message
+
+  // `null` is the explicit "no assistant" sentinel: an `undefined` argument
+  // would trigger the default parameter and silently resolve an assistant.
+  const renderReal = (message: Message, assistant: Assistant | null = makeAssistant()) =>
+    render(
+      <AnchorGroupProvider anchorGroupKey={null}>
+        <MessageMenubar
+          message={message}
+          assistant={assistant ?? undefined}
+          topic={topic}
+          isLastMessage={false}
+          isAssistantMessage={message.role === 'assistant'}
+          messageContainerRef={emptyMessageContainerRef}
+          setModel={vi.fn()}
+        />
+      </AnchorGroupProvider>
+    )
+
+  const renderShell = (message: Message, assistant: Assistant | null = makeAssistant()) =>
+    render(
+      <MessageMenubarShell
+        message={message}
+        isAssistantMessage={message.role === 'assistant'}
+        assistant={assistant ?? undefined}
+      />
+    )
+
+  const cases: Array<{ name: string; message: Message; bubble: boolean; expected: ReturnType<typeof footprint> }> = [
+    {
+      name: 'user (bubble)',
+      message: roleMessage('user'),
+      bubble: true,
+      expected: { footer: true, bubble: true, height: 54 }
+    },
+    {
+      name: 'assistant resolved (bubble)',
+      message: roleMessage('assistant', { model: { id: 'gpt-4', provider: 'openai' } as never }),
+      bubble: true,
+      expected: { footer: true, bubble: false, height: 50 }
+    },
+    {
+      name: 'assistant unresolved (bubble)',
+      message: roleMessage('assistant', { model: undefined }),
+      bubble: true,
+      expected: { footer: true, bubble: false, height: 50 }
+    },
+    {
+      name: 'system (bubble): real renders no footer, shell must match',
+      message: roleMessage('system'),
+      bubble: true,
+      expected: { footer: false, bubble: false, height: 24 }
+    },
+    {
+      name: 'system (plain style)',
+      message: roleMessage('system'),
+      bubble: false,
+      expected: { footer: true, bubble: false, height: 50 }
+    }
+  ]
+
+  for (const testCase of cases) {
+    it(`${testCase.name}: shell footprint equals real menubar footprint`, () => {
+      mocks.isBubbleStyle = testCase.bubble
+      const real = renderReal(testCase.message)
+      const realFootprint = footprint(real.container)
+      real.unmount()
+      const shell = renderShell(testCase.message)
+      const shellFootprint = footprint(shell.container)
+      expect(shellFootprint).toEqual(realFootprint)
+      expect(shellFootprint).toEqual(testCase.expected)
+    })
+  }
+
+  it('missing assistant: shell matches the outer fail-closed guard instead of inventing geometry', () => {
+    mocks.isBubbleStyle = true
+    const message = roleMessage('assistant')
+
+    const real = renderReal(message, null)
+    expect(real.container.querySelector('.message-footer-metadata')).toBeNull()
+    expect(real.container.querySelector('.menubar')).toBeNull()
+    real.unmount()
+
+    const shell = renderShell(message, null)
+    expect(shell.container.querySelector('.message-footer-metadata')).toBeNull()
+    expect(shell.container.querySelector('.menubar')).toBeNull()
   })
 })
