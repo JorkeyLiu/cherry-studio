@@ -86,6 +86,43 @@ async function collapseIsland(page: import('@playwright/test').Page): Promise<vo
   await expect(island).toHaveClass(/is-collapsed/)
 }
 
+interface SyntheticPasteFile {
+  name: string
+  type: string
+  bytes?: number[]
+}
+
+/**
+ * Dispatch a paste carrying clipboard files. This is the real renderer
+ * ClipboardEvent shape (React's onPaste -> PasteService), but it is NOT a
+ * system clipboard round-trip: the OS clipboard is neither read nor written.
+ * When `focusInputId` is set, an external input takes focus synchronously
+ * after dispatch, before the asynchronous file storage completes.
+ */
+async function dispatchFilePaste(
+  page: import('@playwright/test').Page,
+  file: SyntheticPasteFile,
+  options: { focusInputId?: string } = {}
+): Promise<void> {
+  await page.evaluate(
+    ({ name, type, bytes, focusInputId }) => {
+      const data = new DataTransfer()
+      data.items.add(new File([new Uint8Array(bytes ?? [1])], name, { type }))
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: data })
+      const target = document.querySelector('#inputbar textarea') as HTMLTextAreaElement | null
+      target?.dispatchEvent(event)
+      if (focusInputId) {
+        const input = document.createElement('input')
+        input.id = focusInputId
+        document.body.appendChild(input)
+        input.focus()
+      }
+    },
+    { ...file, ...options }
+  )
+}
+
 async function topicMessageCount(page: import('@playwright/test').Page): Promise<number> {
   return page.evaluate(() => {
     const s = (window as any).store.getState()
@@ -719,5 +756,67 @@ test.describe('Input island collapsed editing surface', () => {
         await expect.poll(async () => (await readEditor(page)).activeIsTextarea, { timeout: 5000 }).toBe(true)
       }
     }
+  })
+})
+
+// Pasted attachments are a second editing-intent source: a stored file
+// expands the plate (preview visible) and never moves focus. Unsupported
+// pastes stay silent. The paste is a synthetic ClipboardEvent, not the OS
+// clipboard.
+test.describe('Input island pasted attachments', () => {
+  test('a pasted attachment expands, shows its preview and keeps typing', async ({ mainWindow }) => {
+    const page = mainWindow
+    const island = page.locator(ISLAND_SELECTOR)
+    const textarea = page.locator(TEXTAREA_SELECTOR).first()
+
+    await ensureComposerExpanded(page)
+    await collapseIsland(page)
+    await installEditorProbe(page)
+    await expect(textarea).toBeFocused()
+
+    await dispatchFilePaste(page, { name: 'pasted-e2e.png', type: 'image/png' })
+
+    await expect(island).not.toHaveClass(/is-collapsed/)
+    await expect(page.locator('#inputbar [title*="pasted-e2e.png"]')).toBeVisible()
+    const probe = await readEditor(page)
+    expect(probe.sameNode, 'paste must not replace the textarea').toBe(true)
+    expect(probe.activeIsTextarea, 'paste expansion must not move focus').toBe(true)
+    expect(probe.blurCount, 'no blur while the attachment paste expands the plate').toBe(0)
+
+    await page.keyboard.type('after paste')
+    await expect(textarea).toHaveValue('after paste')
+  })
+
+  test('an unsupported pasted file does not expand the island', async ({ mainWindow }) => {
+    const page = mainWindow
+    const island = page.locator(ISLAND_SELECTOR)
+    const textarea = page.locator(TEXTAREA_SELECTOR).first()
+
+    await ensureComposerExpanded(page)
+    await collapseIsland(page)
+    await dispatchFilePaste(page, { name: 'pasted-e2e.exe', type: 'application/octet-stream' })
+
+    await expect(island).toHaveClass(/is-collapsed/)
+    await expect(page.locator('#inputbar').getByText('pasted-e2e.exe')).toHaveCount(0)
+    await expect(textarea).toHaveValue('')
+  })
+
+  test('async attachment completion keeps an external focus owner', async ({ mainWindow }) => {
+    const page = mainWindow
+    const island = page.locator(ISLAND_SELECTOR)
+
+    await ensureComposerExpanded(page)
+    await collapseIsland(page)
+    // The external input takes focus while the file is still being stored;
+    // the completion below may only un-hide the plate.
+    await dispatchFilePaste(
+      page,
+      { name: 'pasted-e2e-focus.png', type: 'image/png' },
+      { focusInputId: 'e2e-paste-focus-owner' }
+    )
+
+    await expect(island).not.toHaveClass(/is-collapsed/)
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('e2e-paste-focus-owner')
+    await page.evaluate(() => document.getElementById('e2e-paste-focus-owner')?.remove())
   })
 })

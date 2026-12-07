@@ -10,6 +10,7 @@ export interface UsePasteHandlerOptions {
   setFiles: (updater: (prevFiles: FileMetadata[]) => FileMetadata[]) => void
   onResize?: () => void
   t: TFunction
+  onAttachmentAdded?: () => void
 }
 
 /**
@@ -52,7 +53,8 @@ export function usePasteHandler(
         options.pasteLongTextThreshold ?? 5000,
         text,
         options.onResize ?? (() => {}),
-        options.t
+        options.t,
+        options.onAttachmentAdded
       )
     },
     [text, setText, options]

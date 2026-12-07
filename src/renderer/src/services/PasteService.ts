@@ -33,8 +33,16 @@ export const handlePaste = async (
   pasteLongTextThreshold?: number,
   text?: string,
   resizeTextArea?: () => void,
-  t?: (key: string) => string
+  t?: (key: string) => string,
+  onAttachmentAdded?: () => void
 ): Promise<boolean> => {
+  // One explicit success event per attachment actually stored. Callers that
+  // care (the input island) react to a real addition, never to the paste event
+  // itself: unsupported, failed or unavailable files stay silent.
+  const appendFile = (file: FileMetadata) => {
+    setFiles((prevFiles) => [...prevFiles, file])
+    onAttachmentAdded?.()
+  }
   try {
     // 优先处理文本粘贴
     const clipboardText = event.clipboardData?.getData('text')
@@ -48,7 +56,7 @@ export const handlePaste = async (
         await window.api.file.write(tempFilePath, clipboardText)
         const selectedFile = await window.api.file.get(tempFilePath)
         if (selectedFile) {
-          setFiles((prevFiles) => [...prevFiles, selectedFile])
+          appendFile(selectedFile)
           if (setText && text) setText(text) // 保持输入框内容不变
           if (resizeTextArea) setTimeout(() => resizeTextArea(), 50)
         }
@@ -76,7 +84,7 @@ export const handlePaste = async (
               await window.api.file.write(tempFilePath, uint8Array)
               const selectedFile = await window.api.file.get(tempFilePath)
               if (selectedFile) {
-                setFiles((prevFiles) => [...prevFiles, selectedFile])
+                appendFile(selectedFile)
                 break
               }
             } else {
@@ -91,7 +99,7 @@ export const handlePaste = async (
           if (await isSupportedFile(filePath, extensionSet)) {
             const selectedFile = await window.api.file.get(filePath)
             if (selectedFile) {
-              setFiles((prevFiles) => [...prevFiles, selectedFile])
+              appendFile(selectedFile)
             }
           } else {
             if (t) {

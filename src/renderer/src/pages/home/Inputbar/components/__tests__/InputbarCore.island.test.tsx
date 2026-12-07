@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   dispatch: vi.fn(),
   setExtensions: vi.fn(),
   setFiles: vi.fn(),
+  handlePaste: vi.fn(),
+  pasteOptions: {} as { onAttachmentAdded?: () => void },
   // Delayed composer work is queued rather than dropped: a test flushes it
   // after the render that carries the new text, like the real timer does.
   composerTimers: new Map<string, Array<() => void>>(),
@@ -72,7 +74,10 @@ vi.mock('@renderer/pages/home/Inputbar/context/InputbarToolsProvider', () => ({
 }))
 
 vi.mock('@renderer/pages/home/Inputbar/hooks/usePasteHandler', () => ({
-  usePasteHandler: () => ({ handlePaste: vi.fn() })
+  usePasteHandler: (_text: string, _setText: unknown, options: { onAttachmentAdded?: () => void }) => {
+    mocks.pasteOptions = options
+    return { handlePaste: mocks.handlePaste }
+  }
 }))
 
 vi.mock('@renderer/pages/home/Inputbar/hooks/useFileDragDrop', () => ({
@@ -202,6 +207,8 @@ function StatefulIslandHarness({
 beforeEach(() => {
   mocks.composerTimers.clear()
   mocks.ipcListeners.clear()
+  mocks.handlePaste.mockReset()
+  mocks.pasteOptions = {}
   ;(window as any).electron = {
     ipcRenderer: {
       on: vi.fn((channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
@@ -972,5 +979,66 @@ describe('InputbarCore quoted selection insertion', () => {
     // line instead of continuing the blockquote.
     fireEvent.change(textarea, { target: { value: `${textarea.value}后续正文` } })
     expect(textarea.value).toBe('正文\n\n> 引用内容\n\n后续正文')
+  })
+})
+
+// Pasted attachments: only a real stored attachment is an editing intent. The
+// success event expands the plate's shape; it never focuses, and a paste that
+// stored nothing (unsupported / failed / unavailable) leaves the capsule alone.
+describe('InputbarCore pasted attachments', () => {
+  const islandTextarea = () => document.querySelector('#inputbar textarea') as HTMLTextAreaElement
+
+  it('expands the island on a stored attachment without moving focus', async () => {
+    const focusSpy = vi.fn()
+    render(<StatefulIslandHarness initialExpanded={false} initialText="" focusSpy={focusSpy} />)
+    const island = document.getElementById('inputbar')!
+    const textarea = islandTextarea()
+    act(() => textarea.focus())
+    mocks.handlePaste.mockImplementation(async () => {
+      mocks.pasteOptions.onAttachmentAdded?.()
+      return true
+    })
+
+    await act(async () => {
+      fireEvent.paste(textarea)
+    })
+
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(textarea)
+  })
+
+  it('keeps the island collapsed when the paste stored no attachment', async () => {
+    render(<StatefulIslandHarness initialExpanded={false} initialText="" />)
+    const island = document.getElementById('inputbar')!
+    mocks.handlePaste.mockResolvedValue(false)
+
+    await act(async () => {
+      fireEvent.paste(islandTextarea())
+    })
+
+    expect(island.classList.contains('is-collapsed')).toBe(true)
+  })
+
+  it('keeps an external focus owner when the attachment completes asynchronously', async () => {
+    const focusSpy = vi.fn()
+    render(<StatefulIslandHarness initialExpanded={false} initialText="" focusSpy={focusSpy} />)
+    const island = document.getElementById('inputbar')!
+    const external = screen.getByTestId('external-input')
+    mocks.handlePaste.mockImplementation(async () => {
+      // The user moved on while the file was being stored: completion must
+      // un-hide the plate without reclaiming focus.
+      external.focus()
+      mocks.pasteOptions.onAttachmentAdded?.()
+      return true
+    })
+
+    await act(async () => {
+      fireEvent.paste(islandTextarea())
+    })
+
+    expect(island.classList.contains('is-collapsed')).toBe(false)
+    expect(document.activeElement).toBe(external)
+    expect(focusSpy).not.toHaveBeenCalled()
   })
 })

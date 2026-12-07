@@ -315,6 +315,10 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     pasteLongTextAsFile,
     pasteLongTextThreshold,
     onResize: resizeTextArea,
+    // A stored attachment is real editing intent: un-hide the plate so its
+    // preview is visible. Shape only - never move focus or call a focusing
+    // expand, so an async paste completion cannot steal the user's focus.
+    onAttachmentAdded: handleEditingIntent,
     t
   })
 
