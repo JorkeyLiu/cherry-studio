@@ -181,13 +181,18 @@ const MarkdownBody: FC<MarkdownBodyProps> = memo(
     // Per-component index cache: identical text reuses the same object, a
     // prefix append only re-segments the tail, and a non-prefix rewrite builds
     // fresh. The ref dies with MarkdownBody, so no index leaks across blocks.
+    // The document index is only needed to project a partial reveal: static or
+    // completed content is revealed in full, so it is never segmented. The ref
+    // survives inactive stretches, so resuming an active reveal catches up from
+    // the last built snapshot and segments only the appended tail.
     const graphemeIndexRef = useRef<GraphemeIndex | null>(null)
     const graphemeIndex = useMemo(() => {
+      if (!isStreaming) return null
       const previous = graphemeIndexRef.current
       const next = previous ? appendGraphemeIndex(previous, messageContent) : buildGraphemeIndex(messageContent)
       graphemeIndexRef.current = next
       return next
-    }, [messageContent])
+    }, [isStreaming, messageContent])
     useStreamingReveal({
       active: isStreaming,
       index: graphemeIndex,

@@ -123,6 +123,28 @@ const flushFrames = (count: number) => {
   for (let i = 0; i < count && rafQueue.size > 0; i++) flushOneFrame()
 }
 
+/** Record every grapheme segmentation while delegating to the real segmenter. */
+const withSegmenterSpy = <T,>(run: (calls: string[]) => T): T => {
+  const Original = Intl.Segmenter
+  const calls: string[] = []
+  class CountingSegmenter {
+    segment(input: string) {
+      calls.push(input)
+      return new Original(undefined, { granularity: 'grapheme' }).segment(input)
+    }
+  }
+  Object.defineProperty(Intl, 'Segmenter', {
+    configurable: true,
+    writable: true,
+    value: CountingSegmenter as unknown as typeof Intl.Segmenter
+  })
+  try {
+    return run(calls)
+  } finally {
+    Object.defineProperty(Intl, 'Segmenter', { configurable: true, writable: true, value: Original })
+  }
+}
+
 describe('Markdown streaming reveal projection', () => {
   beforeEach(() => {
     cleanup()
@@ -351,5 +373,65 @@ describe('Markdown streaming reveal projection', () => {
     unmount()
     expect(rafQueue.size).toBe(0)
     expect(cancel).toHaveBeenCalled()
+  })
+
+  it('never segments graphemes for static content on mount or repeated updates', () => {
+    withSegmenterSpy((calls) => {
+      const first = 'static a👩‍💻e\u0301b 中文'
+      const { container, rerender } = render(
+        <Markdown block={makeBlock('block-1', first, MessageBlockStatus.SUCCESS)} />
+      )
+      expect(visibleText(container)).toBe(first)
+
+      act(() => {
+        rerender(<Markdown block={makeBlock('block-1', `${first} appended 👍🏽`, MessageBlockStatus.SUCCESS)} />)
+      })
+      act(() => {
+        rerender(
+          <Markdown
+            block={makeBlock('block-1', 'a completely different 👨‍👩‍👧‍👦 document', MessageBlockStatus.SUCCESS)}
+          />
+        )
+      })
+
+      expect(visibleText(container)).toBe('a completely different 👨‍👩‍👧‍👦 document')
+      expect(calls).toHaveLength(0)
+    })
+  })
+
+  it('resumes after a pause without rewinding already visible text', () => {
+    const initial = 'alpha beta'
+    const grown = 'alpha beta gamma delta epsilon zeta'
+    const { container, rerender } = render(
+      <Markdown block={makeBlock('block-1', initial, MessageBlockStatus.STREAMING)} />
+    )
+    act(() => {
+      rerender(<Markdown block={makeBlock('block-1', grown, MessageBlockStatus.STREAMING)} />)
+    })
+    advance(MARKDOWN_PARSE_CADENCE_MS)
+    flushFrames(1)
+    expect(visibleText(container).length).toBeLessThan(grown.length)
+
+    // Pausing is an exact/terminal transition: everything parsed is visible.
+    act(() => {
+      rerender(<Markdown block={makeBlock('block-1', grown, MessageBlockStatus.PAUSED)} />)
+    })
+    expect(visibleText(container)).toBe(grown)
+
+    // Resuming keeps that visible prefix and animates only the appended tail.
+    const resumed = `${grown} epsilon zeta eta`
+    act(() => {
+      rerender(<Markdown block={makeBlock('block-1', resumed, MessageBlockStatus.STREAMING)} />)
+    })
+    expect(visibleText(container)).toBe(grown)
+    advance(MARKDOWN_PARSE_CADENCE_MS)
+    const samples: string[] = []
+    for (let i = 0; i < 40 && rafQueue.size > 0; i++) {
+      flushOneFrame()
+      samples.push(visibleText(container))
+    }
+    expect(samples.length).toBeGreaterThan(0)
+    for (const sample of samples) expect(sample.startsWith(grown)).toBe(true)
+    expect(samples.at(-1)).toBe(resumed)
   })
 })

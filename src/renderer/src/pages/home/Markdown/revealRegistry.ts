@@ -24,8 +24,12 @@ export interface RevealUnit {
   text: string
   start: number
   end: number
-  /** Grapheme starts of `text`, cached when the unit is registered. */
-  cuts: number[]
+  /**
+   * Grapheme starts of `text`. Built only when a partial cut actually needs
+   * them, then cached for this registered text; a replace with different text
+   * drops the cache and a reset drops the unit.
+   */
+  cuts: number[] | null
   /** Source offsets map one code unit to one rendered code unit. */
   direct: boolean
 }
@@ -45,6 +49,12 @@ const floorCut = (cuts: number[], raw: number): number => {
   return cuts[lo] ?? 0
 }
 
+/** Grapheme starts for a unit, segmented once on the first partial cut. */
+const cutsOf = (unit: RevealUnit): number[] => {
+  if (unit.cuts === null) unit.cuts = buildGraphemeIndex(unit.text).boundaries
+  return unit.cuts
+}
+
 /**
  * Rendered prefix that may be shown for a source boundary, or `null` when the
  * unit must stay hidden. Before the unit starts it is always hidden; a partial
@@ -55,7 +65,7 @@ export const revealCut = (unit: RevealUnit, boundary: number): string | null => 
   if (boundary <= unit.start) return null
   if (boundary >= unit.end) return unit.text
   if (!unit.direct) return null
-  return unit.text.slice(0, floorCut(unit.cuts, boundary - unit.start))
+  return unit.text.slice(0, floorCut(cutsOf(unit), boundary - unit.start))
 }
 
 export class RevealRegistry {
@@ -73,7 +83,10 @@ export class RevealRegistry {
    */
   register(key: object, element: HTMLElement | null, unit: RevealUnitInput | null): void {
     if (!element || !unit) return
-    const cuts = buildGraphemeIndex(unit.text).boundaries
+    // Re-registering the same text keeps its cached cuts; any replacement text
+    // starts uncached so stale boundaries can never outlive their text.
+    const previous = this.units.get(key)
+    const cuts = previous?.text === unit.text ? previous.cuts : null
     const direct = unit.end - unit.start === unit.text.length
     const next: RevealUnit = { element, ...unit, cuts, direct }
     this.units.set(key, next)

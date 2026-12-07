@@ -49,6 +49,28 @@ const trackedSpan = (text: string) => {
   return { span, reads }
 }
 
+/** Record every grapheme segmentation while delegating to the real segmenter. */
+const withSegmenterSpy = <T>(run: (calls: string[]) => T): T => {
+  const Original = Intl.Segmenter
+  const calls: string[] = []
+  class CountingSegmenter {
+    segment(input: string) {
+      calls.push(input)
+      return new Original(undefined, { granularity: 'grapheme' }).segment(input)
+    }
+  }
+  Object.defineProperty(Intl, 'Segmenter', {
+    configurable: true,
+    writable: true,
+    value: CountingSegmenter as unknown as typeof Intl.Segmenter
+  })
+  try {
+    return run(calls)
+  } finally {
+    Object.defineProperty(Intl, 'Segmenter', { configurable: true, writable: true, value: Original })
+  }
+}
+
 describe('reveal registry DOM projection', () => {
   afterEach(() => {
     document.body.replaceChildren()
@@ -255,5 +277,59 @@ describe('reveal registry DOM projection', () => {
     registry.project(9)
     expect(early.textContent).toBe('early')
     expect(late.textContent).toBe('late')
+  })
+
+  it('never segments a fully revealed unit on register or revealAll', () => {
+    withSegmenterSpy((calls) => {
+      const registry = new RevealRegistry()
+      const first = connectedSpan('a👩‍💻e\u0301b')
+      registry.register({}, first, { text: 'a👩‍💻e\u0301b', start: 0, end: 8 })
+      registry.revealAll()
+
+      const second = connectedSpan('中文 tail')
+      registry.register({}, second, { text: '中文 tail', start: 8, end: 17 })
+      registry.revealAll()
+
+      expect(first.textContent).toBe('a👩‍💻e\u0301b')
+      expect(second.textContent).toBe('中文 tail')
+      expect(calls).toHaveLength(0)
+    })
+  })
+
+  it('segments only on a partial cut and caches per registered text', () => {
+    withSegmenterSpy((calls) => {
+      const registry = new RevealRegistry()
+      const key = {}
+      const text = 'a👩‍💻e\u0301中文b'
+      const span = connectedSpan(text)
+
+      registry.register(key, span, { text, start: 0, end: text.length })
+      expect(calls).toHaveLength(0)
+
+      registry.project(2)
+      expect(calls).toEqual([text])
+      const shown = span.textContent ?? ''
+      expect(text.startsWith(shown)).toBe(true)
+      expect(hasLoneSurrogate(shown)).toBe(false)
+
+      // Later partial frames and an identical re-registration reuse the cache.
+      registry.project(4)
+      registry.project(6)
+      registry.register(key, span, { text, start: 0, end: text.length })
+      registry.project(5)
+      expect(calls).toHaveLength(1)
+
+      // Replacement text drops the cache.
+      const replaced = `${text} tail`
+      registry.register(key, span, { text: replaced, start: 0, end: replaced.length })
+      registry.project(3)
+      expect(calls).toEqual([text, replaced])
+
+      // Reset drops the unit: a fresh registration segments again.
+      registry.clear()
+      registry.register(key, span, { text, start: 0, end: text.length })
+      registry.project(2)
+      expect(calls).toHaveLength(3)
+    })
   })
 })

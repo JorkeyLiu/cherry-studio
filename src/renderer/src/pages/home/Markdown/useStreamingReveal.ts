@@ -12,8 +12,12 @@ import {
 } from './revealStream'
 
 interface UseStreamingRevealOptions {
-  /** Latest fully parsed document snapshot. */
-  index: GraphemeIndex
+  /**
+   * Latest fully parsed document snapshot, or `null` while no partial reveal is
+   * active. A null index is never materialized: static/completed content is
+   * revealed in full without grapheme segmentation.
+   */
+  index: GraphemeIndex | null
   /** Mutated (not re-rendered) by every animation frame. */
   registry: RevealRegistry
   /** Streaming status from the message block. */
@@ -41,9 +45,10 @@ export function useStreamingReveal({ active, index, registry, resetKey }: UseStr
   // `useRef` has no lazy initializer: keep null until the first render and
   // create the cursor state exactly once, before any effect can read it.
   const stateRef = useRef<RevealCursorState | null>(null)
-  if (stateRef.current === null) stateRef.current = createRevealCursorState(index.length, now())
+  if (stateRef.current === null) stateRef.current = createRevealCursorState(index?.length ?? 0, now())
   const activeRef = useRef(active)
-  const indexRef = useRef(index)
+  const wasActiveRef = useRef(active)
+  const indexRef = useRef<GraphemeIndex | null>(index)
   const registryRef = useRef(registry)
   const reducedMotionRef = useRef(false)
   const mediaRef = useRef<MediaQueryList | null>(null)
@@ -52,7 +57,7 @@ export function useStreamingReveal({ active, index, registry, resetKey }: UseStr
   const resetKeyRef = useRef(resetKey)
 
   activeRef.current = active
-  indexRef.current = index
+  if (index) indexRef.current = index
   registryRef.current = registry
 
   const cancelFrame = useCallback(() => {
@@ -80,10 +85,19 @@ export function useStreamingReveal({ active, index, registry, resetKey }: UseStr
     if (!state) return
     const frameNow = now()
     const immediate = !activeRef.current || isHidden() || reducedMotionRef.current
-    const advanced = advanceRevealCursor(state, frameNow, DEFAULT_REVEAL_TIMING, immediate)
+    if (immediate) {
+      // Revealing everything needs no index, and a stale frame must never
+      // project an old snapshot over the terminal/hidden state.
+      stateRef.current = { ...state, cursor: state.target, lastFrameAt: frameNow }
+      registryRef.current.revealAll()
+      return
+    }
+    const index = indexRef.current
+    if (!index) return
+    const advanced = advanceRevealCursor(state, frameNow, DEFAULT_REVEAL_TIMING)
     stateRef.current = advanced.state
-    registryRef.current.project(graphemeOffset(indexRef.current, advanced.state.cursor))
-    if (!immediate && advanced.state.cursor < advanced.state.target) {
+    registryRef.current.project(graphemeOffset(index, advanced.state.cursor))
+    if (advanced.state.cursor < advanced.state.target) {
       scheduleRef.current()
     }
   }, [])
@@ -109,7 +123,7 @@ export function useStreamingReveal({ active, index, registry, resetKey }: UseStr
     }
     // A returning page never resumes from an old cursor: the latest visible
     // snapshot is fully revealed and any new target starts from that boundary.
-    stateRef.current = createRevealCursorState(indexRef.current.length, now())
+    stateRef.current = createRevealCursorState(indexRef.current?.length ?? 0, now())
     cancelFrame()
     registryRef.current.revealAll()
   }, [cancelFrame, revealAllNow])
@@ -161,13 +175,27 @@ export function useStreamingReveal({ active, index, registry, resetKey }: UseStr
   }, [cancelFrame, revealAllNow, syncReducedMotion, syncVisibility])
 
   useLayoutEffect(() => {
-    const latest = index.length
     const state = stateRef.current
     if (!state) return
+    const wasActive = wasActiveRef.current
+    wasActiveRef.current = active
     if (resetKeyRef.current !== resetKey) {
       resetKeyRef.current = resetKey
-      stateRef.current = createRevealCursorState(latest, now())
+      stateRef.current = createRevealCursorState(index?.length ?? 0, now())
       revealAllNow()
+      return
+    }
+    if (!index) {
+      // Static/completed content: reveal in full and never build an index.
+      if (!active || isHidden() || reducedMotionRef.current) revealAllNow()
+      return
+    }
+    const latest = index.length
+    if (active && !wasActive) {
+      // Resume: content already on screen stays visible; only the tail growing
+      // after this point animates.
+      stateRef.current = createRevealCursorState(latest, now())
+      registry.project(graphemeOffset(index, latest))
       return
     }
 
