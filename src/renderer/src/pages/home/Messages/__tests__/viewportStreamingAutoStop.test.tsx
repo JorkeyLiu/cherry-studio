@@ -230,6 +230,26 @@ describe('streaming auto-stop in the shared keeper', () => {
     keeper.unmount()
   })
 
+  it('reserves the scroll host top inset so the pinned heading stays below the floating band', () => {
+    const controller = new RouteViewportController(TARGET)
+    driveBottom(controller)
+    const surface = buildSurface()
+    // The scroll host declares 64px of top clearance (scroll-padding-top).
+    surface.container.style.scrollPaddingTop = '64px'
+    const keeper = renderKeeper(controller, surface)
+
+    act(() => {
+      surface.setScrollHeight(HEIGHT_GROWN)
+      keeper.rerender(1)
+    })
+    expect(surface.container.scrollTop).toBe(ROW_DOC_TOP - 64)
+    expect(controller.currentViewport).toBe('anchored')
+    // The adopted offset is the real row position after the clamp, measured in
+    // the keeper's row-top-minus-scrollport coordinate system.
+    expect(controller.getAnchorFor(TARGET)).toEqual({ kind: 'message', messageId: REPLY_ID, offset: 64 })
+    keeper.unmount()
+  })
+
   it('a live user interaction vetoes the automatic stop (manual input outranks)', () => {
     const controller = new RouteViewportController(TARGET)
     driveBottom(controller)

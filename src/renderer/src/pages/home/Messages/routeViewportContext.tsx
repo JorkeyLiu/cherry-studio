@@ -65,7 +65,7 @@ import {
   type RouteViewportSnapshot,
   type RouteVisualAnchor
 } from './routeViewportController'
-import { planStreamingAutoStop } from './streamingAutoStop'
+import { planStreamingAutoStop, resolveViewportTopInset } from './streamingAutoStop'
 export type ViewportPhaseAttr = 'idle' | 'positioning' | 'revealed'
 
 export type SnapshotCapturer = () => MeasuredRouteViewportSnapshot | null
@@ -3313,13 +3313,40 @@ export function useStableVisualAnchor(
             if (typeof replyId === 'string' && replyId.length > 0 && autoStopBypassRef.current !== replyId) {
               const row = resolveRow({ kind: 'message', messageId: replyId, offset: 0 })
               if (row && !isKeeperAnchorRowHidden(row, container)) {
+                const containerTop = container.getBoundingClientRect().top
+                const rowViewportTop = row.getBoundingClientRect().top - containerTop
+                // Existing target-clearance source: the scroll host's declared
+                // scroll-padding-top keeps targets clear of the floating titlebar.
+                // The band can still exceed it on macOS (--chat-band is
+                // max(30px, env(titlebar-area-height)) while this is
+                // navbar-height), so combine the REAL titlebar bottom on this
+                // streaming path only. No shared CSS or landing math changes.
+                let viewportInset = 0
+                try {
+                  viewportInset = resolveViewportTopInset(window.getComputedStyle(container).scrollPaddingTop)
+                } catch {}
+                try {
+                  const titlebar = container
+                    .closest('#chat-main')
+                    ?.querySelector<HTMLElement>('[data-testid="chat-titlebar"]')
+                  if (titlebar) {
+                    const clearance = titlebar.getBoundingClientRect().bottom - containerTop
+                    if (Number.isFinite(clearance) && clearance > viewportInset) viewportInset = clearance
+                  }
+                } catch {}
                 const decision = planStreamingAutoStop({
                   bottomTarget,
                   scrollTop: metrics.scrollTop,
-                  rowViewportTop: row.getBoundingClientRect().top - container.getBoundingClientRect().top
+                  rowViewportTop,
+                  viewportInset
                 })
                 if (decision?.stop) {
-                  const adopted = vp.controller.adoptAutomaticReadingAnchor(displayed, replyId, { offset: 0 })
+                  // Truthful offset in the keeper's anchor coordinate system
+                  // (row top minus scrollport top after the clamped write), not
+                  // an unconditional 0: at a reachable clamp it equals the
+                  // usable inset; at the physical edge it is the real residual.
+                  const offset = rowViewportTop - (decision.clampedScrollTop - metrics.scrollTop)
+                  const adopted = vp.controller.adoptAutomaticReadingAnchor(displayed, replyId, { offset })
                   if (adopted.taken) {
                     try {
                       container.scrollTop = decision.clampedScrollTop

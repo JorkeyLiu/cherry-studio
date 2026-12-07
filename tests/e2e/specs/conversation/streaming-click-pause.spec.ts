@@ -49,6 +49,8 @@ const BOTTOM_TOL = 100
 const PAUSED_MIN = 200
 const IMMEDIATE_TOL = 6
 const ANCHOR_TOL = 12
+/** Tight tolerance for "row actually clears the chat titlebar bottom" (sub-pixel layout). */
+const CLEARANCE_TOL = 2
 /** Product gate for genuine physical-bottom arrival (normal-flow distBottom ~= 0). */
 const PRODUCT_BOTTOM_TOL = 1
 /** Meaningful post-pause hold growth: multiple chunks, bounded to the finite mock budget. */
@@ -238,6 +240,52 @@ async function readAssistantRowTopOffset(page: Page): Promise<number | null> {
     if (!container || !row) return null
     return row.getBoundingClientRect().top - container.getBoundingClientRect().top
   })
+}
+
+/** Usable top inset declared by the scroll host (its scroll-padding-top). */
+async function readMessagesSafeInset(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const container = document.querySelector('#messages') as HTMLElement | null
+    if (!container) return 0
+    const parsed = Number.parseFloat(getComputedStyle(container).scrollPaddingTop)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  })
+}
+
+/** Newest assistant row start minus the chat titlebar bottom (>= 0 clears it). */
+async function readAssistantRowTitlebarClearance(page: Page): Promise<number | null> {
+  return page.evaluate(() => {
+    const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
+    const titlebar = document.querySelector('[data-testid="chat-titlebar"]') as HTMLElement | null
+    if (!row || !titlebar) return null
+    return row.getBoundingClientRect().top - titlebar.getBoundingClientRect().bottom
+  })
+}
+
+/**
+ * True while the newest assistant row is pinned on the usable top line and the
+ * tail still streams below the fold. The usable line is the larger of the scroll
+ * host's declared scroll-padding-top and the REAL titlebar bottom: on macOS
+ * --chat-band is max(30px, env(titlebar-area-height)) and may exceed the
+ * declared padding. Pure DOM geometry; it runs inside the page.
+ */
+function autoStopBoundarySettled({ tol, clearTol, away }: { tol: number; clearTol: number; away: number }): boolean {
+  const el = document.getElementById('messages') as HTMLElement | null
+  const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
+  if (!el || !row) return false
+  const containerTop = el.getBoundingClientRect().top
+  const rowTop = row.getBoundingClientRect().top
+  const offset = rowTop - containerTop
+  const safe = Number.parseFloat(getComputedStyle(el).scrollPaddingTop) || 0
+  const titlebar = document.querySelector('[data-testid="chat-titlebar"]') as HTMLElement | null
+  const titlebarBottom = titlebar ? titlebar.getBoundingClientRect().bottom - containerTop : 0
+  const usable = Math.max(safe, titlebarBottom)
+  const clearance = offset - titlebarBottom
+  return (
+    Math.abs(offset - usable) <= tol &&
+    clearance >= -clearTol &&
+    el.scrollHeight - el.clientHeight - el.scrollTop > away
+  )
 }
 
 /** Crossing-first visible anchor + container-relative offset (repo convention).
@@ -2073,18 +2121,21 @@ test.describe('Streaming click-to-pause follow', () => {
     // Automatic stop: continued growth pins the assistant row start at the
     // usable viewport top and leaves the new content below the fold.
     await page.waitForFunction(
-      ({ tol, away }) => {
-        const el = document.getElementById('messages') as HTMLElement | null
-        const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
-        if (!el || !row) return false
-        const offset = row.getBoundingClientRect().top - el.getBoundingClientRect().top
-        return Math.abs(offset) <= tol && el.scrollHeight - el.clientHeight - el.scrollTop > away
-      },
-      { tol: ANCHOR_TOL, away: 200 },
+      autoStopBoundarySettled,
+      { tol: ANCHOR_TOL, clearTol: CLEARANCE_TOL, away: 200 },
       { timeout: 90000 }
     )
     const offsetAtStop = await readAssistantRowTopOffset(page)
     expect(offsetAtStop, 'assistant row must be measurable at auto-stop').not.toBeNull()
+    const safeAtStop = await readMessagesSafeInset(page)
+    expect(offsetAtStop ?? -999, 'assistant row must not start above the declared safe line').toBeGreaterThanOrEqual(
+      safeAtStop - ANCHOR_TOL
+    )
+    const clearanceAtStop = await readAssistantRowTitlebarClearance(page)
+    expect(clearanceAtStop, 'chat titlebar must be measurable at auto-stop').not.toBeNull()
+    expect(clearanceAtStop ?? -999, 'pinned heading must clear the chat titlebar').toBeGreaterThanOrEqual(
+      -CLEARANCE_TOL
+    )
     const distAtStop = await readDistBottom(page)
     expect(distAtStop, 'new content must remain below the fold after auto-stop').toBeGreaterThan(200)
 
@@ -2092,7 +2143,8 @@ test.describe('Streaming click-to-pause follow', () => {
     // unread distance only grows while generation continues.
     const lenBeforeHold = (await streamBlockState(page, block))?.length ?? 0
     await waitForBlockGrowth(page, block, lenBeforeHold + 400)
-    expect(Math.abs((await readAssistantRowTopOffset(page)) ?? 999), 'anchored row must not drift').toBeLessThanOrEqual(
+    const heldOffset = await readAssistantRowTopOffset(page)
+    expect(Math.abs((heldOffset ?? 999) - (offsetAtStop ?? 0)), 'anchored row must not drift').toBeLessThanOrEqual(
       ANCHOR_TOL
     )
     expect(await readDistBottom(page), 'passive growth must not resume follow').toBeGreaterThan(distAtStop)
@@ -2134,14 +2186,8 @@ test.describe('Streaming click-to-pause follow', () => {
     // back-to-bottom click this reply clamps at its row start again while the
     // rest streams below the fold.
     await page.waitForFunction(
-      ({ tol, away }: { tol: number; away: number }) => {
-        const el = document.getElementById('messages') as HTMLElement | null
-        const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
-        if (!el || !row) return false
-        const offset = row.getBoundingClientRect().top - el.getBoundingClientRect().top
-        return Math.abs(offset) <= tol && el.scrollHeight - el.clientHeight - el.scrollTop > away
-      },
-      { tol: ANCHOR_TOL, away: 200 },
+      autoStopBoundarySettled,
+      { tol: ANCHOR_TOL, clearTol: CLEARANCE_TOL, away: 200 },
       { timeout: 90000 }
     )
     expect(
