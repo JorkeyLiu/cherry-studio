@@ -1017,14 +1017,11 @@ const TopicListItem = styled.div`
   gap: 1px;
   cursor: pointer;
   width: calc(100% - 20px);
-  transition:
-    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 
   .menu {
     opacity: 0;
     color: var(--color-icon);
-    transition: opacity 0.15s ease, color 0.15s ease;
+    transition: color 0.15s ease;
   }
 
   &:hover {
@@ -1082,7 +1079,6 @@ const TopicName = styled.div`
   position: relative;
   flex: 1;
   text-align: left;
-  transition: color 0.15s ease;
 
   ${TopicListItem}:hover &,
   ${TopicListItem}.active & {
