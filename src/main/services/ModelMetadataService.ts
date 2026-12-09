@@ -21,7 +21,7 @@ import {
   parseModelMetadataCache,
   toModelMetadataStatus
 } from '@shared/modelMetadata'
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 
 import { getCacheDir, writeWithLock } from '../utils/file'
 
@@ -33,6 +33,14 @@ const logger = loggerService.withContext('ModelMetadataService')
  * restarts an incomplete provider source is simply due again on load.
  */
 export const MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS = 60 * 60 * 1000
+
+/**
+ * Canonical failures reuse the same bounded in-session retry policy as
+ * provider failures. The canonical attempt clock is memory-only: a failed
+ * attempt never advances `snapshot.fetchedAt` and is never persisted, so a
+ * restart simply retries a still-stale canonical source on load/focus.
+ */
+export const MODEL_METADATA_CANONICAL_RETRY_INTERVAL_MS = MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS
 
 /**
  * Current provider-normalization semantics revision (Main-local, persisted
@@ -59,6 +67,36 @@ export interface ModelMetadataServiceDeps {
   now?: () => number
   /** UTF-8 byte cap per fetched body (default MODEL_METADATA_MAX_BYTES). */
   maxBytes?: number
+  /**
+   * Payloadless invalidation broadcast to live renderer windows, invoked
+   * only when a newer usable catalog replaces the published snapshot.
+   * Defaults to `broadcastModelMetadataSnapshotChanged`.
+   */
+  broadcastSnapshotChanged?: () => void
+}
+
+/**
+ * Best-effort payloadless invalidation to every live window. Destroyed
+ * windows/webContents are skipped and one failing window never prevents
+ * the others; renderers re-read the authoritative snapshot cache-only.
+ */
+export function broadcastModelMetadataSnapshotChanged(): void {
+  let windows: BrowserWindow[]
+  try {
+    windows = BrowserWindow.getAllWindows()
+  } catch {
+    return
+  }
+  for (const win of windows) {
+    try {
+      if (win.isDestroyed()) continue
+      const webContents = win.webContents
+      if (!webContents || webContents.isDestroyed()) continue
+      webContents.send(IpcChannel.ModelMetadata_SnapshotChanged)
+    } catch {
+      // Best-effort per window: never throw into the refresh path.
+    }
+  }
 }
 
 async function defaultReadCacheFile(filePath: string): Promise<string> {
@@ -101,8 +139,12 @@ type FetchJsonOutcome =
  * - Startup and request paths never fail because of this service: refresh
  *   failures retain the prior memory/disk snapshot and are logged with a
  *   sanitized reason (status/reason only — never bodies or file paths).
- * - No recurring timer: staleness is evaluated on access (`refreshIfStale`)
- *   and refreshes run in the background, at most once per 24h.
+ * - No recurring timer: staleness is evaluated on access (`refreshIfStale`,
+ *   including ordinary window-focus triggers wired by the app lifecycle)
+ *   and refreshes run in the background, at most once per 24h per source.
+ * - When a refresh publishes a newer usable catalog, live renderers get a
+ *   payloadless invalidation and re-read the authoritative snapshot; a
+ *   304-only clock advance or a failed attempt publishes nothing.
  */
 export class ModelMetadataService {
   private snapshot: ModelMetadataSnapshot | null = null
@@ -120,9 +162,18 @@ export class ModelMetadataService {
   // Neither is part of the renderer-facing snapshot.
   private providersFetchedAt: number | null = null
   private providersLastAttemptAt: number | null = null
+  // Main-local canonical failure clock (memory-only, never persisted):
+  // gates automatic canonical retries after a failed attempt exactly like
+  // the provider attempt clock, so focus/access cannot spin the network.
+  private canonicalLastAttemptAt: number | null = null
   // Provider data fetched successfully while no canonical snapshot exists
   // yet (cold canonical failure); reused instead of refetching if fresh.
   private pendingProviders: Record<string, NormalizedProviderSource> | null = null
+  // Effective-proxy recovery bookkeeping (Main-local): the proxy key whose
+  // one post-proxy recovery chance has been consumed, plus a recovery
+  // deferred until the pre-proxy in-flight round settles.
+  private proxyRecoveryAppliedKey: string | null = null
+  private pendingProxyRecoveryKey: string | null = null
 
   constructor(deps: ModelMetadataServiceDeps = {}) {
     this.deps = {
@@ -131,6 +182,7 @@ export class ModelMetadataService {
       writeCacheFileAtomic: deps.writeCacheFileAtomic ?? defaultWriteCacheFileAtomic,
       now: deps.now ?? Date.now,
       maxBytes: deps.maxBytes ?? MODEL_METADATA_MAX_BYTES,
+      broadcastSnapshotChanged: deps.broadcastSnapshotChanged ?? broadcastModelMetadataSnapshotChanged,
       ...(deps.cacheFilePath ? { cacheFilePath: deps.cacheFilePath } : {})
     }
   }
@@ -215,16 +267,37 @@ export class ModelMetadataService {
   }
 
   /**
+   * Canonical source due check at `now`: due when there is no snapshot or
+   * its last success is at least 24h old, unless a failed attempt in this
+   * session is still inside the bounded retry window. `bypassRetryBackoff`
+   * (post-proxy recovery only) skips the attempt gate but never freshness.
+   */
+  private canonicalDueAt(now: number, bypassRetryBackoff = false): boolean {
+    if (this.snapshot && now - this.snapshot.fetchedAt < MODEL_METADATA_REFRESH_INTERVAL_MS) {
+      return false
+    }
+    if (
+      !bypassRetryBackoff &&
+      this.canonicalLastAttemptAt !== null &&
+      now - this.canonicalLastAttemptAt < MODEL_METADATA_CANONICAL_RETRY_INTERVAL_MS
+    ) {
+      return false
+    }
+    return true
+  }
+
+  /**
    * Provider-serving source due check at `now`: due when it never succeeded
    * (incomplete) or its last success is at least 24h old, unless a failed
    * attempt in this session is still inside the bounded retry window.
    * A complete-fresh provider source is never due.
    */
-  private providersDueAt(now: number): boolean {
+  private providersDueAt(now: number, bypassRetryBackoff = false): boolean {
     if (this.providersFetchedAt !== null && now - this.providersFetchedAt < MODEL_METADATA_REFRESH_INTERVAL_MS) {
       return false
     }
     if (
+      !bypassRetryBackoff &&
       this.providersLastAttemptAt !== null &&
       now - this.providersLastAttemptAt < MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS
     ) {
@@ -234,13 +307,13 @@ export class ModelMetadataService {
   }
 
   /**
-   * True when either source is due: no snapshot, the canonical snapshot is
-   * older than 24h, or the provider-serving source is incomplete/stale
-   * (even when the canonical timestamp is still fresh).
+   * True when either source is due for an automatic round: no snapshot (or
+   * a stale canonical clock) with the canonical retry gate open, or the
+   * provider-serving source incomplete/stale with its gate open (even when
+   * the canonical timestamp is still fresh).
    */
   shouldRefresh(now: number = this.deps.now()): boolean {
-    if (!this.snapshot) return true
-    return now - this.snapshot.fetchedAt >= MODEL_METADATA_REFRESH_INTERVAL_MS || this.providersDueAt(now)
+    return this.canonicalDueAt(now) || this.providersDueAt(now)
   }
 
   /**
@@ -308,18 +381,71 @@ export class ModelMetadataService {
   /**
    * Fetch, validate, normalize, and persist. Concurrent callers share one
    * in-flight refresh. Failure retains the prior memory/disk snapshot and
-   * returns/logs a sanitized reason.
+   * returns/logs a sanitized reason. `bypassRetryBackoff` is for the
+   * one-time post-proxy recovery only: it skips the in-session attempt
+   * gates while per-source freshness still decides what is fetched.
    */
-  async refresh(options: { force?: boolean } = {}): Promise<ModelMetadataRefreshResult> {
+  async refresh(options: { force?: boolean; bypassRetryBackoff?: boolean } = {}): Promise<ModelMetadataRefreshResult> {
     if (this.inFlight) return this.inFlight
-    if (!options.force && !this.shouldRefresh()) {
+    if (!options.force && !options.bypassRetryBackoff && !this.shouldRefresh()) {
       return { ok: true, fetchedAt: this.snapshot?.fetchedAt, reason: 'fresh-cache' }
     }
-    this.inFlight = this.doRefresh(options.force === true)
+    this.inFlight = this.doRefresh(options.force === true, options.bypassRetryBackoff === true)
     try {
       return await this.inFlight
     } finally {
       this.inFlight = null
+    }
+  }
+
+  /**
+   * Post-proxy recovery, driven from Main after a successful proxy
+   * configuration (`App_Proxy`); never throws. The boot fetch can begin
+   * before the configured proxy is effective, so a legitimate
+   * initial/effective proxy change earns exactly one recovery round for
+   * sources that are due ignoring the retry backoff — including a stale
+   * last-good catalog — while a healthy catalog refetches nothing and
+   * repeating the same effective config cannot bypass the bounded retry.
+   * If a pre-proxy round is still in flight, recovery is deferred until
+   * it settles and then re-evaluated against the settled clocks.
+   */
+  async recoverAfterProxyApplied(proxyKey: string): Promise<void> {
+    try {
+      if (this.proxyRecoveryAppliedKey === proxyKey) return
+      if (this.inFlight) {
+        if (this.pendingProxyRecoveryKey !== proxyKey) {
+          this.pendingProxyRecoveryKey = proxyKey
+          const flight = this.inFlight
+          const reopen = () => {
+            if (this.pendingProxyRecoveryKey !== proxyKey) return
+            this.pendingProxyRecoveryKey = null
+            void this.recoverAfterProxyApplied(proxyKey)
+          }
+          void flight.then(reopen, reopen)
+        }
+        return
+      }
+      // Consume this effective config before any await so concurrent or
+      // repeated notifications for the same key cannot earn another round.
+      this.proxyRecoveryAppliedKey = proxyKey
+      if (!this.diskLoaded) {
+        await this.ensureLoaded()
+      }
+      if (this.inFlight) {
+        // A round started after the proxy took effect (e.g. kicked off by
+        // the load above) is already a post-proxy round: join, don't add.
+        try {
+          await this.inFlight
+        } catch {
+          // Settled failure is retained as last-good by the round itself.
+        }
+        return
+      }
+      const now = this.deps.now()
+      if (!this.canonicalDueAt(now, true) && !this.providersDueAt(now, true)) return
+      await this.refresh({ bypassRetryBackoff: true })
+    } catch (error) {
+      logger.warn('model metadata post-proxy recovery failed; keeping last-good snapshot', error as Error)
     }
   }
 
@@ -398,14 +524,15 @@ export class ModelMetadataService {
     }
   }
 
-  private async doRefresh(force = false): Promise<ModelMetadataRefreshResult> {
+  private async doRefresh(force = false, bypassRetryBackoff = false): Promise<ModelMetadataRefreshResult> {
     const now = this.deps.now()
     const prior = this.snapshot
     // Per-source due decisions through the one shared scheduler: a fresh
     // source is not re-queried, an incomplete/stale source is due on its
-    // own clock. `force` makes both due (manual refresh).
-    const canonicalDue = force || !prior || now - prior.fetchedAt >= MODEL_METADATA_REFRESH_INTERVAL_MS
-    const providersDue = force || this.providersDueAt(now)
+    // own clock. `force` makes both due (manual refresh); the post-proxy
+    // bypass only opens the attempt gates, never freshness.
+    const canonicalDue = force || this.canonicalDueAt(now, bypassRetryBackoff)
+    const providersDue = force || this.providersDueAt(now, bypassRetryBackoff)
 
     // --- Canonical source (models.json, ETag-revalidated as before) ---
     let canonicalModels = prior?.models
@@ -414,6 +541,7 @@ export class ModelMetadataService {
     let notModified = false
     let canonicalFailure: { reason: ModelMetadataRefreshReason; detail?: string } | undefined
     if (canonicalDue) {
+      this.canonicalLastAttemptAt = now
       const modelsOutcome = await this.fetchJson(MODEL_METADATA_ENDPOINT, etag)
       if (modelsOutcome.status === 'not-modified') {
         if (prior) {
@@ -481,6 +609,7 @@ export class ModelMetadataService {
           this.snapshot = { ...prior, providers }
           this.pendingProviders = null
           await this.persistBestEffort()
+          this.publishSnapshotChanged(prior, this.snapshot)
         }
         return this.fail(failure.reason, failure.detail)
       }
@@ -493,7 +622,7 @@ export class ModelMetadataService {
     // Canonical is fresh, revalidated (304), or newly fetched. Only a
     // canonical fetch/revalidation advances the canonical clock; a
     // provider-only recovery leaves `fetchedAt` untouched.
-    const fetchedAt = canonicalDue ? now : prior.fetchedAt
+    const fetchedAt = canonicalDue || !prior ? now : prior.fetchedAt
     this.snapshot = {
       source: 'models.dev',
       fetchedAt,
@@ -504,8 +633,27 @@ export class ModelMetadataService {
     this.pendingProviders = null
     this.lastFailureReason = undefined
     await this.persistBestEffort()
+    this.publishSnapshotChanged(prior, this.snapshot)
     logger.info('model metadata refreshed', { models: Object.keys(canonicalModels ?? {}).length })
     return notModified ? { ok: true, fetchedAt, notModified: true } : { ok: true, fetchedAt }
+  }
+
+  /**
+   * Publish invalidation only when the usable catalog content replaced:
+   * a newly fetched canonical map or provider-serving map (fresh object
+   * identity from normalization) notifies even when the canonical
+   * `fetchedAt` is unchanged (provider-only refresh); a 304-only revalidation
+   * reuses both prior maps and publishes nothing, as does any failed round
+   * (which never reaches here with replaced content).
+   */
+  private publishSnapshotChanged(prior: ModelMetadataSnapshot | null, next: ModelMetadataSnapshot | null): void {
+    if (!next) return
+    if (prior && prior.models === next.models && prior.providers === next.providers) return
+    try {
+      this.deps.broadcastSnapshotChanged()
+    } catch (error) {
+      logger.warn('model metadata snapshot-changed broadcast failed; renderers keep prior projection', error as Error)
+    }
   }
 
   private async persistBestEffort(): Promise<void> {
@@ -557,4 +705,33 @@ export function registerModelMetadataIpc(service: ModelMetadataService = modelMe
   })
   ipcMain.handle(IpcChannel.ModelMetadata_Refresh, () => service.refresh({ force: true }))
   ipcMain.handle(IpcChannel.ModelMetadata_GetStatus, () => service.getStatus())
+}
+
+/**
+ * Minimal app surface needed for focus wiring (the real Electron `app`
+ * satisfies it structurally in src/main/index.ts).
+ */
+export interface ModelMetadataFocusAppLike {
+  on(event: 'browser-window-focus', listener: () => void): unknown
+  removeListener(event: 'browser-window-focus', listener: () => void): unknown
+}
+
+/**
+ * Ordinary window focus is the only automatic re-check trigger besides
+ * access/startup: every focus runs the single owner's `refreshIfStale`,
+ * which dedupes in-flight rounds and respects freshness plus the bounded
+ * per-source retry gates — healthy, in-flight, and backoff states issue
+ * no duplicate network requests. Returns an unsubscribe for quit cleanup.
+ */
+export function registerModelMetadataFocusRefresh(
+  service: ModelMetadataService,
+  appLike: ModelMetadataFocusAppLike
+): () => void {
+  const listener = () => {
+    void service.refreshIfStale()
+  }
+  appLike.on('browser-window-focus', listener)
+  return () => {
+    appLike.removeListener('browser-window-focus', listener)
+  }
 }

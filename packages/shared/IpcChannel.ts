@@ -232,6 +232,9 @@ export enum IpcChannel {
   ModelMetadata_GetSnapshot = 'model-metadata:get-snapshot',
   ModelMetadata_Refresh = 'model-metadata:refresh',
   ModelMetadata_GetStatus = 'model-metadata:get-status',
+  // Main → renderer payloadless invalidation: a newer usable catalog was
+  // published; renderers re-read the authoritative snapshot cache-only.
+  ModelMetadata_SnapshotChanged = 'model-metadata:snapshot-changed',
 
   // ProviderLogo — optional models.dev logo enhancement (never gates admission).
   ProviderLogo_GetLogo = 'provider-logo:get-logo',

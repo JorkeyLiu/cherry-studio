@@ -523,7 +523,19 @@ const api = {
     // Reactive registry status: loading (no snapshot, in progress), ready
     // (snapshot available; refresh failures stay ready), unavailable (no
     // snapshot, completed failure with a sanitized reason).
-    getStatus: (): Promise<ModelMetadataStatus> => ipcRenderer.invoke(IpcChannel.ModelMetadata_GetStatus)
+    getStatus: (): Promise<ModelMetadataStatus> => ipcRenderer.invoke(IpcChannel.ModelMetadata_GetStatus),
+    // Payloadless invalidation: Main published a newer usable catalog. The
+    // renderer re-reads the authoritative snapshot cache-only; the catalog
+    // itself is never pushed to windows.
+    onSnapshotChanged: (callback: () => void): (() => void) => {
+      const listener = () => {
+        callback()
+      }
+      ipcRenderer.on(IpcChannel.ModelMetadata_SnapshotChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IpcChannel.ModelMetadata_SnapshotChanged, listener)
+      }
+    }
   },
   providerLogo: {
     // Optional models.dev provider-logo enhancement. Null/empty when the

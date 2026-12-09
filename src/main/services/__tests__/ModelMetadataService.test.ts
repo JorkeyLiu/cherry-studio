@@ -12,6 +12,7 @@ import {
   MODEL_METADATA_PROVIDER_NORMALIZATION_REVISION,
   MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS,
   ModelMetadataService,
+  registerModelMetadataFocusRefresh,
   registerModelMetadataIpc
 } from '../ModelMetadataService'
 
@@ -1045,5 +1046,215 @@ describe('registerModelMetadataIpc', () => {
     expect(handler?.(null)).toBe(cached)
     expect(immediate).toHaveBeenCalledTimes(2)
     expect(joined).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ModelMetadataService focus refresh registration', () => {
+  function fakeApp() {
+    const listeners = new Set<() => void>()
+    return {
+      listeners,
+      on: vi.fn((_event: string, listener: () => void) => {
+        listeners.add(listener)
+      }),
+      removeListener: vi.fn((_event: string, listener: () => void) => {
+        listeners.delete(listener)
+      }),
+      focus: () => listeners.forEach((listener) => listener())
+    }
+  }
+
+  it('routes window focus to refreshIfStale (never force) and unregisters on unsubscribe', async () => {
+    const { service } = makeService()
+    const spy = vi.spyOn(service, 'refreshIfStale').mockResolvedValue(undefined)
+    const app = fakeApp()
+    const unregister = registerModelMetadataFocusRefresh(service, app as never)
+    expect(app.on).toHaveBeenCalledWith('browser-window-focus', expect.any(Function))
+
+    app.focus()
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenCalledWith()
+
+    unregister()
+    expect(app.removeListener).toHaveBeenCalledWith('browser-window-focus', expect.any(Function))
+    app.focus()
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  it('issues no fetch on focus while fresh, and dedupes focus during an in-flight round', async () => {
+    const fresh = makeService()
+    fresh.readCacheFile.mockResolvedValue(certifiedDiskEnvelope(completeDiskSnapshot(1_000_000), 1_000_000, 900_000))
+    await fresh.service.ensureLoaded()
+    const freshApp = fakeApp()
+    registerModelMetadataFocusRefresh(fresh.service, freshApp as never)
+    freshApp.focus()
+    freshApp.focus()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fresh.fetchFn).not.toHaveBeenCalled()
+
+    let releaseFetch!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve
+    })
+    const staleNow = 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1
+    const stale = makeService({ now: () => staleNow })
+    stale.readCacheFile.mockResolvedValue(diskEnvelope(diskSnapshot(), '"v1"'))
+    await stale.service.ensureLoaded()
+    stale.fetchFn.mockImplementation((url: string) =>
+      gate.then(() =>
+        mockResponse({
+          text: String(url).includes('models.json')
+            ? JSON.stringify(RAW_CANONICAL_FIXTURE)
+            : JSON.stringify(RAW_PROVIDER_SOURCES_FIXTURE)
+        })
+      )
+    )
+    const staleApp = fakeApp()
+    registerModelMetadataFocusRefresh(stale.service, staleApp as never)
+    staleApp.focus()
+    staleApp.focus()
+    staleApp.focus()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(stale.fetchFn).toHaveBeenCalledTimes(1)
+    releaseFetch()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(stale.fetchFn).toHaveBeenCalledTimes(2)
+    // Settled and fresh now: further focus is a no-op.
+    staleApp.focus()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(stale.fetchFn).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('ModelMetadataService snapshot-changed broadcast', () => {
+  it('broadcasts once on a successful publish, never on pure failure', async () => {
+    const broadcast = vi.fn()
+    const ok = makeService({ broadcastSnapshotChanged: broadcast })
+    mockBothSuccess(ok.fetchFn)
+    await ok.service.refresh({ force: true })
+    expect(broadcast).toHaveBeenCalledTimes(1)
+    expect(ok.service.getSnapshot()).not.toBeNull()
+
+    const failingBroadcast = vi.fn()
+    const failing = makeService({ broadcastSnapshotChanged: failingBroadcast })
+    failing.fetchFn.mockRejectedValue(new Error('down'))
+    const result = await failing.service.refresh({ force: true })
+    expect(result.ok).toBe(false)
+    expect(failingBroadcast).not.toHaveBeenCalled()
+    expect(failing.service.getSnapshot()).toBeNull()
+  })
+
+  it('does not broadcast on a pure canonical 304 revalidation', async () => {
+    const broadcast = vi.fn()
+    const now = 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1
+    const { service, fetchFn, readCacheFile } = makeService({ now: () => now, broadcastSnapshotChanged: broadcast })
+    // Canonical stale, provider certificate fresh: only models.json is due.
+    readCacheFile.mockResolvedValue(certifiedDiskEnvelope(completeDiskSnapshot(500_000), 500_000, now))
+    await service.ensureLoaded()
+    fetchFn.mockResolvedValue(mockResponse({ status: 304, ok: false, text: '' }))
+
+    const result = await service.refresh()
+    expect(result).toEqual({ ok: true, fetchedAt: now, notModified: true })
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(broadcast).not.toHaveBeenCalled()
+  })
+
+  it('broadcasts on a provider-only recovery even when canonical fetchedAt is unchanged', async () => {
+    const broadcast = vi.fn()
+    const { service, fetchFn, readCacheFile } = makeService({ broadcastSnapshotChanged: broadcast })
+    readCacheFile.mockResolvedValue(diskEnvelope(incompleteDiskSnapshot(1_000_000)))
+    await service.ensureLoaded()
+    fetchFn.mockImplementation((url: string) => {
+      expect(String(url)).toContain('api.json')
+      return Promise.resolve(mockResponse({ text: JSON.stringify(RAW_API_WITH_FREE_ROW) }))
+    })
+
+    const snapshot = await service.getSnapshotAfterStaleRefresh()
+    expect(snapshot?.fetchedAt).toBe(1_000_000)
+    expect(broadcast).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ModelMetadataService post-proxy recovery', () => {
+  it('recovers a cold pre-proxy failure once per effective config, ignoring backoff but not freshness', async () => {
+    let now = 1_000_000
+    const { service, fetchFn, readCacheFile } = makeService({ now: () => now })
+    readCacheFile.mockRejectedValue(new Error('no cache'))
+    await service.ensureLoaded()
+
+    // Cold boot fetch raced before the proxy was effective: fails, and the
+    // bounded in-session retry gate suppresses automatic re-attempts.
+    fetchFn.mockRejectedValue(new Error('pre-proxy down'))
+    await service.refresh()
+    expect(service.getStatus().kind).toBe('unavailable')
+    await service.refreshIfStale()
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+
+    // Successful proxy application earns exactly one recovery round.
+    mockBothSuccess(fetchFn)
+    await service.recoverAfterProxyApplied('fixed_servers:http://proxy.example:8080:')
+    expect(service.getStatus().kind).toBe('ready')
+    expect(fetchFn).toHaveBeenCalledTimes(4)
+
+    // Repeating the same effective config earns nothing more, and a changed
+    // key still refetches nothing while the catalog is healthy-fresh.
+    await service.recoverAfterProxyApplied('fixed_servers:http://proxy.example:8080:')
+    await service.recoverAfterProxyApplied('direct::')
+    expect(fetchFn).toHaveBeenCalledTimes(4)
+    now += 1
+  })
+
+  it('permits one recovery for a stale usable snapshot after a failed attempt gated the retry', async () => {
+    const now = 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1
+    const { service, fetchFn, readCacheFile } = makeService({ now: () => now })
+    readCacheFile.mockResolvedValue(diskEnvelope(diskSnapshot(), '"v1"'))
+    await service.ensureLoaded()
+    const cached = service.getSnapshot()
+
+    fetchFn.mockRejectedValue(new Error('down'))
+    await service.refresh()
+    expect(service.getSnapshot()).toBe(cached)
+    // Automatic paths are gated by the attempt clock...
+    await service.refreshIfStale()
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+
+    // ...but one post-proxy recovery bypasses it because the snapshot is stale.
+    mockBothSuccess(fetchFn)
+    await service.recoverAfterProxyApplied('system:http://proxy.example:3128:<local>')
+    expect(service.getSnapshot()?.fetchedAt).toBe(now)
+    expect(fetchFn).toHaveBeenCalledTimes(4)
+    await service.recoverAfterProxyApplied('system:http://proxy.example:3128:<local>')
+    expect(fetchFn).toHaveBeenCalledTimes(4)
+  })
+
+  it('defers recovery until a pre-proxy in-flight round settles, then re-evaluates', async () => {
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const { service, fetchFn, readCacheFile } = makeService()
+    readCacheFile.mockRejectedValue(new Error('no cache'))
+    await service.ensureLoaded()
+
+    let calls = 0
+    fetchFn.mockImplementation((url: string) => {
+      calls += 1
+      const body = String(url).includes('models.json')
+        ? JSON.stringify(RAW_CANONICAL_FIXTURE)
+        : JSON.stringify(RAW_PROVIDER_SOURCES_FIXTURE)
+      if (calls <= 2) return firstGate.then(() => Promise.reject(new Error('pre-proxy down')))
+      return Promise.resolve(mockResponse({ text: body }))
+    })
+
+    const boot = service.refresh()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    const recovery = service.recoverAfterProxyApplied('direct::')
+    releaseFirst()
+    await boot
+    await recovery
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(service.getStatus().kind).toBe('ready')
+    expect(fetchFn).toHaveBeenCalledTimes(4)
   })
 })

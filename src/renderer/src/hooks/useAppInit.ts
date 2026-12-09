@@ -5,7 +5,6 @@ import { useTheme } from '@renderer/context/ThemeProvider'
 import db from '@renderer/databases'
 import i18n from '@renderer/i18n'
 import KnowledgeQueue from '@renderer/queue/KnowledgeQueue'
-import { applyProxyAndRetryModelMetadata } from '@renderer/services/proxyMetadataRetry'
 import { createSaveDataHandler } from '@renderer/services/saveData'
 import { handleSaveData, useAppDispatch } from '@renderer/store'
 import { setAvatar, setFilesPath, setResourcesPath, setUpdateState } from '@renderer/store/runtime'
@@ -112,7 +111,22 @@ export function useAppInit() {
   }, [dispatch, autoCheckUpdate])
 
   useEffect(() => {
-    void applyProxyAndRetryModelMetadata({ proxyMode, proxyUrl, proxyBypassRules })
+    // Proxy/metadata recovery timing lives in Main: a successful App_Proxy
+    // configuration drives the one-time post-proxy catalog recovery there.
+    // This effect only applies the configured proxy, best-effort.
+    void (async () => {
+      try {
+        if (proxyMode === 'system') {
+          await window.api.setProxy('system', undefined)
+        } else if (proxyMode === 'custom') {
+          if (proxyUrl) await window.api.setProxy(proxyUrl, proxyBypassRules)
+        } else {
+          await window.api.setProxy('', undefined)
+        }
+      } catch {
+        // Best-effort: startup stays nonblocking and no retry is driven here.
+      }
+    })()
   }, [proxyUrl, proxyMode, proxyBypassRules])
 
   useEffect(() => {

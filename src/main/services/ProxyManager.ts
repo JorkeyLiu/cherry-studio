@@ -7,11 +7,49 @@ import { NodeProxyController } from './proxy/nodeProxy'
 
 const logger = loggerService.withContext('ProxyManager')
 
+/** Listener invoked after a proxy configuration is successfully applied. */
+export type ProxyAppliedListener = (proxyKey: string, config: ProxyConfig) => void
+
+/**
+ * Effective-config identity for change detection: mode plus the resolved
+ * rules. For `system` mode the resolved config carries the OS proxy rules,
+ * so an unchanged system proxy repeats share a key while any effective
+ * change (explicit or monitor-detected) earns a new one.
+ */
+export function proxyConfigKey(config: ProxyConfig): string {
+  return `${config.mode}:${config.proxyRules ?? ''}:${config.proxyBypassRules ?? ''}`
+}
+
 export class ProxyManager {
   private config: ProxyConfig = { mode: 'direct' }
   private systemProxyInterval: NodeJS.Timeout | null = null
   private isSettingProxy = false
   private nodeProxyController = new NodeProxyController(logger)
+  private readonly proxyAppliedListeners = new Set<ProxyAppliedListener>()
+
+  /**
+   * Subscribe to successful proxy applications. Every successful
+   * `configureProxy` — explicit IPC configuration and the 60s system-proxy
+   * monitor alike — notifies through this one hook exactly once, after the
+   * effective config is stored. Returns an unsubscribe function.
+   */
+  onProxyApplied(listener: ProxyAppliedListener): () => void {
+    this.proxyAppliedListeners.add(listener)
+    return () => {
+      this.proxyAppliedListeners.delete(listener)
+    }
+  }
+
+  private notifyProxyApplied(config: ProxyConfig): void {
+    const key = proxyConfigKey(config)
+    for (const listener of [...this.proxyAppliedListeners]) {
+      try {
+        listener(key, { ...config })
+      } catch (error) {
+        logger.warn('proxy-applied listener failed; proxy stays applied', error as Error)
+      }
+    }
+  }
 
   private async monitorSystemProxy(): Promise<void> {
     this.clearSystemProxyMonitor()
@@ -65,6 +103,10 @@ export class ProxyManager {
 
       this.setGlobalProxy(config)
       this.config = config
+      // Successful application only: explicit configuration and monitor
+      // changes converge here, once per applied effective config. A
+      // rejected configuration (throw below) never notifies.
+      this.notifyProxyApplied(config)
     } catch (error) {
       logger.error('Failed to config proxy:', error as Error)
       throw error

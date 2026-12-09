@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   applyNodeProxyFromEnvironment,
@@ -8,6 +8,31 @@ import {
   getProxyProtocol,
   ProxyBypassRuleMatcher
 } from '../proxy/nodeProxy'
+
+const { mockGetSystemProxy, mockSessionSetProxy } = vi.hoisted(() => ({
+  mockGetSystemProxy: vi.fn(),
+  mockSessionSetProxy: vi.fn()
+}))
+
+vi.mock('electron', () => ({
+  app: { setProxy: vi.fn() },
+  session: {
+    defaultSession: { setProxy: mockSessionSetProxy },
+    fromPartition: () => ({ setProxy: mockSessionSetProxy })
+  }
+}))
+
+vi.mock('os-proxy-config', () => ({
+  getSystemProxy: mockGetSystemProxy
+}))
+
+vi.mock('@logger', () => ({
+  loggerService: {
+    withContext: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() })
+  }
+}))
+
+import { proxyConfigKey, ProxyManager } from '../ProxyManager'
 
 describe('ProxyManager - bypass evaluation', () => {
   let matcher: ProxyBypassRuleMatcher
@@ -173,5 +198,93 @@ describe('ProxyManager - bypass evaluation', () => {
       proxyRules: 'socks5://127.0.0.1:6153',
       proxyBypassRules: 'localhost'
     })
+  })
+})
+
+describe('ProxyManager onProxyApplied hook', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('notifies once per successful explicit configuration with the effective key, and stays silent on rejection', async () => {
+    const manager = new ProxyManager()
+    const listener = vi.fn()
+    manager.onProxyApplied(listener)
+
+    await manager.configureProxy({
+      mode: 'fixed_servers',
+      proxyRules: 'http://proxy.example:8080',
+      proxyBypassRules: '<local>'
+    })
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenCalledWith('fixed_servers:http://proxy.example:8080:<local>', {
+      mode: 'fixed_servers',
+      proxyRules: 'http://proxy.example:8080',
+      proxyBypassRules: '<local>'
+    })
+
+    // Repeat of the same effective config notifies with the same key;
+    // downstream dedupe owns the one-recovery-per-key policy.
+    await manager.configureProxy({
+      mode: 'fixed_servers',
+      proxyRules: 'http://proxy.example:8080',
+      proxyBypassRules: '<local>'
+    })
+    expect(listener).toHaveBeenCalledTimes(2)
+    expect(listener.mock.calls[1][0]).toBe(listener.mock.calls[0][0])
+
+    mockGetSystemProxy.mockRejectedValue(new Error('os proxy unreadable'))
+    await expect(manager.configureProxy({ mode: 'system' })).rejects.toThrow('os proxy unreadable')
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('a throwing listener never breaks proxy application or other listeners', async () => {
+    const manager = new ProxyManager()
+    const good = vi.fn()
+    manager.onProxyApplied(() => {
+      throw new Error('listener down')
+    })
+    manager.onProxyApplied(good)
+    await expect(manager.configureProxy({ mode: 'direct' })).resolves.toBeUndefined()
+    expect(good).toHaveBeenCalledTimes(1)
+    expect(good.mock.calls[0][0]).toBe('direct::')
+  })
+
+  it('supports unsubscribe', async () => {
+    const manager = new ProxyManager()
+    const listener = vi.fn()
+    const unsubscribe = manager.onProxyApplied(listener)
+    unsubscribe()
+    await manager.configureProxy({ mode: 'direct' })
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it('the 60s system-proxy monitor notifies on effective change only, with the resolved key', async () => {
+    vi.useFakeTimers()
+    const manager = new ProxyManager()
+    const listener = vi.fn()
+    manager.onProxyApplied(listener)
+    mockGetSystemProxy.mockResolvedValue({ proxyUrl: 'http://sys-proxy.example:3128', noProxy: ['localhost'] })
+
+    await manager.configureProxy({ mode: 'system' })
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenCalledWith('system:http://sys-proxy.example:3128:localhost', {
+      mode: 'system',
+      proxyRules: 'http://sys-proxy.example:3128',
+      proxyBypassRules: 'localhost'
+    })
+
+    // Unchanged tick: no re-application, no notification.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    // Effective system proxy change: monitor applies and notifies once.
+    mockGetSystemProxy.mockResolvedValue({ proxyUrl: 'http://other-proxy.example:3129', noProxy: ['localhost'] })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(listener).toHaveBeenCalledTimes(2)
+    expect(listener.mock.calls[1][0]).toBe('system:http://other-proxy.example:3129:localhost')
+    expect(
+      proxyConfigKey({ mode: 'system', proxyRules: 'http://other-proxy.example:3129', proxyBypassRules: 'localhost' })
+    ).toBe('system:http://other-proxy.example:3129:localhost')
   })
 })

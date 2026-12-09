@@ -145,6 +145,9 @@ resolveReferenceServingModel(canonicalId, snapshot, canonicalName?)
 - 归一化边界有界（`DEFAULT_NORMALIZATION_LIMITS`），超限条目跳过、整体不成比例时拒收快照；任一拒收不 gate 请求（MM-3）。
 - 状态机：`ready`（有快照，含后台刷新失败仍 ready）/ `loading`（无快照且进行中）/ `unavailable`（无快照且已失败，携带 `ModelMetadataRefreshReason` 消毒原因）；IPC/cache 边界经 `zod` 防御性校验。
 - **双源独立刷新时钟与 last-good 保留**：canonical 成功时刻即快照 `fetchedAt`（含 ETag 304 再验证，仅推进 canonical 时钟、对 provider 源无任何证明）；provider-serving 成功时刻为 Main 本地标记，随既有 cache envelope 的快照旁字段持久化，永不进入 renderer 可见快照/IPC。任一源未成功或不完整（provider 无 serving models，如仅 logo 列表）时恒为 due，不因另一源新鲜而标记 fresh；provider 请求为无条件请求，304 不作为 provider 成功。任一源失败/拒收时保留该源 last-good 数据、不丢弃另一源本次成功，不完整 payload 永不覆盖既有完整 last-good；provider 新鲜度仅由持久化的当前归一化修订证书证明（成功时刻标记与归一化修订号同存，缺一不算）：legacy envelope（无证书，或旧迭代按内容/快照时刻推断并回写的标记）仍可读作 fallback/offline 数据，但 provider 源恒为 due；canonical-only 成功（含 ETag 304）与 provider 失败均不授予证书，网络恢复后下一次成功归一化自修复并写入证书；证书仅证明归一化已按当前语义运行（保留显式 `canonical_model_id` 等字段），不要求目录中存在任何映射，serving 完整性门槛不变（无 serving models 恒 due）。两源共用既有刷新调度/在途去重，失败后按有界间隔重试，均不 gate 请求（MM-3）；等待型读取（waitForStaleRefresh）无条件加入在途轮次——即使 provider 重试门已在该轮 fetch 期间抑制新尝试，非等待读取仍立即返回 last-good。
+- **生命周期刷新、播报与代理恢复**：Main 为唯一刷新所有者，普通窗口聚焦仅经 `refreshIfStale` 复查（不强制刷新），新鲜/在途/退避期内不发请求。canonical 与 provider 源失败后均按有界间隔（1h，会话内时钟）重试，失败保留旧快照。
+- **快照失效播报**：Main 成功发布可用新目录（canonical 或 provider 内容被替换，含 provider-only 且 canonical `fetchedAt` 不变）时，向全部存活窗口发送 payloadless 定型 IPC 失效通知；纯失败与纯 304（仅推进 canonical 时钟）不播报。renderer 须在 bootstrap 读取之前订阅，失效期间以代次（generation）防止旧读覆盖新状态，并合并地仅经缓存型 `getSnapshot` 重读最新快照；重读失败/为空保留现有快照。
+- **代理恢复**：任一成功应用的代理配置（显式 IPC 配置与 60s 系统代理监视变更同经 Main `ProxyManager` 成功钩子）按有效配置键至多授予一次恢复轮次：忽略会话重试退避但不忽略新鲜度，故冷启动抢跑失败与陈旧可用快照可恢复，健康目录不重取，相同有效配置重复应用不绕过有界重试；在途的代理前轮次结束后再评估。
 
 ---
 

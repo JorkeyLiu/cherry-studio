@@ -21,6 +21,7 @@ import { apiServerService } from './services/ApiServerService'
 import { saveDataHandshake } from './services/SaveDataHandshake'
 import { appMenuService } from './services/AppMenuService'
 import { configManager } from './services/ConfigManager'
+import { modelMetadataService, registerModelMetadataFocusRefresh } from './services/ModelMetadataService'
 import { nodeTraceService } from './services/NodeTraceService'
 import powerMonitorService from './services/PowerMonitorService'
 import {
@@ -220,6 +221,18 @@ if (!app.requestSingleInstanceLock()) {
     registerShortcuts(mainWindow)
 
     await registerIpc(mainWindow, app)
+
+    // Ordinary window focus re-checks metadata staleness through the single
+    // Main scheduler (fresh/in-flight/backoff states issue no requests);
+    // the listener is removed on quit so no refresh outlives the lifecycle.
+    const unregisterModelMetadataFocusRefresh = registerModelMetadataFocusRefresh(modelMetadataService, app)
+    app.on('will-quit', () => {
+      try {
+        unregisterModelMetadataFocusRefresh()
+      } catch (error) {
+        logger.warn('Error unregistering model metadata focus refresh:', error as Error)
+      }
+    })
 
     replaceDevtoolsFont(mainWindow)
 

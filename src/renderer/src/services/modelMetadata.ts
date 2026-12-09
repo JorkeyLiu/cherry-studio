@@ -26,6 +26,74 @@ let snapshot: ModelMetadataSnapshot | null = null
 let initPromise: Promise<ModelMetadataSnapshot | null> | null = null
 
 /**
+ * Snapshot-invalidation ordering: one monotonic generation, bumped by
+ * every Main payloadless invalidation. An async read captures the
+ * generation when it starts and may adopt its result only if the
+ * generation is unchanged when it settles — so an older read can never
+ * overwrite newer data, and an event during an outstanding read makes
+ * that read's steward re-read once more (bursts coalesce into the single
+ * in-flight re-read loop). Applying a read never bumps the generation,
+ * so there is no feedback loop; failed/null re-reads keep the current
+ * snapshot and never demote it.
+ */
+let invalidationGeneration = 0
+let snapshotChangedSurface: unknown = null
+let snapshotChangedUnsubscribe: (() => void) | null = null
+let invalidationReadInFlight = false
+
+function ensureSnapshotChangedSubscription(): void {
+  const surface: unknown = window.api?.modelMetadata
+  if (!surface || typeof surface !== 'object') return
+  const subscribable = surface as { onSnapshotChanged?: unknown }
+  if (typeof subscribable.onSnapshotChanged !== 'function') return
+  if (snapshotChangedSurface === surface && snapshotChangedUnsubscribe) return
+  try {
+    snapshotChangedUnsubscribe?.()
+  } catch {
+    // Replacing a stale subscription must never break bootstrap.
+  }
+  snapshotChangedUnsubscribe = null
+  snapshotChangedSurface = null
+  try {
+    const unsubscribe = (subscribable.onSnapshotChanged as (cb: () => void) => unknown)(handleSnapshotChanged)
+    snapshotChangedSurface = surface
+    snapshotChangedUnsubscribe = typeof unsubscribe === 'function' ? (unsubscribe as () => void) : null
+  } catch (error) {
+    logger.warn('model metadata snapshot-changed subscription failed; registry keeps boot reads', error as Error)
+  }
+}
+
+function handleSnapshotChanged(): void {
+  invalidationGeneration += 1
+  void refreshSnapshotAfterInvalidation()
+}
+
+async function refreshSnapshotAfterInvalidation(): Promise<void> {
+  if (invalidationReadInFlight) return
+  invalidationReadInFlight = true
+  try {
+    for (;;) {
+      const generationAtStart = invalidationGeneration
+      const surface = window.api?.modelMetadata
+      if (!surface || typeof surface.getSnapshot !== 'function') return
+      let parsed: ModelMetadataSnapshot | null = null
+      try {
+        parsed = parseModelMetadataSnapshot(await surface.getSnapshot())
+      } catch (error) {
+        logger.warn('model metadata re-read after invalidation failed; keeping current snapshot', error as Error)
+        if (invalidationGeneration !== generationAtStart) continue
+        return
+      }
+      if (invalidationGeneration !== generationAtStart) continue
+      if (parsed) setStatusFromSnapshot(parsed)
+      return
+    }
+  } finally {
+    invalidationReadInFlight = false
+  }
+}
+
+/**
  * Reactive registry status for `useSyncExternalStore` subscribers (e.g. an
  * open Edit Model popup re-rendering when the async init completes).
  *
@@ -359,14 +427,15 @@ export function resolveServingEffortForModel(
  * - Main-reported `ready` with a cached snapshot: adopt it immediately for
  *   warm rendering, then make one `getSnapshot({ waitForStaleRefresh: true })`
  *   call that joins Main's TTL-owned, deduped refresh and returns the settled
- *   snapshot. No renderer clock, polling, push, or forced refresh.
+ * - Main-reported `ready` with a cached snapshot: adopt it immediately for
+ *   warm rendering, then make one `getSnapshot({ waitForStaleRefresh: true })`
+ *   call that joins Main's TTL-owned, deduped refresh and returns the settled
+ *   snapshot. No renderer clock, polling, or forced refresh.
  * - Main-reported `loading` with an empty snapshot read means this one-shot
  *   read caught Main still loading: converge with one bounded, awaited
- *   refresh + re-read round (existing `refresh` path, no polling, no push
- *   subsystem) to `ready` or `unavailable`. A failed convergence keeps
- *   last-known-good when present, else `unavailable`.
- * - Compat path (no `getStatus` surface): a parsed snapshot is ready; a
- *   malformed payload is a completed validation failure (unavailable); a
+ *   refresh + re-read round (existing `refresh` path, no polling) to
+ *   `ready` or `unavailable`. A failed convergence keeps last-known-good
+ *   when present, else `unavailable`.
  *   null read with no snapshot is a completed empty round (unavailable).
  * - IPC throws with no snapshot are completed failures (unavailable).
  * - An existing snapshot is never demoted: refresh failures stay ready.
@@ -378,6 +447,9 @@ export function initModelMetadataRegistry(): Promise<ModelMetadataSnapshot | nul
   }
   initPromise = (async () => {
     try {
+      // Subscribe before any bootstrap read so a Main publish racing boot
+      // is never missed; the generation guard below decides adoption.
+      ensureSnapshotChangedSubscription()
       const surface = window.api?.modelMetadata
       if (!surface || typeof surface.getSnapshot !== 'function') {
         if (!snapshot) setStatus({ kind: 'loading', snapshot: null })
@@ -389,17 +461,25 @@ export function initModelMetadataRegistry(): Promise<ModelMetadataSnapshot | nul
       let warmCache = false
       if (typeof surface.getStatus === 'function') {
         try {
+          const statusGeneration = invalidationGeneration
           const reported: unknown = await surface.getStatus()
           const parsedStatus = parseModelMetadataStatus(reported)
           if (parsedStatus) {
             // A cached snapshot may be stale: Main refreshes it in the
             // background after this read. Adopt it now, then converge once.
             if (parsedStatus.snapshot) {
-              setStatusFromSnapshot(parsedStatus.snapshot)
-              warmCache = true
+              if (invalidationGeneration === statusGeneration) {
+                setStatusFromSnapshot(parsedStatus.snapshot)
+                warmCache = true
+              }
             } else if (parsedStatus.kind === 'unavailable' && !snapshot) {
-              setStatus(parsedStatus)
-              return null
+              // Stale-generation guard: an invalidation during this status
+              // read owns the latest adoption; this older unavailable must
+              // not demote it. Fall through to the snapshot read below.
+              if (invalidationGeneration === statusGeneration) {
+                setStatus(parsedStatus)
+                return null
+              }
             } else {
               mainInFlight = parsedStatus.kind === 'loading'
             }
@@ -413,25 +493,31 @@ export function initModelMetadataRegistry(): Promise<ModelMetadataSnapshot | nul
         // getSnapshot surface lets Main decide TTL/dedupe and return the
         // settled snapshot; never force a refresh or run a renderer clock.
         try {
+          const joinGeneration = invalidationGeneration
           const joined = parseModelMetadataSnapshot(await surface.getSnapshot({ waitForStaleRefresh: true }))
-          if (joined) setStatusFromSnapshot(joined)
+          if (joined && invalidationGeneration === joinGeneration) setStatusFromSnapshot(joined)
         } catch (error) {
           logger.warn('model metadata stale-refresh join failed; keeping cached snapshot', error as Error)
         }
         return snapshot
       }
+      const readGeneration = invalidationGeneration
       const received: unknown = await surface.getSnapshot()
       // The snapshot crosses IPC: validate with the shared schema. Malformed
       // data becomes null/unknown and can never throw in capability
       // predicates. Stored in memory only — never in Redux.
       const parsed = parseModelMetadataSnapshot(received)
       if (parsed) {
-        setStatusFromSnapshot(parsed)
+        // An invalidation during this read owns the latest adoption; this
+        // older response must not overwrite the newer re-read.
+        if (invalidationGeneration === readGeneration) setStatusFromSnapshot(parsed)
         return snapshot
       }
       if (snapshot) return snapshot
       if (received !== null && received !== undefined) {
-        setStatus({ kind: 'unavailable', snapshot: null, reason: 'schema-mismatch' })
+        if (invalidationGeneration === readGeneration) {
+          setStatus({ kind: 'unavailable', snapshot: null, reason: 'schema-mismatch' })
+        }
         return null
       }
       if (mainInFlight) {
@@ -441,7 +527,9 @@ export function initModelMetadataRegistry(): Promise<ModelMetadataSnapshot | nul
         // app readiness (callers treat the registry as enhancement-only).
         return await convergeAfterMainLoading(surface)
       }
-      setStatus({ kind: 'unavailable', snapshot: null, reason: 'network-error' })
+      if (invalidationGeneration === readGeneration) {
+        setStatus({ kind: 'unavailable', snapshot: null, reason: 'network-error' })
+      }
       return null
     } catch (error) {
       logger.warn('model metadata init failed; registry stays unknown', error as Error)
@@ -473,29 +561,36 @@ async function convergeAfterMainLoading(surface: {
     }
     if (typeof surface.getStatus === 'function') {
       try {
+        const statusGeneration = invalidationGeneration
         const reread: unknown = await (surface.getStatus as () => Promise<unknown>)()
         const parsedStatus = parseModelMetadataStatus(reread)
         if (parsedStatus?.snapshot) {
-          setStatusFromSnapshot(parsedStatus.snapshot)
+          if (invalidationGeneration === statusGeneration) setStatusFromSnapshot(parsedStatus.snapshot)
           return snapshot
         }
         if (parsedStatus?.kind === 'unavailable' && !snapshot) {
-          setStatus(parsedStatus)
-          return null
+          // Stale-generation guard (same contract as bootstrap): an
+          // invalidation during this re-read owns the latest adoption.
+          if (invalidationGeneration === statusGeneration) {
+            setStatus(parsedStatus)
+            return null
+          }
         }
       } catch {
         // Fall through to the single snapshot re-read below.
       }
     }
     try {
+      const readGeneration = invalidationGeneration
       const reread: unknown = await (surface.getSnapshot as () => Promise<unknown>)()
       const parsed = parseModelMetadataSnapshot(reread)
       if (parsed) {
-        setStatusFromSnapshot(parsed)
+        if (invalidationGeneration === readGeneration) setStatusFromSnapshot(parsed)
         return snapshot
       }
       if (reread !== null && reread !== undefined) {
-        if (!snapshot) setStatus({ kind: 'unavailable', snapshot: null, reason: 'schema-mismatch' })
+        if (!snapshot && invalidationGeneration === readGeneration)
+          setStatus({ kind: 'unavailable', snapshot: null, reason: 'schema-mismatch' })
         return snapshot
       }
     } catch (error) {
@@ -522,6 +617,7 @@ export function isModelMetadataReady(): boolean {
 /** Manually refresh the in-memory snapshot (best-effort, never throws). */
 export async function refreshModelMetadataRegistry(): Promise<ModelMetadataSnapshot | null> {
   try {
+    ensureSnapshotChangedSubscription()
     const surface = window.api?.modelMetadata
     if (!surface || typeof surface.refresh !== 'function') return snapshot
     await surface.refresh()
@@ -536,39 +632,9 @@ export async function refreshModelMetadataRegistry(): Promise<ModelMetadataSnaps
   }
 }
 
-/**
- * Bounded post-proxy recovery for a cold first-load failure.
- *
- * On a fresh cache the nonblocking boot fetch in `init.ts` can run before
- * Main applies the renderer proxy config, so the first Main fetch fails and
- * the registry settles `unavailable` with a null snapshot. Call this once
- * the `App_Proxy` promise resolves: it awaits the previous init/convergence
- * round to completion (never joining a stale pre-proxy Main in-flight as the
- * retry itself), then does exactly one `refresh` when — and only when — the
- * completed round left no snapshot. A cached-ready snapshot never forces a
- * refresh; a still-loading round never spins. Best-effort and never throws,
- * so startup stays nonblocking and last-known-good is preserved.
- */
-export async function retryModelMetadataAfterProxyApplied(): Promise<ModelMetadataSnapshot | null> {
-  try {
-    try {
-      await initModelMetadataRegistry()
-    } catch {
-      // init never throws; defensive only.
-    }
-    if (snapshot) return snapshot
-    const current = getModelMetadataStatus()
-    if (current.snapshot) return current.snapshot
-    if (current.kind === 'ready' || current.kind === 'loading') return snapshot
-    return await refreshModelMetadataRegistry()
-  } catch (error) {
-    logger.warn('model metadata post-proxy retry failed; registry stays unknown', error as Error)
-    return snapshot
-  }
-}
-
 /** Test-only seam: install a snapshot without IPC. */
 export function setModelMetadataSnapshotForTests(next: ModelMetadataSnapshot | null): void {
+  invalidationGeneration += 1
   snapshot = next
   initPromise = null
   setStatusFromSnapshot(next)
@@ -576,6 +642,7 @@ export function setModelMetadataSnapshotForTests(next: ModelMetadataSnapshot | n
 
 /** Test-only seam: install an explicit status without IPC. */
 export function setModelMetadataStatusForTests(next: ModelMetadataStatus): void {
+  invalidationGeneration += 1
   snapshot = next.snapshot
   initPromise = null
   setStatus(next.kind === 'ready' && !next.snapshot ? { kind: 'loading', snapshot: null } : next)

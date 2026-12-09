@@ -86,6 +86,12 @@ const logger = loggerService.withContext('IPC')
 
 const backupManager = new BackupManager()
 
+// Wired once per process (registerIpc may run in tests): every successful
+// proxy application — explicit App_Proxy configuration and the 60s
+// system-proxy monitor alike — reaches Main metadata recovery through the
+// ProxyManager hook, exactly once per applied effective config.
+let modelMetadataProxyRecoveryWired = false
+
 export async function registerIpc(mainWindow: BrowserWindow, app: Electron.App) {
   const appUpdater = new AppUpdater()
   const notificationService = new NotificationService()
@@ -110,6 +116,12 @@ export async function registerIpc(mainWindow: BrowserWindow, app: Electron.App) 
   // once per process; `dispose()` in will-quit keeps test multi-instance
   // safe. Main-window close/quit reuses this via WindowService.
   saveDataHandshake.register()
+  if (!modelMetadataProxyRecoveryWired) {
+    modelMetadataProxyRecoveryWired = true
+    proxyManager.onProxyApplied((proxyKey) => {
+      void modelMetadataService.recoverAfterProxyApplied(proxyKey)
+    })
+  }
 
   const checkMainWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -149,6 +161,9 @@ export async function registerIpc(mainWindow: BrowserWindow, app: Electron.App) 
     }
 
     await proxyManager.configureProxy(proxyConfig)
+    // Post-proxy model-metadata recovery is driven centrally by the
+    // ProxyManager onProxyApplied hook above (successful applications
+    // only, explicit and monitor paths alike); nothing to do here.
   })
 
   ipcMain.handle(IpcChannel.App_Reload, () => mainWindow.reload())

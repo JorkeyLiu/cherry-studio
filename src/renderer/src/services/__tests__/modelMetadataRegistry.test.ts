@@ -657,3 +657,200 @@ describe('initModelMetadataRegistry — warm cache joins Main-owned stale refres
     }
   })
 })
+
+describe('modelMetadata snapshot invalidation — generation-guarded adoption', () => {
+  const NEW_SNAPSHOT: ModelMetadataSnapshot = {
+    ...SNAPSHOT,
+    fetchedAt: 2_000_000,
+    models: {
+      ...SNAPSHOT.models,
+      'meta/muse-ember-1.1': {
+        id: 'meta/muse-ember-1.1',
+        name: 'Muse Ember 1.1',
+        modalities: { input: ['text'], output: ['text'] }
+      }
+    }
+  }
+  const OLDER_SNAPSHOT: ModelMetadataSnapshot = { ...SNAPSHOT, fetchedAt: 500_000 }
+
+  function subscribable() {
+    let callback: (() => void) | null = null
+    const onSnapshotChanged = vi.fn((cb: () => void) => {
+      callback = cb
+      return () => {
+        callback = null
+      }
+    })
+    return {
+      onSnapshotChanged,
+      fire: () => callback?.(),
+      hasCallback: () => callback !== null
+    }
+  }
+
+  function setSurface(surface: Record<string, unknown>): void {
+    ;(window as any).api = { ...(window as any).api, modelMetadata: surface }
+  }
+
+  function clearSurface(): void {
+    delete (window as any).api.modelMetadata
+    setModelMetadataSnapshotForTests(null)
+  }
+
+  it('subscribes before bootstrap reads and a stale unavailable status cannot demote the invalidated snapshot', async () => {
+    const sub = subscribable()
+    let resolveStatus!: (value: unknown) => void
+    const statusGate = new Promise<unknown>((resolve) => {
+      resolveStatus = resolve
+    })
+    const getStatus = vi.fn(() => statusGate)
+    const getSnapshot = vi.fn().mockResolvedValue(NEW_SNAPSHOT)
+    setSurface({ getSnapshot, getStatus, onSnapshotChanged: sub.onSnapshotChanged })
+    try {
+      setModelMetadataSnapshotForTests(null)
+      const initStarted = initModelMetadataRegistry()
+      await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1))
+      // Subscription happened before the bootstrap read settles.
+      expect(sub.onSnapshotChanged).toHaveBeenCalledTimes(1)
+      expect(sub.hasCallback()).toBe(true)
+
+      // Main publishes a newer catalog while getStatus is still in flight.
+      await act(async () => {
+        sub.fire()
+      })
+      await waitFor(() => expect(getModelMetadataStatus().snapshot).toEqual(NEW_SNAPSHOT))
+
+      // The older bootstrap status resolves late as unavailable: guarded.
+      await act(async () => {
+        resolveStatus({ kind: 'unavailable', snapshot: null, reason: 'network-error' })
+        await initStarted
+      })
+      expect(getModelMetadataStatus().kind).toBe('ready')
+      expect(getModelMetadataStatus().snapshot).toEqual(NEW_SNAPSHOT)
+    } finally {
+      clearSurface()
+    }
+  })
+
+  it('an older plain read finishing after an invalidation cannot overwrite the newer re-read', async () => {
+    const sub = subscribable()
+    let resolveFirstRead!: (value: ModelMetadataSnapshot) => void
+    const firstRead = new Promise<ModelMetadataSnapshot>((resolve) => {
+      resolveFirstRead = resolve
+    })
+    const getSnapshot = vi
+      .fn()
+      .mockImplementationOnce(() => firstRead)
+      .mockResolvedValue(NEW_SNAPSHOT)
+    setSurface({ getSnapshot, onSnapshotChanged: sub.onSnapshotChanged })
+    try {
+      setModelMetadataSnapshotForTests(null)
+      const initStarted = initModelMetadataRegistry()
+      await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        sub.fire()
+      })
+      await waitFor(() => expect(getModelMetadataStatus().snapshot).toEqual(NEW_SNAPSHOT))
+
+      await act(async () => {
+        resolveFirstRead(OLDER_SNAPSHOT)
+        await initStarted
+      })
+      expect(getModelMetadataStatus().kind).toBe('ready')
+      expect(getModelMetadataStatus().snapshot).toEqual(NEW_SNAPSHOT)
+    } finally {
+      clearSurface()
+    }
+  })
+
+  it('a stale unavailable re-read during convergence cannot demote the invalidated snapshot', async () => {
+    const sub = subscribable()
+    let resolveReread!: (value: unknown) => void
+    const rereadGate = new Promise<unknown>((resolve) => {
+      resolveReread = resolve
+    })
+    const getStatus = vi
+      .fn()
+      .mockResolvedValueOnce({ kind: 'loading', snapshot: null })
+      .mockImplementationOnce(() => rereadGate)
+    const getSnapshot = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(NEW_SNAPSHOT)
+    const refresh = vi.fn().mockResolvedValue({ ok: true, fetchedAt: NEW_SNAPSHOT.fetchedAt })
+    setSurface({ getSnapshot, getStatus, refresh, onSnapshotChanged: sub.onSnapshotChanged })
+    try {
+      setModelMetadataSnapshotForTests(null)
+      const initStarted = initModelMetadataRegistry()
+      await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(2))
+
+      await act(async () => {
+        sub.fire()
+      })
+      await waitFor(() => expect(getModelMetadataStatus().snapshot).toEqual(NEW_SNAPSHOT))
+
+      await act(async () => {
+        resolveReread({ kind: 'unavailable', snapshot: null, reason: 'network-error' })
+        await initStarted
+      })
+      expect(getModelMetadataStatus().kind).toBe('ready')
+      expect(getModelMetadataStatus().snapshot).toEqual(NEW_SNAPSHOT)
+      expect(refresh).toHaveBeenCalledTimes(1)
+    } finally {
+      clearSurface()
+    }
+  })
+
+  it('coalesces a burst of invalidations during a re-read into one follow-up latest read', async () => {
+    const sub = subscribable()
+    const third: ModelMetadataSnapshot = { ...NEW_SNAPSHOT, fetchedAt: 3_000_000 }
+    let resolveInvalidation!: (value: ModelMetadataSnapshot) => void
+    const invalidationGate = new Promise<ModelMetadataSnapshot>((resolve) => {
+      resolveInvalidation = resolve
+    })
+    const getSnapshot = vi
+      .fn()
+      .mockResolvedValueOnce(SNAPSHOT)
+      .mockImplementationOnce(() => invalidationGate)
+      .mockResolvedValue(third)
+    setSurface({ getSnapshot, onSnapshotChanged: sub.onSnapshotChanged })
+    try {
+      setModelMetadataSnapshotForTests(null)
+      await expect(initModelMetadataRegistry()).resolves.toEqual(SNAPSHOT)
+      expect(sub.hasCallback()).toBe(true)
+      getSnapshot.mockClear()
+
+      sub.fire()
+      sub.fire()
+      sub.fire()
+      await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(1))
+      // Cache-only latest read: no wait flag, no forced refresh surface.
+      expect(getSnapshot).toHaveBeenCalledWith()
+
+      await act(async () => {
+        resolveInvalidation(NEW_SNAPSHOT)
+      })
+      await waitFor(() => expect(getModelMetadataStatus().snapshot).toEqual(third))
+      expect(getSnapshot).toHaveBeenCalledTimes(2)
+    } finally {
+      clearSurface()
+    }
+  })
+
+  it('keeps the current usable snapshot when an invalidation re-read fails', async () => {
+    const sub = subscribable()
+    const getSnapshot = vi.fn().mockResolvedValueOnce(SNAPSHOT).mockRejectedValue(new Error('ipc down'))
+    setSurface({ getSnapshot, onSnapshotChanged: sub.onSnapshotChanged })
+    try {
+      setModelMetadataSnapshotForTests(null)
+      await expect(initModelMetadataRegistry()).resolves.toEqual(SNAPSHOT)
+      sub.fire()
+      await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(getModelMetadataStatus().kind).toBe('ready')
+      expect(getModelMetadataStatus().snapshot).toEqual(SNAPSHOT)
+    } finally {
+      clearSurface()
+    }
+  })
+})
