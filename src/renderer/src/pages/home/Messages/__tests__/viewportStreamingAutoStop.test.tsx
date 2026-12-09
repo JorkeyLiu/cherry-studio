@@ -29,6 +29,9 @@ const HEIGHT_INITIAL = 1000
 const BOTTOM_INITIAL = HEIGHT_INITIAL - CLIENT_HEIGHT
 /** Row start in content coordinates; growth below the row never moves it. */
 const ROW_DOC_TOP = 700
+/** Visible reply heading sits below the row's own top padding (observed ~10px). */
+const HEADER_OFFSET = 10
+const HEADER_DOC_TOP = ROW_DOC_TOP + HEADER_OFFSET
 const HEIGHT_GROWN = 1600
 const HEIGHT_MORE = 2100
 
@@ -60,12 +63,18 @@ interface Surface {
   container: HTMLDivElement
   ref: { current: HTMLDivElement | null }
   row: HTMLDivElement
+  header: HTMLDivElement | null
   sourceRef: { current: { getActiveReplyId: () => string | null } }
   maintainerRef: { current: StableVisualAnchorMaintainer | null }
   setScrollHeight: (value: number) => void
 }
 
-const buildSurface = (): Surface => {
+interface SurfaceOptions {
+  /** Omit the heading (fallback to the row top). Default includes it. */
+  header?: 'present' | 'missing' | 'hidden' | 'zero-layout' | 'above-row' | 'with-foreign-decoy'
+}
+
+const buildSurface = (opts?: SurfaceOptions): Surface => {
   const container = document.createElement('div')
   container.id = 'messages'
   container.getBoundingClientRect = () => rect(0, CLIENT_HEIGHT)
@@ -91,6 +100,30 @@ const buildSurface = (): Surface => {
   row.id = `message-${REPLY_ID}`
   row.setAttribute('data-message-id', REPLY_ID)
   row.getBoundingClientRect = () => rect(ROW_DOC_TOP - container.scrollTop, 40)
+  const mode = opts?.header ?? 'present'
+  let header: HTMLDivElement | null = null
+  if (mode === 'with-foreign-decoy') {
+    const foreign = document.createElement('div')
+    foreign.setAttribute('data-message-id', 'foreign-message')
+    const decoy = document.createElement('div')
+    decoy.className = 'message-header'
+    decoy.getBoundingClientRect = () => rect(ROW_DOC_TOP + 100 - container.scrollTop, 35)
+    foreign.append(decoy)
+    row.append(foreign)
+  }
+  if (mode !== 'missing') {
+    header = document.createElement('div')
+    header.className = 'message-header'
+    if (mode === 'hidden') header.hidden = true
+    if (mode === 'above-row') {
+      header.getBoundingClientRect = () => rect(ROW_DOC_TOP - 5 - container.scrollTop, 35)
+    } else if (mode === 'zero-layout') {
+      header.getBoundingClientRect = () => rect(HEADER_DOC_TOP - container.scrollTop, 0)
+    } else {
+      header.getBoundingClientRect = () => rect(HEADER_DOC_TOP - container.scrollTop, 35)
+    }
+    row.append(header)
+  }
   content.append(row)
   container.append(content)
   document.body.append(container)
@@ -99,6 +132,7 @@ const buildSurface = (): Surface => {
     container,
     ref: { current: container },
     row,
+    header,
     sourceRef: { current: { getActiveReplyId: () => REPLY_ID } },
     maintainerRef: { current: null },
     setScrollHeight: (value) => {
@@ -196,13 +230,13 @@ afterEach(() => {
 })
 
 describe('streaming auto-stop in the shared keeper', () => {
-  it('follows short growth, clamps at the row start, and never resumes on later growth', () => {
+  it('follows short growth, clamps at the visible heading, and never resumes on later growth', () => {
     const controller = new RouteViewportController(TARGET)
     driveBottom(controller)
     const surface = buildSurface()
     const keeper = renderKeeper(controller, surface)
 
-    // Short growth whose bottom is still above the row start: ordinary follow.
+    // Short growth whose bottom is still above the heading: ordinary follow.
     act(() => {
       surface.setScrollHeight(1100)
       keeper.rerender(1)
@@ -210,27 +244,35 @@ describe('streaming auto-stop in the shared keeper', () => {
     expect(surface.container.scrollTop).toBe(1100 - CLIENT_HEIGHT)
     expect(controller.currentViewport).toBe('bottom')
 
-    // Growth whose bottom would push the row start above the top: clamp there.
+    // Growth whose bottom would push the heading above the top: clamp so the
+    // heading (ROW_DOC_TOP + 10) lands at 0, while the adopted anchor stays
+    // row-based (row top lands at -10, the real residual).
     act(() => {
       surface.setScrollHeight(HEIGHT_GROWN)
       keeper.rerender(2)
     })
-    expect(surface.container.scrollTop).toBe(ROW_DOC_TOP)
+    expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP)
     expect(controller.currentViewport).toBe('anchored')
-    expect(controller.getAnchorFor(TARGET)).toEqual({ kind: 'message', messageId: REPLY_ID, offset: 0 })
+    expect(controller.getAnchorFor(TARGET)).toEqual({ kind: 'message', messageId: REPLY_ID, offset: -HEADER_OFFSET })
+    expect(surface.header).not.toBeNull()
+    if (surface.header === null) throw new Error('expected header to be present')
+    expect(surface.header.getBoundingClientRect().top - surface.container.getBoundingClientRect().top).toBe(0)
     expect(controller.userIntentPending).toBe(false)
 
-    // Passive further growth holds the row; no automatic resume.
+    // Passive further growth holds the row (heading stays at 0); no resume.
     act(() => {
       surface.setScrollHeight(HEIGHT_MORE)
       keeper.rerender(3)
     })
-    expect(surface.container.scrollTop).toBe(ROW_DOC_TOP)
+    expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP)
     expect(controller.currentViewport).toBe('anchored')
+    expect(surface.header).not.toBeNull()
+    if (surface.header === null) throw new Error('expected header to be present')
+    expect(surface.header.getBoundingClientRect().top - surface.container.getBoundingClientRect().top).toBe(0)
     keeper.unmount()
   })
 
-  it('reserves the scroll host top inset so the pinned heading stays below the floating band', () => {
+  it('reserves the scroll host top inset for the heading and holds it through later growth', () => {
     const controller = new RouteViewportController(TARGET)
     driveBottom(controller)
     const surface = buildSurface()
@@ -242,12 +284,70 @@ describe('streaming auto-stop in the shared keeper', () => {
       surface.setScrollHeight(HEIGHT_GROWN)
       keeper.rerender(1)
     })
-    expect(surface.container.scrollTop).toBe(ROW_DOC_TOP - 64)
+    // Heading lands on the 64px usable line; the saved anchor stays
+    // row-based (64 - 10 = 54), not the heading offset.
+    expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP - 64)
     expect(controller.currentViewport).toBe('anchored')
-    // The adopted offset is the real row position after the clamp, measured in
-    // the keeper's row-top-minus-scrollport coordinate system.
-    expect(controller.getAnchorFor(TARGET)).toEqual({ kind: 'message', messageId: REPLY_ID, offset: 64 })
+    // The adopted offset is the real row position after the clamped write,
+    // measured in the keeper's row-top-minus-scrollport coordinate system.
+    expect(controller.getAnchorFor(TARGET)).toEqual({
+      kind: 'message',
+      messageId: REPLY_ID,
+      offset: 64 - HEADER_OFFSET
+    })
+    expect(surface.header).not.toBeNull()
+    if (surface.header === null) throw new Error('expected header to be present')
+    expect(surface.header.getBoundingClientRect().top - surface.container.getBoundingClientRect().top).toBe(64)
+
+    // Continued stream growth holds the heading on the usable line.
+    act(() => {
+      surface.setScrollHeight(HEIGHT_MORE)
+      keeper.rerender(2)
+    })
+    expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP - 64)
+    expect(controller.currentViewport).toBe('anchored')
+    expect(surface.header).not.toBeNull()
+    if (surface.header === null) throw new Error('expected header to be present')
+    expect(surface.header.getBoundingClientRect().top - surface.container.getBoundingClientRect().top).toBe(64)
     keeper.unmount()
+  })
+
+  it('ignores a nested foreign heading and stops at the owned heading', () => {
+    const controller = new RouteViewportController(TARGET)
+    driveBottom(controller)
+    const surface = buildSurface({ header: 'with-foreign-decoy' })
+    const keeper = renderKeeper(controller, surface)
+
+    act(() => {
+      surface.setScrollHeight(HEIGHT_GROWN)
+      keeper.rerender(1)
+    })
+    expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP)
+    expect(controller.currentViewport).toBe('anchored')
+    expect(controller.getAnchorFor(TARGET)).toEqual({ kind: 'message', messageId: REPLY_ID, offset: -HEADER_OFFSET })
+    keeper.unmount()
+  })
+
+  it('falls back to the row top when no trustworthy heading is laid out', () => {
+    const modes = ['missing', 'hidden', 'zero-layout', 'above-row'] as const
+    for (const header of modes) {
+      const controller = new RouteViewportController(TARGET)
+      driveBottom(controller)
+      const surface = buildSurface({ header })
+      const keeper = renderKeeper(controller, surface)
+      act(() => {
+        surface.setScrollHeight(HEIGHT_GROWN)
+        keeper.rerender(1)
+      })
+      expect(surface.container.scrollTop, `fallback mode: ${header}`).toBe(ROW_DOC_TOP)
+      expect(controller.currentViewport, `fallback mode: ${header}`).toBe('anchored')
+      expect(controller.getAnchorFor(TARGET), `fallback mode: ${header}`).toEqual({
+        kind: 'message',
+        messageId: REPLY_ID,
+        offset: 0
+      })
+      keeper.unmount()
+    }
   })
 
   it('a live user interaction vetoes the automatic stop (manual input outranks)', () => {
@@ -292,7 +392,7 @@ describe('streaming auto-stop in the shared keeper', () => {
       surface.setScrollHeight(HEIGHT_MORE)
       keeper.rerender(4)
     })
-    expect(surface.container.scrollTop).toBe(ROW_DOC_TOP)
+    expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP)
     expect(controller.currentViewport).toBe('anchored')
     keeper.unmount()
   })

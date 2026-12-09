@@ -51,6 +51,8 @@ const IMMEDIATE_TOL = 6
 const ANCHOR_TOL = 12
 /** Tight tolerance for "row actually clears the chat titlebar bottom" (sub-pixel layout). */
 const CLEARANCE_TOL = 2
+/** Tight tolerance for "visible reply heading sits on the usable top line" (sub-pixel layout). */
+const HEADER_TOL = 2
 /** Product gate for genuine physical-bottom arrival (normal-flow distBottom ~= 0). */
 const PRODUCT_BOTTOM_TOL = 1
 /** Meaningful post-pause hold growth: multiple chunks, bounded to the finite mock budget. */
@@ -241,6 +243,30 @@ async function readAssistantRowTopOffset(page: Page): Promise<number | null> {
     return row.getBoundingClientRect().top - container.getBoundingClientRect().top
   })
 }
+/** Offset of the newest assistant row's own visible reply heading relative to the viewport top (null when absent). */
+async function readAssistantHeaderTopOffset(page: Page): Promise<number | null> {
+  return page.evaluate(() => {
+    const container = document.querySelector('#messages') as HTMLElement | null
+    const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
+    if (!container || !row) return null
+    const header = row.querySelector('.message-header') as HTMLElement | null
+    if (!header) return null
+    return header.getBoundingClientRect().top - container.getBoundingClientRect().top
+  })
+}
+/** Usable top line: larger of the declared scroll-padding-top and the real titlebar bottom. */
+async function readMessagesUsableInset(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const container = document.querySelector('#messages') as HTMLElement | null
+    if (!container) return 0
+    const containerTop = container.getBoundingClientRect().top
+    const parsed = Number.parseFloat(getComputedStyle(container).scrollPaddingTop)
+    const safe = Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+    const titlebar = document.querySelector('[data-testid="chat-titlebar"]') as HTMLElement | null
+    const titlebarBottom = titlebar ? titlebar.getBoundingClientRect().bottom - containerTop : 0
+    return Math.max(safe, titlebarBottom)
+  })
+}
 
 /** Usable top inset declared by the scroll host (its scroll-padding-top). */
 async function readMessagesSafeInset(page: Page): Promise<number> {
@@ -252,30 +278,37 @@ async function readMessagesSafeInset(page: Page): Promise<number> {
   })
 }
 
-/** Newest assistant row start minus the chat titlebar bottom (>= 0 clears it). */
-async function readAssistantRowTitlebarClearance(page: Page): Promise<number | null> {
+/** Newest assistant row's own reply heading minus the chat titlebar bottom (>= 0 clears it). */
+async function readAssistantHeaderTitlebarClearance(page: Page): Promise<number | null> {
   return page.evaluate(() => {
     const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
     const titlebar = document.querySelector('[data-testid="chat-titlebar"]') as HTMLElement | null
     if (!row || !titlebar) return null
-    return row.getBoundingClientRect().top - titlebar.getBoundingClientRect().bottom
+    const header = row.querySelector('.message-header') as HTMLElement | null
+    if (!header) return null
+    return header.getBoundingClientRect().top - titlebar.getBoundingClientRect().bottom
   })
 }
 
 /**
- * True while the newest assistant row is pinned on the usable top line and the
- * tail still streams below the fold. The usable line is the larger of the scroll
- * host's declared scroll-padding-top and the REAL titlebar bottom: on macOS
- * --chat-band is max(30px, env(titlebar-area-height)) and may exceed the
- * declared padding. Pure DOM geometry; it runs inside the page.
+ * True while the newest assistant row's OWN reply heading is pinned on the
+ * usable top line and the tail still streams below the fold. The stop target
+ * is the heading, not the row's outer top: the source parks the row's own
+ * `.message-header` on the usable line (~10px below the row's outer top
+ * padding), so both the edge coordinate and the titlebar clearance are
+ * measured from the heading. The row itself intentionally sits above the
+ * usable line and must never gate the boundary. The usable line is the
+ * larger of the scroll host's declared scroll-padding-top and the REAL
+ * titlebar bottom. Pure DOM geometry; it runs inside the page.
  */
 function autoStopBoundarySettled({ tol, clearTol, away }: { tol: number; clearTol: number; away: number }): boolean {
   const el = document.getElementById('messages') as HTMLElement | null
   const row = Array.from(document.querySelectorAll('#messages .message-assistant')).at(-1) as HTMLElement | null
   if (!el || !row) return false
+  const header = row.querySelector('.message-header') as HTMLElement | null
+  if (!header) return false
   const containerTop = el.getBoundingClientRect().top
-  const rowTop = row.getBoundingClientRect().top
-  const offset = rowTop - containerTop
+  const offset = header.getBoundingClientRect().top - containerTop
   const safe = Number.parseFloat(getComputedStyle(el).scrollPaddingTop) || 0
   const titlebar = document.querySelector('[data-testid="chat-titlebar"]') as HTMLElement | null
   const titlebarBottom = titlebar ? titlebar.getBoundingClientRect().bottom - containerTop : 0
@@ -2114,15 +2147,15 @@ test.describe('Streaming click-to-pause follow', () => {
     expect(findProductRequest()).not.toBeNull()
 
     // No unbounded bottom-follow baseline here: this leg asserts the cap
-    // itself. VIEWPORT-17 latches at the assistant row start within the first
+    // itself. VIEWPORT-17 latches at the assistant reply heading within the first
     // streaming checkpoint, so the observable contract is the clamp below,
     // not a full-follow state that no longer exists for a long reply.
 
-    // Automatic stop: continued growth pins the assistant row start at the
+    // Automatic stop: continued growth pins the assistant reply heading at the
     // usable viewport top and leaves the new content below the fold.
     await page.waitForFunction(
       autoStopBoundarySettled,
-      { tol: ANCHOR_TOL, clearTol: CLEARANCE_TOL, away: 200 },
+      { tol: HEADER_TOL, clearTol: CLEARANCE_TOL, away: 200 },
       { timeout: 90000 }
     )
     const offsetAtStop = await readAssistantRowTopOffset(page)
@@ -2131,11 +2164,28 @@ test.describe('Streaming click-to-pause follow', () => {
     expect(offsetAtStop ?? -999, 'assistant row must not start above the declared safe line').toBeGreaterThanOrEqual(
       safeAtStop - ANCHOR_TOL
     )
-    const clearanceAtStop = await readAssistantRowTitlebarClearance(page)
+    const clearanceAtStop = await readAssistantHeaderTitlebarClearance(page)
     expect(clearanceAtStop, 'chat titlebar must be measurable at auto-stop').not.toBeNull()
     expect(clearanceAtStop ?? -999, 'pinned heading must clear the chat titlebar').toBeGreaterThanOrEqual(
       -CLEARANCE_TOL
     )
+    // The stop target is the row's own visible reply heading (below the row's
+    // own top padding), held against the unchanged usable line
+    // max(declared safe line, real titlebar bottom). A row-top stop would park
+    // the heading ~10px lower and fail this tight band.
+    const headerAtStop = await readAssistantHeaderTopOffset(page)
+    expect(headerAtStop, 'assistant reply heading must be measurable at auto-stop').not.toBeNull()
+    const usableAtStop = await readMessagesUsableInset(page)
+    expect(headerAtStop ?? -999, 'visible reply heading must sit on the usable top line').toBeGreaterThanOrEqual(
+      usableAtStop - HEADER_TOL
+    )
+    expect(headerAtStop ?? 999, 'visible reply heading must sit on the usable top line').toBeLessThanOrEqual(
+      usableAtStop + HEADER_TOL
+    )
+    expect(
+      (headerAtStop ?? 0) - (offsetAtStop ?? 0),
+      'heading must sit below the row top (row padding proves a nonzero header offset)'
+    ).toBeGreaterThan(0)
     const distAtStop = await readDistBottom(page)
     expect(distAtStop, 'new content must remain below the fold after auto-stop').toBeGreaterThan(200)
 
@@ -2146,6 +2196,10 @@ test.describe('Streaming click-to-pause follow', () => {
     const heldOffset = await readAssistantRowTopOffset(page)
     expect(Math.abs((heldOffset ?? 999) - (offsetAtStop ?? 0)), 'anchored row must not drift').toBeLessThanOrEqual(
       ANCHOR_TOL
+    )
+    const heldHeader = await readAssistantHeaderTopOffset(page)
+    expect(Math.abs((heldHeader ?? 999) - (headerAtStop ?? 0)), 'anchored heading must not drift').toBeLessThanOrEqual(
+      HEADER_TOL
     )
     expect(await readDistBottom(page), 'passive growth must not resume follow').toBeGreaterThan(distAtStop)
 
@@ -2183,12 +2237,26 @@ test.describe('Streaming click-to-pause follow', () => {
     await waitForStreamingContent(page, 2000)
     // Re-arm means the new response stops on its OWN: the send clears the
     // prior response's explicit-resume bypass, so without any new
-    // back-to-bottom click this reply clamps at its row start again while the
-    // rest streams below the fold.
+    // back-to-bottom click this reply clamps at its own reply heading again
+    // while the rest streams below the fold.
     await page.waitForFunction(
       autoStopBoundarySettled,
-      { tol: ANCHOR_TOL, clearTol: CLEARANCE_TOL, away: 200 },
+      { tol: HEADER_TOL, clearTol: CLEARANCE_TOL, away: 200 },
       { timeout: 90000 }
+    )
+    const rearmHeader = await readAssistantHeaderTopOffset(page)
+    expect(rearmHeader, 're-armed reply heading must be measurable').not.toBeNull()
+    const rearmUsable = await readMessagesUsableInset(page)
+    expect(rearmHeader ?? -999, 're-armed heading must sit on the usable top line').toBeGreaterThanOrEqual(
+      rearmUsable - HEADER_TOL
+    )
+    expect(rearmHeader ?? 999, 're-armed heading must sit on the usable top line').toBeLessThanOrEqual(
+      rearmUsable + HEADER_TOL
+    )
+    const rearmClearance = await readAssistantHeaderTitlebarClearance(page)
+    expect(rearmClearance, 'chat titlebar must be measurable at re-arm').not.toBeNull()
+    expect(rearmClearance ?? -999, 're-armed heading must clear the chat titlebar').toBeGreaterThanOrEqual(
+      -CLEARANCE_TOL
     )
     expect(
       await readDistBottom(page),

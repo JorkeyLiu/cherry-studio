@@ -3315,6 +3315,44 @@ export function useStableVisualAnchor(
               if (row && !isKeeperAnchorRowHidden(row, container)) {
                 const containerTop = container.getBoundingClientRect().top
                 const rowViewportTop = row.getBoundingClientRect().top - containerTop
+                // Stop target is the row's own visible reply heading, not the
+                // row's outer top: the outer box carries the row's own top
+                // padding while the heading is the first visible content under
+                // the floating band. Falls back to the row top when no
+                // trustworthy owned heading is laid out (missing, hidden, no
+                // positive layout, non-finite, or above the row). The adopted
+                // reading anchor below stays row-based on purpose.
+                let stopViewportTop = rowViewportTop
+                try {
+                  const headers = row.querySelectorAll('.message-header')
+                  for (const cand of headers) {
+                    if (!(cand instanceof HTMLElement)) continue
+                    if (!cand.isConnected || !row.contains(cand) || !container.contains(cand)) continue
+                    try {
+                      const owner = cand.closest?.(
+                        '[data-message-id]:not([data-testid="answer-group-selector"])'
+                      ) as HTMLElement | null
+                      if (owner && owner !== row && owner.getAttribute?.('data-message-id') !== replyId) continue
+                    } catch {
+                      continue
+                    }
+                    if (isKeeperAnchorRowHidden(cand, container)) continue
+                    let rect: DOMRect | null = null
+                    try {
+                      rect = cand.getBoundingClientRect()
+                    } catch {
+                      continue
+                    }
+                    if (!rect || !Number.isFinite(rect.top) || !(rect.height > 0) || !(rect.width > 0)) continue
+                    const headerViewportTop = rect.top - containerTop
+                    if (!Number.isFinite(headerViewportTop)) continue
+                    if (headerViewportTop < rowViewportTop) continue
+                    stopViewportTop = headerViewportTop
+                    break
+                  }
+                } catch {
+                  stopViewportTop = rowViewportTop
+                }
                 // Existing target-clearance source: the scroll host's declared
                 // scroll-padding-top keeps targets clear of the floating titlebar.
                 // The band can still exceed it on macOS (--chat-band is
@@ -3337,14 +3375,16 @@ export function useStableVisualAnchor(
                 const decision = planStreamingAutoStop({
                   bottomTarget,
                   scrollTop: metrics.scrollTop,
-                  rowViewportTop,
+                  rowViewportTop: stopViewportTop,
                   viewportInset
                 })
                 if (decision?.stop) {
                   // Truthful offset in the keeper's anchor coordinate system
-                  // (row top minus scrollport top after the clamped write), not
-                  // an unconditional 0: at a reachable clamp it equals the
-                  // usable inset; at the physical edge it is the real residual.
+                  // (ROW top minus scrollport top after the clamped write),
+                  // not the heading top: at a reachable clamp it is the real
+                  // residual (usable inset minus heading offset); at the
+                  // physical edge it is the edge residual. The keeper keeps
+                  // holding the stable row afterwards, never the heading.
                   const offset = rowViewportTop - (decision.clampedScrollTop - metrics.scrollTop)
                   const adopted = vp.controller.adoptAutomaticReadingAnchor(displayed, replyId, { offset })
                   if (adopted.taken) {
