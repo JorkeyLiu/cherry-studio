@@ -750,7 +750,7 @@ async function finalizeFreshChatBootstrapForBoot() {
     collectTargets: () => collectFreshTopicTargets(store.getState().assistants?.assistants ?? []),
     ensureTopic: async (target) => {
       const { ensureOrdinaryTopicOwnership } = await import('../services/db/topicTrashLifecycle')
-      await ensureOrdinaryTopicOwnership(target.id, target.assistantId, target.name ?? null)
+      await ensureOrdinaryTopicOwnership(target.id, target.assistantId, target.name ?? null, true)
     }
   })
 }

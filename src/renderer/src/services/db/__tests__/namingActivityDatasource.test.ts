@@ -21,7 +21,7 @@ describe('SqliteMessageDataSource — bounded naming/activity reads', () => {
       fetchTopicNamingContext: vi.fn(async () => ({
         ok: true,
         value: {
-          topic: { id: 't1', name: 'Topic', isNameManuallyEdited: false },
+          topic: { id: 't1', name: 'Topic', isAutoNamingEligible: false },
           messageCount: 2,
           firstMessage: { id: 'm1', blocks: ['b1'] },
           latestMessages: [
@@ -38,7 +38,7 @@ describe('SqliteMessageDataSource — bounded naming/activity reads', () => {
     const res = await ds.fetchTopicNamingContext('t1')
     expect(api.fetchTopicNamingContext).toHaveBeenCalledOnce()
     expect(api.fetchTopicNamingContext).toHaveBeenCalledWith({ topicId: 't1', branchId: null })
-    expect(res.topic).toEqual({ id: 't1', name: 'Topic', isNameManuallyEdited: false })
+    expect(res.topic).toEqual({ id: 't1', name: 'Topic', isAutoNamingEligible: false })
     expect(res.messageCount).toBe(2)
     expect(res.firstMessage?.id).toBe('m1')
     expect(res.latestMessages.map((m) => m.id)).toEqual(['m1', 'm2'])

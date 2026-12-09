@@ -552,7 +552,7 @@ export function validateTopicDataImport(payload: unknown): ValidatedTopicDataImp
   }
 
   // F3: narrow typed-overflow guards for the only overflow keys with a
-  // shared typed wire contract. Topic `pinned`/`isNameManuallyEdited` are
+  // shared typed wire contract. Topic `pinned`/`isAutoNamingEligible` are
   // boolean|null and `prompt` is string|null (update-topic-metadata /
   // TopicWire); segment `color` is string|null (SegmentWire). Every other
   // overflow key — including local-only `foldSelected`/`useful` which have
@@ -564,10 +564,10 @@ export function validateTopicDataImport(payload: unknown): ValidatedTopicDataImp
       fail('payload.topic', 'expected boolean|null for "pinned"')
     }
   }
-  if ('isNameManuallyEdited' in topicOverflow) {
-    const value = topicOverflow.isNameManuallyEdited
+  if ('isAutoNamingEligible' in topicOverflow) {
+    const value = topicOverflow.isAutoNamingEligible
     if (value !== null && value !== undefined && typeof value !== 'boolean') {
-      fail('payload.topic', 'expected boolean|null for "isNameManuallyEdited"')
+      fail('payload.topic', 'expected boolean|null for "isAutoNamingEligible"')
     }
   }
   if ('prompt' in topicOverflow) {
@@ -787,7 +787,10 @@ export function planTopicDataImport(
     createdAt: validated.topic.createdAt ?? nowIso,
     updatedAt: validated.topic.updatedAt ?? nowIso,
     deletedAt: null,
-    overflow: { ...validated.topic.overflow }
+    // A standalone import is a new local topic: its imported title is always
+    // protected, even if the payload claims eligibility. The legacy overflow
+    // key (if present) stays opaque data and is never interpreted.
+    overflow: { ...validated.topic.overflow, isAutoNamingEligible: false }
   }
 
   const messages: MessageData[] = validated.messages.map((record) => {

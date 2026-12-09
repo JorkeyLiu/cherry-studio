@@ -41,7 +41,7 @@ import { TopicManager } from './useTopic'
  */
 async function ensureAssistantTopicsOwnership(assistant: Assistant): Promise<void> {
   for (const topic of assistant.topics ?? []) {
-    await ensureOrdinaryTopicOwnership(topic.id, assistant.id, topic.name)
+    await ensureOrdinaryTopicOwnership(topic.id, assistant.id, topic.name, topic.isAutoNamingEligible === true)
   }
 }
 

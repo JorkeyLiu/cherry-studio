@@ -76,7 +76,7 @@ export function topicWireToTopic(wire: TopicWire): Topic {
   }
   if (wire.pinned != null) topic.pinned = wire.pinned
   if (wire.prompt != null) topic.prompt = wire.prompt
-  if (wire.isNameManuallyEdited != null) topic.isNameManuallyEdited = wire.isNameManuallyEdited
+  if (wire.isAutoNamingEligible != null) topic.isAutoNamingEligible = wire.isAutoNamingEligible
   if (wire.deletedAt != null) topic.deletedAt = wire.deletedAt
   return topic
 }
@@ -124,9 +124,10 @@ export async function consumeFileCleanupResult(result: FileCleanupResult): Promi
 export async function ensureOrdinaryTopicOwnership(
   topicId: string,
   assistantId: string,
-  name?: string | null
+  name?: string | null,
+  isAutoNamingEligible?: boolean
 ): Promise<void> {
-  await getSqliteSource().ensureTopic(topicId, assistantId, name)
+  await getSqliteSource().ensureTopic(topicId, assistantId, name, isAutoNamingEligible)
 }
 
 /** Soft-delete an ordinary-chat topic in SQLite. No Dexie writes. */

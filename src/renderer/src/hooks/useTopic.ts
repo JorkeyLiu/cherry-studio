@@ -139,7 +139,7 @@ export const autoRenameTopic = async (assistant: Assistant, topicId: string, bra
     // Never loads the whole topic into Redux for naming. branchId is the
     // captured request route (never re-derived from latest active here).
     let namingContext: {
-      topic: { id: string; name: string | null; isNameManuallyEdited: boolean | null }
+      topic: { id: string; name: string | null; isAutoNamingEligible: boolean | null }
       messageCount: number
       firstMessage: Message | null
       latestMessages: Message[]
@@ -157,31 +157,26 @@ export const autoRenameTopic = async (assistant: Assistant, topicId: string, bra
       return
     }
 
-    // Real manual state from both authority and projection: either true blocks.
+    // One explicit eligibility state, read from both authority and projection:
+    // automatic naming requires authority true, and an explicit projection
+    // false still blocks a stale authority read. Title text is never a
+    // predicate.
     const reduxTopicAtRead = store
       .getState()
       .assistants.assistants.flatMap((a) => a.topics)
       .find((t) => t.id === topicId)
-    if (authorityTopic.isNameManuallyEdited || reduxTopicAtRead?.isNameManuallyEdited) {
+    if (authorityTopic.isAutoNamingEligible !== true || reduxTopicAtRead?.isAutoNamingEligible === false) {
       return
     }
 
-    // Effective current name: authority wins when non-empty; a null/empty
-    // authority (legacy/lazy Main row) falls back to the Redux projection so a
-    // non-default inherited title is preserved. Never ensureTopic/create a row.
+    // Never ensureTopic/create a row; the name preimage comes from authority.
     const authorityName = authorityTopic.name
-    const effectiveName =
-      authorityName !== null && authorityName !== undefined && authorityName !== ''
-        ? authorityName
-        : (reduxTopicAtRead?.name ?? '')
-    const defaultTopicName = i18n.t('chat.default.topic.name')
-    const isDefaultEligible = effectiveName === defaultTopicName
     // Capture the Main-authoritative preimage for the atomic conditional
     // write after the summary await. Null preserves legacy null (matches
     // null/absent authority, never creates metadata).
     const expectedPreimage = {
       expectedName: authorityName ?? null,
-      expectedIsNameManuallyEdited: authorityTopic.isNameManuallyEdited ?? null
+      expectedIsAutoNamingEligible: authorityTopic.isAutoNamingEligible ?? null
     }
     const enableTopicNaming = getStoreSetting('enableTopicNaming')
 
@@ -229,12 +224,8 @@ export const autoRenameTopic = async (assistant: Assistant, topicId: string, bra
     }
 
     if (!enableTopicNaming) {
-      // Same default safeguard as the summary path: a non-default effective
-      // title (including a Redux fallback over a null/empty authority) is
-      // preserved; the atomic guard below still discards late races.
-      if (!isDefaultEligible) {
-        return
-      }
+      // Eligibility already proved above; the atomic guard below still
+      // discards late races.
       const topicName = getFirstMessageName()
       if (topicName) {
         try {
@@ -247,7 +238,7 @@ export const autoRenameTopic = async (assistant: Assistant, topicId: string, bra
       return
     }
 
-    if (isDefaultEligible && messageCount >= 2) {
+    if (messageCount >= 2) {
       startTopicRenaming(topicId)
       try {
         const { text: summaryText, error } = await fetchMessagesSummary({

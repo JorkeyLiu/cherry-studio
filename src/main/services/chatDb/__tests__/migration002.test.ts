@@ -1341,9 +1341,9 @@ describe('Mapper round trips', () => {
     })
 
     it('should handle explicit overflow object in patch', () => {
-      const result = topicToRowPatch({ overflow: { type: 'session', isNameManuallyEdited: true } })
+      const result = topicToRowPatch({ overflow: { type: 'session', isAutoNamingEligible: true } })
       expect(result.columns).toEqual({})
-      expect(result.overflowDelta).toEqual({ type: 'session', isNameManuallyEdited: true })
+      expect(result.overflowDelta).toEqual({ type: 'session', isAutoNamingEligible: true })
     })
 
     it('should skip undefined values in patch', () => {

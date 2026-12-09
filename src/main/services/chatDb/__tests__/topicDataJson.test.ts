@@ -678,7 +678,7 @@ describe('topic-data JSON exchange (whole-logical-topic export/import)', () => {
     const badPrompt: TopicDataExportPayload = { ...clone(), topic: { ...clone().topic, prompt: 42 as never } }
     const badEdited: TopicDataExportPayload = {
       ...clone(),
-      topic: { ...clone().topic, isNameManuallyEdited: 'yes' as never }
+      topic: { ...clone().topic, isAutoNamingEligible: 'yes' as never }
     }
     const badColor: TopicDataExportPayload = {
       ...clone(),
@@ -690,7 +690,7 @@ describe('topic-data JSON exchange (whole-logical-topic export/import)', () => {
     for (const [name, payload] of [
       ['pinned', badTopic],
       ['prompt', badPrompt],
-      ['isNameManuallyEdited', badEdited],
+      ['isAutoNamingEligible', badEdited],
       ['color', badColor]
     ] as const) {
       const before = tableCounts()
@@ -713,6 +713,24 @@ describe('topic-data JSON exchange (whole-logical-topic export/import)', () => {
     expect(created.found).toBe(true)
     if (created.found) {
       expect(created.data.overflow.customOpaque).toEqual({ nested: [1, 2] })
+    }
+
+    // A standalone import always protects the imported title, regardless of
+    // what the payload claims (or omits) for eligibility.
+    for (const claimed of [true, undefined] as const) {
+      const withEligibility: TopicDataExportPayload = {
+        ...clone(),
+        topic: {
+          ...clone().topic,
+          ...(claimed === undefined ? {} : { isAutoNamingEligible: claimed })
+        } as typeof base.topic
+      }
+      const eligibleImport = okValue(agg.importTopicData({ payload: withEligibility, assistantId: target() }))
+      const eligibleCreated = repos.topics.getById(eligibleImport.topic.id)
+      expect(eligibleCreated.found).toBe(true)
+      if (eligibleCreated.found) {
+        expect(eligibleCreated.data.overflow.isAutoNamingEligible).toBe(false)
+      }
     }
     const newMessages = repos.messages.listAllByTopic(imported.topic.id)
     expect(newMessages.length).toBeGreaterThan(0)

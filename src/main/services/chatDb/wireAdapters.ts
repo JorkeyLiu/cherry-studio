@@ -228,7 +228,7 @@ export function wireToBlock(json: JsonObject): MessageBlockData {
  * response (list trash, restore, update-topic-metadata, reset-assistant-topics,
  * and any shared topicToWire/reconstruct path) routes through this single
  * helper — no per-caller duplication. Only the marker key is removed; all
- * other overflow keys (pinned, prompt, isNameManuallyEdited, …) are untouched.
+ * other overflow keys (pinned, prompt, isAutoNamingEligible, …) are untouched.
  */
 export function stripMainOnlyTopicOverflow(wire: JsonObject): JsonObject {
   if (L2_TRASH_RETENTION_MARKER in wire) {
@@ -682,12 +682,12 @@ export function wireToBlockPatch(json: JsonObject): Partial<MessageBlockData> & 
  * Mutable topic metadata field names that round-trip through overflow.
  * These are stored in the extra JSON column, not as dedicated columns.
  */
-const TOPIC_OVERFLOW_MUTABLE = new Set(['pinned', 'prompt', 'isNameManuallyEdited'])
+const TOPIC_OVERFLOW_MUTABLE = new Set(['pinned', 'prompt', 'isAutoNamingEligible'])
 
 /**
  * Convert a topic metadata update wire request to a domain patch.
  *
- * Only allows: name (column), pinned/prompt/isNameManuallyEdited (overflow).
+ * Only allows: name (column), pinned/prompt/isAutoNamingEligible (overflow).
  * Identity fields (id, assistantId, createdAt, deletedAt, updatedAt) are
  * rejected by the contract validator.
  *
@@ -715,7 +715,7 @@ export function wireToTopicMetadataPatch(json: JsonObject): {
 
 /**
  * Convert a TopicData domain DTO to a TopicWire.
- * Includes overflow fields (pinned, prompt, isNameManuallyEdited).
+ * Includes overflow fields (pinned, prompt, isAutoNamingEligible).
  *
  * LOCK-TRASH-11: delegates to the single stripping seam — the Main-internal
  * L2 retention marker never appears in the wire output.

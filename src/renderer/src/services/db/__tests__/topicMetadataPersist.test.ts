@@ -42,7 +42,7 @@ function makeTopic(overrides: Partial<Topic> = {}): Topic {
     name: 'Old Name',
     pinned: false,
     prompt: '',
-    isNameManuallyEdited: false,
+    isAutoNamingEligible: false,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     messages: [],
@@ -74,7 +74,7 @@ describe('persistTopicMetadata (Phase 5.2B)', () => {
     await persistTopicMetadata(next)
 
     expect(mockUpdateTopicMetadata).toHaveBeenCalledTimes(1)
-    // LOCK-522: only name + pinned changed; prompt and isNameManuallyEdited omitted (undefined).
+    // LOCK-522: only name + pinned changed; prompt and isAutoNamingEligible omitted (undefined).
     expect(mockUpdateTopicMetadata).toHaveBeenCalledWith('t-1', 'New Name', true, undefined, undefined)
   })
 
@@ -95,20 +95,20 @@ describe('persistTopicMetadata (Phase 5.2B)', () => {
     )
   })
 
-  it('persists a changed isNameManuallyEdited field (manual rename marker)', async () => {
-    const prev = makeTopic()
-    const next = makeTopic({ name: 'Manual Name', isNameManuallyEdited: true })
+  it('persists a changed isAutoNamingEligible field (manual rename marker)', async () => {
+    const prev = makeTopic({ isAutoNamingEligible: true })
+    const next = makeTopic({ name: 'Manual Name', isAutoNamingEligible: false })
     setPrevTopic(prev)
     mockUpdateTopicMetadata.mockResolvedValue(undefined)
 
     await persistTopicMetadata(next)
 
-    expect(mockUpdateTopicMetadata).toHaveBeenCalledExactlyOnceWith('t-1', 'Manual Name', undefined, undefined, true)
+    expect(mockUpdateTopicMetadata).toHaveBeenCalledExactlyOnceWith('t-1', 'Manual Name', undefined, undefined, false)
   })
 
   it('persists all four allowed fields when all change together', async () => {
     const prev = makeTopic()
-    const next = makeTopic({ name: 'N', pinned: true, prompt: 'P', isNameManuallyEdited: true })
+    const next = makeTopic({ name: 'N', pinned: true, prompt: 'P', isAutoNamingEligible: true })
     setPrevTopic(prev)
     mockUpdateTopicMetadata.mockResolvedValue(undefined)
 

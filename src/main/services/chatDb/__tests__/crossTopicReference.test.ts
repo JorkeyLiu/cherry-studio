@@ -123,6 +123,12 @@ describe('cross-topic history references', () => {
     // Relation row exists, non-cascade to source.
     const rel = sqlite.prepare('SELECT * FROM topic_references WHERE target_topic_id = ?').get(target) as any
     expect(rel.source_topic_id).toBe(source)
+    // Reference creation is a clone of the source prefix: its inherited title
+    // is protected from automatic naming.
+    const targetTopicRow = sqlite.prepare('SELECT extra FROM topics WHERE id = ?').get(target) as {
+      extra: string | null
+    }
+    expect(JSON.parse(targetTopicRow.extra ?? '{}').isAutoNamingEligible).toBe(false)
   })
 
   it('keeps the foreign prefix read-only and the target suffix writable (main/main branchId null)', () => {

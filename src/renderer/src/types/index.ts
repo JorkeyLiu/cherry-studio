@@ -319,7 +319,8 @@ export type Topic = {
   messages: Message[]
   pinned?: boolean
   prompt?: string
-  isNameManuallyEdited?: boolean
+  /** true = eligible for automatic naming; absent/false = protected. */
+  isAutoNamingEligible?: boolean
 }
 
 export type User = {

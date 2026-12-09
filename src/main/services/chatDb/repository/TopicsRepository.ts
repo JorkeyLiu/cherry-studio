@@ -74,7 +74,7 @@ export class TopicsRepository {
     return (this.getById(data.id) as any).data
   }
 
-  ensure(id: string, assistantId?: string, name?: string | null): TopicData {
+  ensure(id: string, assistantId?: string, name?: string | null, isAutoNamingEligible: boolean = true): TopicData {
     const existing = this.getById(id)
     if (existing.found) return existing.data
     return this.create({
@@ -84,7 +84,7 @@ export class TopicsRepository {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       deletedAt: null,
-      overflow: {}
+      overflow: { isAutoNamingEligible }
     })
   }
 

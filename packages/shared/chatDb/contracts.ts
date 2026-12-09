@@ -269,7 +269,7 @@ const topicExistsContract: ChatDbContract = {
 }
 
 const ensureTopicContract: ChatDbContract = {
-  allowedKeys: keySet('topicId', 'assistantId', 'name'),
+  allowedKeys: keySet('topicId', 'assistantId', 'name', 'isAutoNamingEligible'),
   validate(value: unknown): void {
     validateRequest(value, ensureTopicContract.allowedKeys)
     const req = value as EnsureTopicRequest
@@ -279,6 +279,12 @@ const ensureTopicContract: ChatDbContract = {
     }
     if (req.name !== undefined && req.name !== null && typeof req.name !== 'string') {
       throw new ValidationError('request.name', `Expected string|null, got ${typeof req.name}`)
+    }
+    if (req.isAutoNamingEligible !== undefined && typeof req.isAutoNamingEligible !== 'boolean') {
+      throw new ValidationError(
+        'request.isAutoNamingEligible',
+        `Expected boolean, got ${typeof req.isAutoNamingEligible}`
+      )
     }
   },
   validateResult: voidResult('chatdb:ensure-topic')
@@ -1575,9 +1581,9 @@ const updateTopicMetadataContract: ChatDbContract = {
     'name',
     'pinned',
     'prompt',
-    'isNameManuallyEdited',
+    'isAutoNamingEligible',
     'expectedName',
-    'expectedIsNameManuallyEdited'
+    'expectedIsAutoNamingEligible'
   ),
   validate(value: unknown): void {
     validateRequest(value, updateTopicMetadataContract.allowedKeys)
@@ -1597,18 +1603,18 @@ const updateTopicMetadataContract: ChatDbContract = {
     if (req.prompt !== undefined && req.prompt !== null && typeof req.prompt !== 'string') {
       throw new ValidationError('request.prompt', `Expected string|null, got ${typeof req.prompt}`)
     }
-    // Validate field types: pinned must be boolean|null, isNameManuallyEdited must be boolean|null
+    // Validate field types: pinned must be boolean|null, isAutoNamingEligible must be boolean|null
     if (req.pinned !== undefined && req.pinned !== null && typeof req.pinned !== 'boolean') {
       throw new ValidationError('request.pinned', `Expected boolean|null, got ${typeof req.pinned}`)
     }
     if (
-      req.isNameManuallyEdited !== undefined &&
-      req.isNameManuallyEdited !== null &&
-      typeof req.isNameManuallyEdited !== 'boolean'
+      req.isAutoNamingEligible !== undefined &&
+      req.isAutoNamingEligible !== null &&
+      typeof req.isAutoNamingEligible !== 'boolean'
     ) {
       throw new ValidationError(
-        'request.isNameManuallyEdited',
-        `Expected boolean|null, got ${typeof req.isNameManuallyEdited}`
+        'request.isAutoNamingEligible',
+        `Expected boolean|null, got ${typeof req.isAutoNamingEligible}`
       )
     }
     // Optional atomic preimage guards for automatic naming (absent = no guard).
@@ -1616,13 +1622,13 @@ const updateTopicMetadataContract: ChatDbContract = {
       throw new ValidationError('request.expectedName', `Expected string|null, got ${typeof req.expectedName}`)
     }
     if (
-      req.expectedIsNameManuallyEdited !== undefined &&
-      req.expectedIsNameManuallyEdited !== null &&
-      typeof req.expectedIsNameManuallyEdited !== 'boolean'
+      req.expectedIsAutoNamingEligible !== undefined &&
+      req.expectedIsAutoNamingEligible !== null &&
+      typeof req.expectedIsAutoNamingEligible !== 'boolean'
     ) {
       throw new ValidationError(
-        'request.expectedIsNameManuallyEdited',
-        `Expected boolean|null, got ${typeof req.expectedIsNameManuallyEdited}`
+        'request.expectedIsAutoNamingEligible',
+        `Expected boolean|null, got ${typeof req.expectedIsAutoNamingEligible}`
       )
     }
   },
@@ -1651,13 +1657,13 @@ const updateTopicMetadataContract: ChatDbContract = {
         )
       }
       if (
-        v.isNameManuallyEdited !== undefined &&
-        v.isNameManuallyEdited !== null &&
-        typeof v.isNameManuallyEdited !== 'boolean'
+        v.isAutoNamingEligible !== undefined &&
+        v.isAutoNamingEligible !== null &&
+        typeof v.isAutoNamingEligible !== 'boolean'
       ) {
         throw new ValidationError(
-          'result.value.isNameManuallyEdited',
-          '[chatdb:update-topic-metadata] Expected boolean|null for isNameManuallyEdited'
+          'result.value.isAutoNamingEligible',
+          '[chatdb:update-topic-metadata] Expected boolean|null for isAutoNamingEligible'
         )
       }
     }
@@ -1695,13 +1701,13 @@ function validateTopicWireValueFields(v: Record<string, unknown>, channel: strin
     throw new ValidationError('result.value.prompt', `[${channel}] Expected string|null for prompt`)
   }
   if (
-    v.isNameManuallyEdited !== undefined &&
-    v.isNameManuallyEdited !== null &&
-    typeof v.isNameManuallyEdited !== 'boolean'
+    v.isAutoNamingEligible !== undefined &&
+    v.isAutoNamingEligible !== null &&
+    typeof v.isAutoNamingEligible !== 'boolean'
   ) {
     throw new ValidationError(
-      'result.value.isNameManuallyEdited',
-      `[${channel}] Expected boolean|null for isNameManuallyEdited`
+      'result.value.isAutoNamingEligible',
+      `[${channel}] Expected boolean|null for isAutoNamingEligible`
     )
   }
 }
@@ -1791,13 +1797,13 @@ const listTrashTopicsContract: ChatDbContract = {
           )
         }
         if (
-          item.isNameManuallyEdited !== undefined &&
-          item.isNameManuallyEdited !== null &&
-          typeof item.isNameManuallyEdited !== 'boolean'
+          item.isAutoNamingEligible !== undefined &&
+          item.isAutoNamingEligible !== null &&
+          typeof item.isAutoNamingEligible !== 'boolean'
         ) {
           throw new ValidationError(
-            `result.value.items[${i}].isNameManuallyEdited`,
-            '[chatdb:list-trash-topics] Expected boolean|null for isNameManuallyEdited'
+            `result.value.items[${i}].isAutoNamingEligible`,
+            '[chatdb:list-trash-topics] Expected boolean|null for isAutoNamingEligible'
           )
         }
       }
@@ -6221,7 +6227,7 @@ const FETCH_TOPIC_NAMING_CONTEXT_VALUE_KEYS = new Set([
   'blocks',
   'naming'
 ])
-const FETCH_TOPIC_NAMING_CONTEXT_TOPIC_KEYS = new Set(['id', 'name', 'isNameManuallyEdited'])
+const FETCH_TOPIC_NAMING_CONTEXT_TOPIC_KEYS = new Set(['id', 'name', 'isAutoNamingEligible'])
 const FETCH_TOPIC_NAMING_CONTEXT_META_KEYS = new Set([
   'completeness',
   'topicId',
@@ -6292,10 +6298,10 @@ const fetchTopicNamingContextContract: ChatDbContract = {
           '[chatdb:fetch-topic-naming-context] Expected string|null for name'
         )
       }
-      if (t.isNameManuallyEdited !== null && typeof t.isNameManuallyEdited !== 'boolean') {
+      if (t.isAutoNamingEligible !== null && typeof t.isAutoNamingEligible !== 'boolean') {
         throw new ValidationError(
-          'result.value.topic.isNameManuallyEdited',
-          '[chatdb:fetch-topic-naming-context] Expected boolean|null for isNameManuallyEdited'
+          'result.value.topic.isAutoNamingEligible',
+          '[chatdb:fetch-topic-naming-context] Expected boolean|null for isAutoNamingEligible'
         )
       }
       if (

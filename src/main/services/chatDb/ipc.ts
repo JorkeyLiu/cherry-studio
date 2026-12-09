@@ -504,7 +504,7 @@ export function registerChatDbIpc(): () => void {
 
   // 4. ensure-topic
   handleCommand(IpcChannel.ChatDb_EnsureTopic, (agg, req: EnsureTopicRequest) => {
-    return agg.ensureTopic(req.topicId, req.assistantId, req.name)
+    return agg.ensureTopic(req.topicId, req.assistantId, req.name, req.isAutoNamingEligible)
   })
 
   // 5. append-message
@@ -656,9 +656,9 @@ export function registerChatDbIpc(): () => void {
       req.name,
       req.pinned,
       req.prompt,
-      req.isNameManuallyEdited,
+      req.isAutoNamingEligible,
       req.expectedName,
-      req.expectedIsNameManuallyEdited
+      req.expectedIsAutoNamingEligible
     )
   })
 

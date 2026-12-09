@@ -127,7 +127,7 @@ describe('wireAdapters', () => {
         deletedAt: '2026-08-01T00:00:00.000Z',
         [L2_TRASH_RETENTION_MARKER]: '2026-08-04T00:00:00.000Z',
         pinned: false,
-        isNameManuallyEdited: true
+        isAutoNamingEligible: true
       })
 
       const wire = topicToWireFull(topic)
@@ -136,7 +136,7 @@ describe('wireAdapters', () => {
       // Column + unrelated overflow keys remain.
       expect(wire.name).toBe('Imported')
       expect(wire.pinned).toBe(false)
-      expect(wire.isNameManuallyEdited).toBe(true)
+      expect(wire.isAutoNamingEligible).toBe(true)
     })
 
     it('does not mutate the domain DTO when stripping the marker (LOCK-TRASH-11)', () => {
@@ -766,16 +766,16 @@ describe('wireAdapters', () => {
   })
 
   describe('wireToTopicMetadataPatch', () => {
-    it('maps name to columns and pinned/prompt/isNameManuallyEdited to overflow', () => {
+    it('maps name to columns and pinned/prompt/isAutoNamingEligible to overflow', () => {
       const patch = wireToTopicMetadataPatch({
         topicId: 't-1',
         name: 'Renamed',
         pinned: true,
         prompt: 'p',
-        isNameManuallyEdited: false
+        isAutoNamingEligible: false
       })
       expect(patch.columns).toEqual({ name: 'Renamed' })
-      expect(patch.overflow).toEqual({ pinned: true, prompt: 'p', isNameManuallyEdited: false })
+      expect(patch.overflow).toEqual({ pinned: true, prompt: 'p', isAutoNamingEligible: false })
     })
 
     it('cannot set or clear the importer L2 retention marker (LOCK-TRASH-4)', () => {

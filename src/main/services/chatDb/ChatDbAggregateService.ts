@@ -5180,13 +5180,13 @@ export class ChatDbAggregateService {
         // each anchor + owned suffix, stable IDs, deterministic order).
         if (namingBranchId !== null) {
           const effectiveForNaming = this.resolveRouteMessagesInTx(repos, request.topicId, namingBranchId).messages
-          const rawFlagForBranch = (topic.data.overflow as Record<string, unknown> | undefined)?.isNameManuallyEdited
+          const rawFlagForBranch = (topic.data.overflow as Record<string, unknown> | undefined)?.isAutoNamingEligible
           if (effectiveForNaming.length === 0) {
             return {
               topic: {
                 id: topic.data.id,
                 name: topic.data.name ?? null,
-                isNameManuallyEdited: typeof rawFlagForBranch === 'boolean' ? rawFlagForBranch : null
+                isAutoNamingEligible: typeof rawFlagForBranch === 'boolean' ? rawFlagForBranch : null
               },
               messageCount: 0,
               firstMessage: null,
@@ -5228,7 +5228,7 @@ export class ChatDbAggregateService {
             topic: {
               id: topic.data.id,
               name: topic.data.name ?? null,
-              isNameManuallyEdited: typeof rawFlagForBranch === 'boolean' ? rawFlagForBranch : null
+              isAutoNamingEligible: typeof rawFlagForBranch === 'boolean' ? rawFlagForBranch : null
             },
             messageCount: effectiveForNaming.length,
             firstMessage: wireFirstListForBranch[0] ?? null,
@@ -5244,12 +5244,12 @@ export class ChatDbAggregateService {
           }
         }
         if (messageCount === 0) {
-          const rawFlag = (topic.data.overflow as Record<string, unknown> | undefined)?.isNameManuallyEdited
+          const rawFlag = (topic.data.overflow as Record<string, unknown> | undefined)?.isAutoNamingEligible
           return {
             topic: {
               id: topic.data.id,
               name: topic.data.name ?? null,
-              isNameManuallyEdited: typeof rawFlag === 'boolean' ? rawFlag : null
+              isAutoNamingEligible: typeof rawFlag === 'boolean' ? rawFlag : null
             },
             messageCount: 0,
             firstMessage: null,
@@ -5293,12 +5293,12 @@ export class ChatDbAggregateService {
           blocksToWire(latest.flatMap((m) => blockDataMap.get(m.id) ?? []))
         )
         const wireBlocks = blocksToWire(orderedBlocks)
-        const rawFlag = (topic.data.overflow as Record<string, unknown> | undefined)?.isNameManuallyEdited
+        const rawFlag = (topic.data.overflow as Record<string, unknown> | undefined)?.isAutoNamingEligible
         return {
           topic: {
             id: topic.data.id,
             name: topic.data.name ?? null,
-            isNameManuallyEdited: typeof rawFlag === 'boolean' ? rawFlag : null
+            isAutoNamingEligible: typeof rawFlag === 'boolean' ? rawFlag : null
           },
           messageCount,
           firstMessage: wireFirstList[0] ?? null,
@@ -6142,13 +6142,18 @@ export class ChatDbAggregateService {
    * Does not overwrite existing topic's assistantId.
    * Sync intent (create-only full payload) commits atomically in the same tx.
    */
-  ensureTopic(topicId: string, assistantId?: string, name?: string | null): ChatDbResult<null> {
+  ensureTopic(
+    topicId: string,
+    assistantId?: string,
+    name?: string | null,
+    isAutoNamingEligible?: boolean
+  ): ChatDbResult<null> {
     return wrapResult(() => {
       let result: null
       try {
         result = this.db.transaction((tx) => {
           const repos = createRepositories(tx)
-          repos.topics.ensure(topicId, assistantId, name)
+          repos.topics.ensure(topicId, assistantId, name, isAutoNamingEligible)
           return null
         })
       } catch (e) {
@@ -8241,12 +8246,12 @@ export class ChatDbAggregateService {
 
   /**
    * Update topic metadata. Mutable fields: name (column), pinned/prompt/
-   * isNameManuallyEdited (overflow). updatedAt is maintained consistently.
+   * isAutoNamingEligible (overflow). updatedAt is maintained consistently.
    * Identity fields (id, assistantId, createdAt, deletedAt, messages) are
    * NOT mutable through this path.
    *
    * Optional atomic preimage guards (automatic naming only): when
-   * expectedName / expectedIsNameManuallyEdited are defined, the current
+   * expectedName / expectedIsAutoNamingEligible are defined, the current
    * authority values are compared inside the same transaction; on mismatch
    * the current wire is returned unchanged (graceful no-op, no write, no
    * write, no updatedAt bump). Missing topic still throws NOT_FOUND.
@@ -8258,9 +8263,9 @@ export class ChatDbAggregateService {
     name?: string | null,
     pinned?: boolean | null,
     prompt?: string | null,
-    isNameManuallyEdited?: boolean | null,
+    isAutoNamingEligible?: boolean | null,
     expectedName?: string | null,
-    expectedIsNameManuallyEdited?: boolean | null
+    expectedIsAutoNamingEligible?: boolean | null
   ): ChatDbResult<JsonObject> {
     return wrapResult(() => {
       let result: JsonObject
@@ -8282,10 +8287,10 @@ export class ChatDbAggregateService {
               return topicToWireFull(existing.data)
             }
           }
-          if (expectedIsNameManuallyEdited !== undefined) {
-            const raw = (existing.data.overflow as Record<string, unknown> | undefined)?.isNameManuallyEdited
+          if (expectedIsAutoNamingEligible !== undefined) {
+            const raw = (existing.data.overflow as Record<string, unknown> | undefined)?.isAutoNamingEligible
             const currentFlag = typeof raw === 'boolean' ? raw : null
-            const wantFlag = expectedIsNameManuallyEdited ?? null
+            const wantFlag = expectedIsAutoNamingEligible ?? null
             if (currentFlag !== wantFlag) {
               return topicToWireFull(existing.data)
             }
@@ -8296,7 +8301,7 @@ export class ChatDbAggregateService {
           if (name !== undefined) patch.name = name
           if (pinned !== undefined) patch.pinned = pinned
           if (prompt !== undefined) patch.prompt = prompt
-          if (isNameManuallyEdited !== undefined) patch.isNameManuallyEdited = isNameManuallyEdited
+          if (isAutoNamingEligible !== undefined) patch.isAutoNamingEligible = isAutoNamingEligible
 
           if (Object.keys(patch).length === 0) {
             // No-op: return current state
@@ -8316,7 +8321,7 @@ export class ChatDbAggregateService {
           }
           if ('pinned' in patch) overflowDelta.pinned = patch.pinned
           if ('prompt' in patch) overflowDelta.prompt = patch.prompt
-          if ('isNameManuallyEdited' in patch) overflowDelta.isNameManuallyEdited = patch.isNameManuallyEdited
+          if ('isAutoNamingEligible' in patch) overflowDelta.isAutoNamingEligible = patch.isAutoNamingEligible
 
           // Merge overflow into existing topic
           const mergedOverflow = { ...existing.data.overflow, ...overflowDelta }
@@ -8734,7 +8739,7 @@ export class ChatDbAggregateService {
           hasMoreActive = activePage.hasMore && activePage.items.length > 0
           hasMoreTrash = trashPage.hasMore && trashPage.items.length > 0
         }
-        const replacementTopic = repos.topics.ensure(replacementTopicId, assistantId)
+        const replacementTopic = repos.topics.ensure(replacementTopicId, assistantId, undefined, true)
         return {
           cleanup: buildFileCleanupResult(repos, [...new Set(affectedFileIds)]),
           replacementTopic: topicToWireFull(replacementTopic) as unknown as TopicWire,
@@ -10332,8 +10337,7 @@ export class ChatDbAggregateService {
             throw new ChatDbNotFoundError(`Topic ${sourceTopicId} does not exist`)
           }
 
-          repos.topics.ensure(targetTopicId, assistantId)
-
+          repos.topics.ensure(targetTopicId, assistantId, undefined, false)
           // Validate anchor belongs to the source ROUTE (sidebar Copy Topic
           // uses the main route; an explicitly used in-chat branch route
           // clones its effective prefix instead).
@@ -10619,7 +10623,7 @@ export class ChatDbAggregateService {
           createdAt: now,
           updatedAt: now,
           deletedAt: null,
-          overflow: {}
+          overflow: { isAutoNamingEligible: false }
         })
         const created = repos.topicReferences.create({
           targetTopicId,

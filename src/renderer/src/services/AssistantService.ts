@@ -226,7 +226,7 @@ export async function createAssistantFromAgent(agent: AssistantPreset) {
 
   // The default topic must exist in SQLite with its
   // assistantId before the assistant (and topic) is exposed in Redux.
-  await ensureOrdinaryTopicOwnership(topic.id, assistantId, topic.name)
+  await ensureOrdinaryTopicOwnership(topic.id, assistantId, topic.name, topic.isAutoNamingEligible === true)
 
   store.dispatch(addAssistant(assistant))
 

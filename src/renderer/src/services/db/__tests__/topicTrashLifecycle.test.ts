@@ -165,7 +165,15 @@ describe('topicTrashLifecycle (Phase 5.2B)', () => {
 
       await ensureOrdinaryTopicOwnership('t-1', 'a-1', 'Named topic')
 
-      expect(mocks.ensureTopic).toHaveBeenCalledExactlyOnceWith('t-1', 'a-1', 'Named topic')
+      expect(mocks.ensureTopic).toHaveBeenCalledExactlyOnceWith('t-1', 'a-1', 'Named topic', undefined)
+    })
+
+    it('forwards explicit auto-naming eligibility (false protects a cloned topic)', async () => {
+      mocks.ensureTopic.mockResolvedValue(undefined)
+
+      await ensureOrdinaryTopicOwnership('t-1', 'a-1', 'Cloned topic', false)
+
+      expect(mocks.ensureTopic).toHaveBeenCalledExactlyOnceWith('t-1', 'a-1', 'Cloned topic', false)
     })
 
     it('propagates failure so callers do not expose the topic in Redux (LOCK-528)', async () => {
@@ -392,7 +400,7 @@ describe('topicTrashLifecycle (Phase 5.2B)', () => {
         name: 'Name',
         pinned: true,
         prompt: 'p',
-        isNameManuallyEdited: false,
+        isAutoNamingEligible: false,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-02T00:00:00.000Z',
         deletedAt: '2026-01-03T00:00:00.000Z'
@@ -404,7 +412,7 @@ describe('topicTrashLifecycle (Phase 5.2B)', () => {
         name: 'Name',
         pinned: true,
         prompt: 'p',
-        isNameManuallyEdited: false,
+        isAutoNamingEligible: false,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-02T00:00:00.000Z',
         deletedAt: '2026-01-03T00:00:00.000Z',

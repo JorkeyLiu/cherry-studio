@@ -89,7 +89,7 @@ const assistant = {
       name: 'Old Name',
       pinned: false,
       prompt: '',
-      isNameManuallyEdited: false,
+      isAutoNamingEligible: false,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
       messages: []

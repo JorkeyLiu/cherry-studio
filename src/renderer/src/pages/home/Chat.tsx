@@ -223,7 +223,7 @@ const ChatInner: FC<Props> = (props) => {
       extraNode: <div style={{ color: 'var(--color-text-3)', marginTop: 8 }}>{t('chat.topics.edit.title_tip')}</div>
     })
     if (name && topic.name !== name) {
-      const updatedTopic = { ...topic, name, isNameManuallyEdited: true }
+      const updatedTopic = { ...topic, name, isAutoNamingEligible: false }
       try {
         // Phase 5.2B: SQLite persists before Redux (LOCK-528).
         await updateTopic(updatedTopic as Topic)

@@ -378,7 +378,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
     try {
       // The ordinary topic must exist in SQLite with its
       // assistantId before any Redux exposure (persistence first).
-      await ensureOrdinaryTopicOwnership(newTopic.id, assistant.id, newTopic.name)
+      await ensureOrdinaryTopicOwnership(newTopic.id, assistant.id, newTopic.name, true)
     } catch (error) {
       logger.error('Failed to establish SQLite ownership for new topic', error as Error)
       return

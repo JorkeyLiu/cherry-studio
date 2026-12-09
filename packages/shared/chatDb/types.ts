@@ -173,6 +173,12 @@ export interface EnsureTopicRequest {
   assistantId?: string
   /** Initial topic name, persisted only when the topic is created. */
   name?: string | null
+  /**
+   * Initial auto-naming eligibility, persisted only when the topic is created.
+   * true = eligible for automatic naming; false = protected. Absent reads as
+   * disabled for stored rows.
+   */
+  isAutoNamingEligible?: boolean
 }
 
 /**
@@ -1543,7 +1549,8 @@ export interface FetchTopicNamingContextRequest {
 export interface FetchTopicNamingContextTopic {
   id: string
   name: string | null
-  isNameManuallyEdited: boolean | null
+  /** true = eligible for automatic naming; false/null = protected (absent reads disabled). */
+  isAutoNamingEligible: boolean | null
 }
 
 /** Typed naming-context metadata — distinct from window/answer-group/context-closure/whole-topic completeness. */
@@ -2121,8 +2128,8 @@ export interface TopicWire {
   pinned?: boolean | null
   /** Round-trips through topic extra overflow. */
   prompt?: string | null
-  /** Round-trips through topic extra overflow. */
-  isNameManuallyEdited?: boolean | null
+  /** Auto-naming eligibility (overflow): true = eligible, absent/false = protected. */
+  isAutoNamingEligible?: boolean | null
   createdAt?: string | null
   updatedAt?: string | null
   deletedAt?: string | null
@@ -2148,8 +2155,8 @@ export interface UpdateTopicMetadataRequest {
   pinned?: boolean | null
   /** Prompt (overflow). null clears, absent = no change. */
   prompt?: string | null
-  /** isNameManuallyEdited (overflow). null clears, absent = no change. */
-  isNameManuallyEdited?: boolean | null
+  /** Auto-naming eligibility (overflow). null clears, absent = no change. */
+  isAutoNamingEligible?: boolean | null
   /**
    * Optional atomic preimage guard for automatic naming writes only.
    * Absent = no guard (manual paths). When present, Main compares the current
@@ -2158,8 +2165,8 @@ export interface UpdateTopicMetadataRequest {
    * Null matches a null/absent authority value; it never creates metadata.
    */
   expectedName?: string | null
-  /** Optional atomic preimage guard for the manual-edit flag (same no-op semantics). */
-  expectedIsNameManuallyEdited?: boolean | null
+  /** Optional atomic preimage guard for auto-naming eligibility (same no-op semantics). */
+  expectedIsAutoNamingEligible?: boolean | null
 }
 
 /** @see IpcChannel.ChatDb_UpdateTopicMetadata */

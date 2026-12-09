@@ -522,7 +522,12 @@ export interface MessageDataSource {
   /**
    * Create or ensure topic exists
    */
-  ensureTopic(topicId: string, assistantId?: string, name?: string | null): Promise<void>
+  ensureTopic(
+    topicId: string,
+    assistantId?: string,
+    name?: string | null,
+    isAutoNamingEligible?: boolean
+  ): Promise<void>
 
   /**
    * Typed windowed read — R-02 latest / R-03 around (S6.1).

@@ -166,7 +166,7 @@ describe('bounded naming/activity authority reads', () => {
     const result = agg.fetchTopicNamingContext({ topicId })
     expect(result.ok).toBe(true)
     const value = okValue(result)
-    expect(value.topic).toEqual({ id: topicId, name: 'My Topic', isNameManuallyEdited: true })
+    expect(value.topic).toEqual({ id: topicId, name: 'My Topic', isAutoNamingEligible: true })
     expect(value.messageCount).toBe(8)
     expect((value.firstMessage as any).id).toBe(messageIds[0])
     // Latest 5 in authority ASC order (window-size independent of displayCount)

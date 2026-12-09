@@ -296,8 +296,8 @@ class DbService implements MessageDataSource {
   topicExists(topicId: string) {
     return this.ordinarySource.topicExists(topicId)
   }
-  ensureTopic(topicId: string, assistantId?: string, name?: string | null) {
-    return this.ordinarySource.ensureTopic(topicId, assistantId, name)
+  ensureTopic(topicId: string, assistantId?: string, name?: string | null, isAutoNamingEligible?: boolean) {
+    return this.ordinarySource.ensureTopic(topicId, assistantId, name, isAutoNamingEligible)
   }
 
   updateBlocks(
@@ -331,10 +331,10 @@ class DbService implements MessageDataSource {
     name?: string | null,
     pinned?: boolean | null,
     prompt?: string | null,
-    isNameManuallyEdited?: boolean | null,
-    expected?: { expectedName?: string | null; expectedIsNameManuallyEdited?: boolean | null }
+    isAutoNamingEligible?: boolean | null,
+    expected?: { expectedName?: string | null; expectedIsAutoNamingEligible?: boolean | null }
   ) {
-    return this.ordinarySource.updateTopicMetadata(topicId, name, pinned, prompt, isNameManuallyEdited, expected)
+    return this.ordinarySource.updateTopicMetadata(topicId, name, pinned, prompt, isAutoNamingEligible, expected)
   }
   softDeleteTopic(topicId: string, name?: string | null) {
     return this.ordinarySource.softDeleteTopic(topicId, name)

@@ -126,6 +126,21 @@ describe('branchMessagesToTopic — S6.2c-1 Main-authoritative anchor branch', (
     expect(blocks.length).toBe(fetched.blocks.length)
   })
 
+  it('persists one eligibility state: fresh topic true, cloned topic false', () => {
+    const fresh = `t-fresh-${uid()}`
+    expect(agg.ensureTopic(fresh, 'assistant-1').ok).toBe(true)
+    const freshRow = sqlite.prepare('SELECT extra FROM topics WHERE id = ?').get(fresh) as { extra: string | null }
+    expect(JSON.parse(freshRow.extra ?? '{}').isAutoNamingEligible).toBe(true)
+
+    const source = `t-src-${uid()}`
+    const target = `t-dst-${uid()}`
+    const msg = makeMessageJson(source, { id: `m-${uid()}` })
+    agg.appendMessage(source, msg as any, [])
+    expect(agg.branchMessagesToTopic(source, target, msg.id as string, 'assistant-1').ok).toBe(true)
+    const targetRow = sqlite.prepare('SELECT extra FROM topics WHERE id = ?').get(target) as { extra: string | null }
+    expect(JSON.parse(targetRow.extra ?? '{}').isAutoNamingEligible).toBe(false)
+  })
+
   it('branch at last anchor clones full topic; branch at first clones single', () => {
     const source = `t-src-${uid()}`
     const target1 = `t-dst1-${uid()}`

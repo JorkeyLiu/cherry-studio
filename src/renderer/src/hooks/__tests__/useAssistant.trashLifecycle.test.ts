@@ -134,6 +134,7 @@ describe('useAssistant trash lifecycle (Phase 5.2B)', () => {
       id: `topic-${assistantId}`,
       assistantId,
       name: 'Default',
+      isAutoNamingEligible: true,
       messages: []
     }))
     mocks.resetOrdinaryAssistantTopics.mockResolvedValue({
@@ -209,11 +210,15 @@ describe('useAssistant trash lifecycle (Phase 5.2B)', () => {
         order.push('redux')
       })
       const { result } = renderHook(() => useAssistants())
-      const newAssistant = { ...assistant, id: 'a-2', topics: [makeTopic({ id: 't-new' })] } as any
+      const newAssistant = {
+        ...assistant,
+        id: 'a-2',
+        topics: [makeTopic({ id: 't-new', isAutoNamingEligible: true })]
+      } as any
 
       await result.current.addAssistant(newAssistant)
 
-      expect(mocks.ensureOrdinaryTopicOwnership).toHaveBeenCalledExactlyOnceWith('t-new', 'a-2', 'Topic')
+      expect(mocks.ensureOrdinaryTopicOwnership).toHaveBeenCalledExactlyOnceWith('t-new', 'a-2', 'Topic', true)
       expect(order).toEqual(['sqlite', 'redux'])
       expect(mockDispatch).toHaveBeenCalledWith({ type: 'addAssistant', p: newAssistant })
     })
@@ -236,7 +241,12 @@ describe('useAssistant trash lifecycle (Phase 5.2B)', () => {
       expect(copied).toBeDefined()
       // getDefaultTopic receives the NEW assistant ID, not the original 'a-1'
       expect(mocks.getDefaultTopic).toHaveBeenCalledWith('uuid-1')
-      expect(mocks.ensureOrdinaryTopicOwnership).toHaveBeenCalledExactlyOnceWith('topic-uuid-1', 'uuid-1', 'Default')
+      expect(mocks.ensureOrdinaryTopicOwnership).toHaveBeenCalledExactlyOnceWith(
+        'topic-uuid-1',
+        'uuid-1',
+        'Default',
+        true
+      )
       const dispatched = mockDispatch.mock.calls.at(-1)?.[0]
       expect(dispatched.type).toBe('insertAssistant')
     })

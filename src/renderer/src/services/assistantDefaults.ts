@@ -63,7 +63,7 @@ export function getDefaultTopic(assistantId: string): Topic {
     createdAt: new Date().toISOString(),
     name: i18n.t('chat.default.topic.name'),
     messages: [],
-    isNameManuallyEdited: false
+    isAutoNamingEligible: true
   }
 }
 

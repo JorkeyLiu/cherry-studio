@@ -99,25 +99,25 @@ interface Props {
 // no-op). A name-only `wire.name === summaryText` check is insufficient: an
 // intervening manual rename to exactly `summaryText` no-ops atomically but
 // still matches by name. The projection must therefore require the
-// authoritative returned flag to equal the requested `false`; any other flag
-// (true/null/undefined) means the automatic write did not win and the Redux
-// projection — including a manual `true` flag — must be left untouched.
+// authoritative returned eligibility to equal the requested `true`; any other
+// value (false/null/undefined) means the automatic write did not win and the
+// Redux projection must be left untouched.
 // Returns the projected Topic on authoritative success, otherwise null.
 export function resolveManualAutoRenameProjection(
-  wire: { name?: string | null; isNameManuallyEdited?: boolean | null },
+  wire: { name?: string | null; isAutoNamingEligible?: boolean | null },
   summaryText: string,
   latest: Topic
 ): Topic | null {
   if (wire.name !== summaryText) {
     return null
   }
-  if (wire.isNameManuallyEdited !== false) {
+  if (wire.isAutoNamingEligible !== true) {
     return null
   }
   return {
     ...latest,
     name: wire.name ?? summaryText,
-    isNameManuallyEdited: wire.isNameManuallyEdited ?? false
+    isAutoNamingEligible: true
   } as Topic
 }
 
@@ -195,7 +195,7 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
     onSave: async (name: string) => {
       const topic = assistant.topics.find((t) => t.id === editingTopicId)
       if (topic && name !== topic.name) {
-        const updatedTopic = { ...topic, name, isNameManuallyEdited: true }
+        const updatedTopic = { ...topic, name, isAutoNamingEligible: false }
         try {
           // Phase 5.2B: SQLite persists before Redux (LOCK-528). On failure the
           // optimistic edit is dropped and Redux is left unchanged.
@@ -272,7 +272,7 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
   const createPersistedReplacement = useCallback(async () => {
     const newTopic = getDefaultTopic(assistant.id)
     // LOCK-533: SQLite assistant ownership first.
-    await ensureOrdinaryTopicOwnership(newTopic.id, assistant.id, newTopic.name)
+    await ensureOrdinaryTopicOwnership(newTopic.id, assistant.id, newTopic.name, true)
     return newTopic
   }, [assistant.id])
 
@@ -466,7 +466,7 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
           // enforces it atomically (graceful no-op on mismatch/missing).
           const topicIdForRename = topic.id
           let namingContext: {
-            topic: { id: string; name: string | null; isNameManuallyEdited: boolean | null }
+            topic: { id: string; name: string | null; isAutoNamingEligible: boolean | null }
             messageCount: number
             latestMessages: Message[]
             blocks: MessageBlock[]
@@ -480,7 +480,7 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
           if (namingContext.messageCount >= 2) {
             const expectedPreimage = {
               expectedName: namingContext.topic.name ?? null,
-              expectedIsNameManuallyEdited: namingContext.topic.isNameManuallyEdited ?? null
+              expectedIsAutoNamingEligible: namingContext.topic.isAutoNamingEligible ?? null
             }
             startTopicRenaming(topicIdForRename)
             try {
@@ -489,16 +489,16 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
                 blocksById: createSnapshotBlockMap(namingContext.blocks)
               })
               if (summaryText) {
-                let wire: { name?: string | null; isNameManuallyEdited?: boolean | null }
+                let wire: { name?: string | null; isAutoNamingEligible?: boolean | null }
                 try {
-                  // Name + clear manual flag only; Main guards the preimage
-                  // atomically. Missing topic throws NOT_FOUND → no-op.
+                  // Name + re-enable eligibility only; Main guards the
+                  // preimage atomically. Missing topic throws NOT_FOUND → no-op.
                   wire = await dbService.updateTopicMetadata(
                     topicIdForRename,
                     summaryText,
                     undefined,
                     undefined,
-                    false,
+                    true,
                     expectedPreimage
                   )
                 } catch (err) {
@@ -550,7 +550,7 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
             )
           })
           if (name && topic?.name !== name) {
-            const updatedTopic = { ...topic, name, isNameManuallyEdited: true }
+            const updatedTopic = { ...topic, name, isAutoNamingEligible: false }
             try {
               // Phase 5.2B: SQLite persists before Redux (LOCK-528).
               await updateTopic(updatedTopic)

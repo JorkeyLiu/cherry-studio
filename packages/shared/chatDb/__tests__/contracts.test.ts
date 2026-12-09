@@ -618,12 +618,12 @@ describe('validateChatDbRequest — valid payloads', () => {
     expect(() => validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', pinned: true })).not.toThrow()
   })
 
-  it('update-topic-metadata: { topicId, prompt, isNameManuallyEdited }', () => {
+  it('update-topic-metadata: { topicId, prompt, isAutoNamingEligible }', () => {
     expect(() =>
       validateChatDbRequest('chatdb:update-topic-metadata', {
         topicId: 't1',
         prompt: 'Hello',
-        isNameManuallyEdited: true
+        isAutoNamingEligible: true
       })
     ).not.toThrow()
   })
@@ -1532,9 +1532,9 @@ describe('contract allowedKeys', () => {
     expect(keys).toEqual(new Set(['topicId', 'branchId', 'messageIds']))
   })
 
-  it('ensure-topic has topicId, assistantId, and name keys', () => {
+  it('ensure-topic has topicId, assistantId, name, and isAutoNamingEligible keys', () => {
     const keys = getContract('chatdb:ensure-topic').allowedKeys
-    expect(keys).toEqual(new Set(['topicId', 'assistantId', 'name']))
+    expect(keys).toEqual(new Set(['topicId', 'assistantId', 'name', 'isAutoNamingEligible']))
   })
 
   it('update-blocks has exactly blocks, contentMirror, diagnostics, resendAttemptId, and addressed route context', () => {
@@ -2919,7 +2919,7 @@ describe('validateChatDbResult — valid success envelopes', () => {
           name: 'Restored',
           pinned: false,
           prompt: 'p',
-          isNameManuallyEdited: true,
+          isAutoNamingEligible: true,
           deletedAt: null
         },
         effects: {
@@ -5459,27 +5459,27 @@ describe('update-topic-metadata: field type validation', () => {
     )
   })
 
-  it('accepts valid boolean isNameManuallyEdited', () => {
+  it('accepts valid boolean isAutoNamingEligible', () => {
     expect(() =>
-      validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', isNameManuallyEdited: true })
+      validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', isAutoNamingEligible: true })
     ).not.toThrow()
   })
 
-  it('accepts null isNameManuallyEdited', () => {
+  it('accepts null isAutoNamingEligible', () => {
     expect(() =>
-      validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', isNameManuallyEdited: null })
+      validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', isAutoNamingEligible: null })
     ).not.toThrow()
   })
 
-  it('rejects string isNameManuallyEdited', () => {
+  it('rejects string isAutoNamingEligible', () => {
     expect(() =>
-      validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', isNameManuallyEdited: 'yes' })
+      validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', isAutoNamingEligible: 'yes' })
     ).toThrow(ValidationError)
   })
 
-  it('rejects numeric isNameManuallyEdited', () => {
+  it('rejects numeric isAutoNamingEligible', () => {
     expect(() =>
-      validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', isNameManuallyEdited: 1 })
+      validateChatDbRequest('chatdb:update-topic-metadata', { topicId: 't1', isAutoNamingEligible: 1 })
     ).toThrow(ValidationError)
   })
 })
@@ -5516,11 +5516,11 @@ describe('update-topic-metadata result: TopicWire field type validation', () => 
     ).toThrow(ValidationError)
   })
 
-  it('rejects result with string isNameManuallyEdited', () => {
+  it('rejects result with string isAutoNamingEligible', () => {
     expect(() =>
       validateChatDbResult('chatdb:update-topic-metadata', {
         ok: true,
-        value: { id: 't1', isNameManuallyEdited: 'yes' }
+        value: { id: 't1', isAutoNamingEligible: 'yes' }
       })
     ).toThrow(ValidationError)
   })
@@ -5529,7 +5529,7 @@ describe('update-topic-metadata result: TopicWire field type validation', () => 
     expect(() =>
       validateChatDbResult('chatdb:update-topic-metadata', {
         ok: true,
-        value: { id: 't1', name: 'Name', pinned: true, prompt: 'prompt', isNameManuallyEdited: false }
+        value: { id: 't1', name: 'Name', pinned: true, prompt: 'prompt', isAutoNamingEligible: false }
       })
     ).not.toThrow()
   })
@@ -5538,7 +5538,7 @@ describe('update-topic-metadata result: TopicWire field type validation', () => 
     expect(() =>
       validateChatDbResult('chatdb:update-topic-metadata', {
         ok: true,
-        value: { id: 't1', name: null, pinned: null, prompt: null, isNameManuallyEdited: null }
+        value: { id: 't1', name: null, pinned: null, prompt: null, isAutoNamingEligible: null }
       })
     ).not.toThrow()
   })
@@ -5576,11 +5576,11 @@ describe('list-trash-topics result: TopicWire field type validation', () => {
     ).toThrow(ValidationError)
   })
 
-  it('rejects item with string isNameManuallyEdited', () => {
+  it('rejects item with string isAutoNamingEligible', () => {
     expect(() =>
       validateChatDbResult('chatdb:list-trash-topics', {
         ok: true,
-        value: { items: [{ id: 't1', isNameManuallyEdited: 'yes' }], hasMore: false }
+        value: { items: [{ id: 't1', isAutoNamingEligible: 'yes' }], hasMore: false }
       })
     ).toThrow(ValidationError)
   })
@@ -5590,7 +5590,7 @@ describe('list-trash-topics result: TopicWire field type validation', () => {
       validateChatDbResult('chatdb:list-trash-topics', {
         ok: true,
         value: {
-          items: [{ id: 't1', name: 'Name', pinned: true, prompt: 'p', isNameManuallyEdited: false }],
+          items: [{ id: 't1', name: 'Name', pinned: true, prompt: 'p', isAutoNamingEligible: false }],
           hasMore: false
         }
       })
@@ -5602,7 +5602,7 @@ describe('list-trash-topics result: TopicWire field type validation', () => {
       validateChatDbResult('chatdb:list-trash-topics', {
         ok: true,
         value: {
-          items: [{ id: 't1', name: null, pinned: null, prompt: null, isNameManuallyEdited: null }],
+          items: [{ id: 't1', name: null, pinned: null, prompt: null, isAutoNamingEligible: null }],
           hasMore: false
         }
       })

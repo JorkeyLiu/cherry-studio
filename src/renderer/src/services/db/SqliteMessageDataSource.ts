@@ -782,11 +782,16 @@ export class SqliteMessageDataSource implements MessageDataSource {
     return unwrap(await this.api.topicExists(request))
   }
 
-  async ensureTopic(topicId: string, assistantId?: string, name?: string | null): Promise<void> {
+  async ensureTopic(
+    topicId: string,
+    assistantId?: string,
+    name?: string | null,
+    isAutoNamingEligible?: boolean
+  ): Promise<void> {
     // LOCK-533: creation paths pass assistantId so ordinary topics exist in
     // SQLite with their assistant ownership before Redux exposure. ensure is
     // create-only on Main: an existing topic's binding is never overwritten.
-    const request: EnsureTopicRequest = cloneForWire({ topicId, assistantId, name })
+    const request: EnsureTopicRequest = cloneForWire({ topicId, assistantId, name, isAutoNamingEligible })
     unwrap(await this.api.ensureTopic(request))
     // No topicUpdatedAt dispatch — create-only, doesn't update existing
   }
@@ -936,18 +941,18 @@ export class SqliteMessageDataSource implements MessageDataSource {
     name?: string | null,
     pinned?: boolean | null,
     prompt?: string | null,
-    isNameManuallyEdited?: boolean | null,
-    expected?: { expectedName?: string | null; expectedIsNameManuallyEdited?: boolean | null }
+    isAutoNamingEligible?: boolean | null,
+    expected?: { expectedName?: string | null; expectedIsAutoNamingEligible?: boolean | null }
   ): Promise<TopicWire> {
     const request: UpdateTopicMetadataRequest = cloneForWire({
       topicId,
       name,
       pinned,
       prompt,
-      isNameManuallyEdited,
+      isAutoNamingEligible,
       ...(expected?.expectedName !== undefined ? { expectedName: expected.expectedName } : {}),
-      ...(expected?.expectedIsNameManuallyEdited !== undefined
-        ? { expectedIsNameManuallyEdited: expected.expectedIsNameManuallyEdited }
+      ...(expected?.expectedIsAutoNamingEligible !== undefined
+        ? { expectedIsAutoNamingEligible: expected.expectedIsAutoNamingEligible }
         : {})
     })
     const metadataResult = await this.api.updateTopicMetadata(request)

@@ -5021,11 +5021,14 @@ const Messages = ({
       EventEmitter.on(EVENT_NAMES.NEW_BRANCH, async (messageId: string) => {
         const newTopic = getDefaultTopic(assistant.id)
         newTopic.name = topic.name
+        // A topic cloned from another topic starts protected: its inherited
+        // title is not a fresh default, so automatic naming must not rename it.
+        newTopic.isAutoNamingEligible = false
 
         try {
           // The branch topic must exist in SQLite with its
           // assistantId before it is exposed to Redux via addTopic below.
-          await ensureOrdinaryTopicOwnership(newTopic.id, assistant.id, newTopic.name)
+          await ensureOrdinaryTopicOwnership(newTopic.id, assistant.id, newTopic.name, false)
         } catch (error) {
           logger.error('Failed to establish SQLite ownership for branch topic', error as Error)
           return
@@ -5141,6 +5144,9 @@ const Messages = ({
         const capturedRoute = routeRef.current
         const newTopic = getDefaultTopic(assistant.id)
         newTopic.name = topic.name
+        // A reference topic is a clone of the source's foreign prefix; its
+        // inherited title is protected from automatic naming.
+        newTopic.isAutoNamingEligible = false
         const created = await createReferencedTopicByAnchor(topic.id, capturedRoute, messageId, newTopic, assistant.id)
         if (!created) {
           logger.error(`[NEW_REFERENCE_TOPIC] Failed to create reference topic for ${messageId}`)

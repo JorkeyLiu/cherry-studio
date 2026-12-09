@@ -4,7 +4,7 @@ import { validateChatDbRequest, validateChatDbResult } from '../index'
 
 function namingValue(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    topic: { id: 't1', name: 'Topic', isNameManuallyEdited: false },
+    topic: { id: 't1', name: 'Topic', isAutoNamingEligible: false },
     messageCount: 2,
     firstMessage: { id: 'm1', blocks: ['b1'] },
     latestMessages: [
