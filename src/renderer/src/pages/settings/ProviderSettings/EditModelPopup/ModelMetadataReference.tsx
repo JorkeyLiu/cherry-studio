@@ -60,6 +60,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export type EffectiveModelMetadataEntry = NormalizedModelMetadata & {
   cost?: NormalizedProviderServingCost
   effort?: string[]
+  /** Confirmed display canonical id carried on the effective entry, when present. */
+  matchedCanonicalId?: string
+  /** Unconfirmed candidate display id carried on the effective entry, when present. */
+  candidateCanonicalId?: string
+  /** Selected catalog reference record id carried on the effective entry, when present. */
+  referenceModelId?: string
+}
+
+export interface ModelMetadataReferenceProps {
+  entry?: EffectiveModelMetadataEntry | null
+  /** Confirmed directory model id for the unified Model ID row. */
+  matchedCanonicalId?: string
+  /** Candidate directory model id for the unified Model ID row (identifier only). */
+  candidateCanonicalId?: string
+  /** Actual selected catalog reference record id for the unified Model ID row. */
+  referenceModelId?: string
 }
 
 /**
@@ -116,12 +132,37 @@ interface ReferenceRow {
  * about the model and may differ from the current custom provider/endpoint;
  * the upstream service is authoritative (see the HelpTooltip below).
  */
-const ModelMetadataReference: FC<{ entry?: EffectiveModelMetadataEntry | null }> = ({ entry }) => {
+const ModelMetadataReference: FC<ModelMetadataReferenceProps> = ({
+  entry,
+  matchedCanonicalId,
+  candidateCanonicalId,
+  referenceModelId
+}) => {
   const { t } = useTranslation()
 
+  // Unified Model ID row: identifies the actual selected catalog reference
+  // record when available; confirmed and candidate ids use the same label.
+  const displayModelId =
+    referenceModelId ??
+    matchedCanonicalId ??
+    candidateCanonicalId ??
+    entry?.referenceModelId ??
+    entry?.matchedCanonicalId ??
+    entry?.candidateCanonicalId
+
   const rows = useMemo<ReferenceRow[]>(() => {
-    if (!entry || typeof entry !== 'object') return []
     const out: ReferenceRow[] = []
+    if (displayModelId) {
+      out.push({
+        key: 'modelId',
+        label: t('models.reference.model_id'),
+        value: displayModelId,
+        testId: 'ref-model-id',
+        known: true,
+        concrete: false
+      })
+    }
+    if (!entry || typeof entry !== 'object') return out
     const limits = entry.limits
     const cost = entry.cost
     const effort = entry.effort
@@ -214,14 +255,14 @@ const ModelMetadataReference: FC<{ entry?: EffectiveModelMetadataEntry | null }>
     }
 
     return out
-  }, [entry, t])
+  }, [displayModelId, entry, t])
 
   // The section shows only when concrete model data exists (pricing via cost,
   // context/output limits, dates). The effort-only row never triggers
   // visibility alone, so a features-only or effort-only entry stays hidden
   // because features already show in the icon group above.
   const hasConcreteValue = rows.some((row) => row.known && row.concrete)
-  if (!entry || !hasConcreteValue) return null
+  if ((!entry && !displayModelId) || (!hasConcreteValue && !displayModelId)) return null
   const visibleRows = rows.filter((row) => row.known)
 
   return (
@@ -279,6 +320,7 @@ const Rows = styled.div`
 const RowLabel = styled.span`
   font-size: 13px;
   color: var(--color-text-2);
+  flex-shrink: 0;
 `
 
 const RowValue = styled.span`
@@ -286,6 +328,9 @@ const RowValue = styled.span`
   color: var(--color-text-1);
   text-align: right;
   word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1 1 auto;
 `
 
 export default ModelMetadataReference

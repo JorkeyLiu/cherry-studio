@@ -1,9 +1,19 @@
 import { IpcChannel } from '@shared/IpcChannel'
-import { MODEL_METADATA_REFRESH_INTERVAL_MS } from '@shared/modelMetadata'
+import {
+  MODEL_METADATA_REFRESH_INTERVAL_MS,
+  type ModelMetadataSnapshot,
+  resolveDisplayCanonicalModel,
+  resolveExplicitServingRecord
+} from '@shared/modelMetadata'
 import { ipcMain } from 'electron'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ModelMetadataService, registerModelMetadataIpc } from '../ModelMetadataService'
+import {
+  MODEL_METADATA_PROVIDER_NORMALIZATION_REVISION,
+  MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS,
+  ModelMetadataService,
+  registerModelMetadataIpc
+} from '../ModelMetadataService'
 
 const RAW_CANONICAL_FIXTURE = {
   'moonshotai/kimi-k3': {
@@ -21,8 +31,40 @@ const RAW_CANONICAL_FIXTURE = {
 
 const RAW_PROVIDER_SOURCES_FIXTURE = {
   anthropic: { id: 'anthropic', name: 'Anthropic' },
-  openai: { id: 'openai', name: 'OpenAI', api: 'https://api.openai.com/v1' }
+  openai: {
+    id: 'openai',
+    name: 'OpenAI',
+    api: 'https://api.openai.com/v1',
+    models: {
+      'gpt-test': {
+        id: 'gpt-test',
+        name: 'GPT Test',
+        modalities: { input: ['text'], output: ['text'] }
+      }
+    }
+  }
 }
+
+// Raw api.json shape for the reported screenshot id: the serving record
+// lives under the openrouter source with an explicit canonical mapping.
+const RAW_API_WITH_FREE_ROW = {
+  openrouter: {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    api: 'https://openrouter.ai/api/v1',
+    models: {
+      'meta/muse-ember-1.1:free': {
+        id: 'meta/muse-ember-1.1:free',
+        name: 'Muse Ember 1.1 (free)',
+        canonical_model_id: 'meta/muse-ember-1.1',
+        modalities: { input: ['text', 'image'], output: ['text'] },
+        cost: { input: 0, output: 0 }
+      }
+    }
+  }
+}
+
+const SCREENSHOT_ID = 'openrouter/meta/muse-ember-1.1:free'
 
 function mockResponse(overrides: {
   status?: number
@@ -63,6 +105,17 @@ function diskEnvelope(snapshot: unknown, etag?: string) {
   })
 }
 
+/** Envelope carrying a current provider-normalization certificate. */
+function certifiedDiskEnvelope(snapshot: unknown, fetchedAt: number, providersFetchedAt: number) {
+  return JSON.stringify({
+    version: 4,
+    fetchedAt,
+    providersFetchedAt,
+    providersNormalizationRevision: MODEL_METADATA_PROVIDER_NORMALIZATION_REVISION,
+    snapshot
+  })
+}
+
 function diskSnapshot() {
   return {
     source: 'models.dev',
@@ -78,6 +131,95 @@ function diskSnapshot() {
       anthropic: { api: '', name: 'Anthropic' }
     }
   }
+}
+
+/** Legacy warm cache: canonical present, providers logo-only (no serving models). */
+function incompleteDiskSnapshot(fetchedAt: number) {
+  return {
+    source: 'models.dev',
+    fetchedAt,
+    etag: '"v1"',
+    models: {
+      'meta/muse-ember-1.1': {
+        id: 'meta/muse-ember-1.1',
+        name: 'Muse Ember 1.1',
+        modalities: { input: ['text'], output: ['text'] }
+      },
+      'moonshotai/kimi-k3': {
+        id: 'moonshotai/kimi-k3',
+        modalities: { input: ['text'], output: ['text'] }
+      }
+    },
+    providers: {
+      openrouter: { api: 'https://openrouter.ai/api/v1', name: 'OpenRouter' }
+    }
+  }
+}
+
+/** Complete warm cache: at least one provider carries serving models. */
+function completeDiskSnapshot(fetchedAt: number) {
+  return {
+    ...incompleteDiskSnapshot(fetchedAt),
+    providers: {
+      openrouter: {
+        api: 'https://openrouter.ai/api/v1',
+        name: 'OpenRouter',
+        models: {
+          'meta/muse-ember-1.1:free': {
+            id: 'meta/muse-ember-1.1:free',
+            name: 'Muse Ember 1.1 (free)',
+            canonicalModelId: 'meta/muse-ember-1.1'
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Pre-change v4 warm cache in real normalized legacy shape: full provider
+ * serving data as the old normalizer persisted it (it dropped
+ * `canonical_model_id`), full serving record for the screenshot id, but no
+ * provider success marker beside the snapshot.
+ */
+function preChangeV4DiskSnapshot(fetchedAt: number) {
+  return {
+    ...incompleteDiskSnapshot(fetchedAt),
+    models: {
+      ...incompleteDiskSnapshot(fetchedAt).models,
+      'deepseek/deepseek-v4.1-flash': {
+        id: 'deepseek/deepseek-v4.1-flash',
+        name: 'DeepSeek V4.1 Flash',
+        modalities: { input: ['text'], output: ['text'] }
+      }
+    },
+    providers: {
+      openrouter: {
+        api: 'https://openrouter.ai/api/v1',
+        name: 'OpenRouter',
+        models: {
+          'meta/muse-ember-1.1:free': {
+            id: 'meta/muse-ember-1.1:free',
+            name: 'Muse Ember 1.1 (free)',
+            modalities: { input: ['text', 'image'], output: ['text'] },
+            cost: { input: 0, output: 0 }
+          }
+        }
+      }
+    }
+  }
+}
+
+function expectScreenshotResolves(snapshot: ModelMetadataSnapshot | null) {
+  const resolution = resolveDisplayCanonicalModel(SCREENSHOT_ID, snapshot)
+  expect(resolution).toMatchObject({
+    canonicalId: 'meta/muse-ember-1.1',
+    matchKind: 'explicit-canonical-model-id',
+    confirmed: true
+  })
+  const record = resolveExplicitServingRecord(resolution, snapshot)
+  expect(record?.servingKey).toBe('meta/muse-ember-1.1:free')
+  expect(record?.lab).toBe('openrouter')
 }
 
 function mockBothSuccess(fetchFn: ReturnType<typeof vi.fn>, etag?: string) {
@@ -125,10 +267,20 @@ describe('ModelMetadataService refresh', () => {
     expect(legacy.attachment).toBeUndefined()
     expect(legacy.toolCall).toBeUndefined()
     expect(legacy.reasoning).toBeUndefined()
-    // Provider-source list carries api + name only (connection logos) when no serving effort.
+    // Provider sources carry api + name plus normalized serving models.
     expect(snapshot.providers).toEqual({
       anthropic: { api: '', name: 'Anthropic' },
-      openai: { api: 'https://api.openai.com/v1', name: 'OpenAI' }
+      openai: {
+        api: 'https://api.openai.com/v1',
+        name: 'OpenAI',
+        models: {
+          'gpt-test': {
+            id: 'gpt-test',
+            name: 'GPT Test',
+            modalities: { input: ['text'], output: ['text'] }
+          }
+        }
+      }
     })
 
     expect(writeCacheFileAtomic).toHaveBeenCalledTimes(1)
@@ -305,6 +457,71 @@ describe('ModelMetadataService loading semantics', () => {
     expect(stale.fetchFn).toHaveBeenCalled()
   })
 
+  it('getSnapshotAfterStaleRefresh returns a fresh cache without any fetch', async () => {
+    const { service, fetchFn, readCacheFile } = makeService()
+    // Complete-fresh cache: canonical fresh AND provider source certified.
+    readCacheFile.mockResolvedValue(certifiedDiskEnvelope(completeDiskSnapshot(1_000_000), 1_000_000, 900_000))
+    await service.ensureLoaded()
+
+    await expect(service.getSnapshotAfterStaleRefresh()).resolves.toBe(service.getSnapshot())
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it('joins one deduped stale refresh and returns the settled snapshot', async () => {
+    let releaseFetch!: () => void
+    const fetchGate = new Promise<void>((resolve) => {
+      releaseFetch = resolve
+    })
+    const stale = makeService({ now: () => 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1 })
+    stale.readCacheFile.mockResolvedValue(diskEnvelope(diskSnapshot()))
+    await stale.service.ensureLoaded()
+    stale.fetchFn.mockImplementation((url: string) =>
+      fetchGate.then(() =>
+        mockResponse({
+          text: String(url).includes('models.json')
+            ? JSON.stringify({
+                ...RAW_CANONICAL_FIXTURE,
+                'meta/muse-ember-1.1': {
+                  id: 'meta/muse-ember-1.1',
+                  name: 'Muse Ember 1.1',
+                  modalities: { input: ['text'], output: ['text'] }
+                }
+              })
+            : JSON.stringify({
+                ...RAW_PROVIDER_SOURCES_FIXTURE,
+                openrouter: { id: 'openrouter', name: 'OpenRouter' }
+              })
+        })
+      )
+    )
+
+    const first = stale.service.getSnapshotAfterStaleRefresh()
+    const second = stale.service.getSnapshotAfterStaleRefresh()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Both join callers share one in-flight refresh: only the canonical fetch
+    // has started while the first response is still deferred.
+    expect(stale.fetchFn).toHaveBeenCalledTimes(1)
+
+    releaseFetch()
+    const [one, two] = await Promise.all([first, second])
+    expect(one?.models['meta/muse-ember-1.1']).toBeDefined()
+    expect(one?.providers.openrouter?.name).toBe('OpenRouter')
+    expect(two).toBe(one)
+    expect(stale.fetchFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the cached snapshot ready when a joined stale refresh fails', async () => {
+    const stale = makeService({ now: () => 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1 })
+    stale.readCacheFile.mockResolvedValue(diskEnvelope(diskSnapshot()))
+    await stale.service.ensureLoaded()
+    const cached = stale.service.getSnapshot()
+    stale.fetchFn.mockRejectedValue(new Error('offline'))
+
+    await expect(stale.service.getSnapshotAfterStaleRefresh()).resolves.toBe(cached)
+    expect(stale.service.getSnapshot()).toBe(cached)
+    expect(stale.service.getStatus()).toEqual({ kind: 'ready', snapshot: cached })
+  })
+
   it('returns null quickly when nothing is loaded and kicks off load+refresh', async () => {
     const { service, fetchFn, readCacheFile } = makeService()
     readCacheFile.mockResolvedValue(diskEnvelope(diskSnapshot()))
@@ -394,6 +611,407 @@ describe('ModelMetadataService status machine', () => {
   })
 })
 
+describe('ModelMetadataService per-source freshness', () => {
+  it('recovers the exact screenshot id on a canonical 304 for a legacy incomplete cache', async () => {
+    const now = 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1
+    const { service, fetchFn, readCacheFile, writeCacheFileAtomic } = makeService({ now: () => now })
+    readCacheFile.mockResolvedValue(diskEnvelope(incompleteDiskSnapshot(500_000)))
+    await service.ensureLoaded()
+    expect(resolveDisplayCanonicalModel(SCREENSHOT_ID, service.getSnapshot())).toBeUndefined()
+
+    fetchFn.mockImplementation((url: string) => {
+      if (String(url).includes('models.json')) {
+        return Promise.resolve(mockResponse({ status: 304, ok: false, text: '' }))
+      }
+      return Promise.resolve(mockResponse({ text: JSON.stringify(RAW_API_WITH_FREE_ROW) }))
+    })
+
+    const snapshot = await service.getSnapshotAfterStaleRefresh()
+
+    // Canonical revalidation first (stored ETag), then the due provider fetch.
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(String(fetchFn.mock.calls[0][0])).toContain('models.json')
+    expect(fetchFn.mock.calls[0][1]).toMatchObject({ headers: { 'If-None-Match': '"v1"' } })
+    expect(String(fetchFn.mock.calls[1][0])).toContain('api.json')
+    expect(snapshot?.fetchedAt).toBe(now)
+    expect(snapshot?.providers.openrouter?.models?.['meta/muse-ember-1.1:free']).toMatchObject({
+      canonicalModelId: 'meta/muse-ember-1.1'
+    })
+    expectScreenshotResolves(snapshot)
+    // Main-local provider success marker persisted beside the snapshot.
+    const envelope = JSON.parse(writeCacheFileAtomic.mock.calls.at(-1)![1])
+    expect(envelope.providersFetchedAt).toBe(now)
+    expect(envelope.providersNormalizationRevision).toBe(MODEL_METADATA_PROVIDER_NORMALIZATION_REVISION)
+    expect(envelope.snapshot.providersFetchedAt).toBeUndefined()
+    expect(envelope.snapshot.providersNormalizationRevision).toBeUndefined()
+  })
+
+  it('recovers a warm incomplete cache on join even when the canonical timestamp is fresh', async () => {
+    const { service, fetchFn, readCacheFile } = makeService()
+    readCacheFile.mockResolvedValue(diskEnvelope(incompleteDiskSnapshot(1_000_000)))
+    await service.ensureLoaded()
+    expect(service.shouldRefresh()).toBe(true)
+
+    fetchFn.mockImplementation((url: string) => {
+      expect(String(url)).toContain('api.json')
+      return Promise.resolve(mockResponse({ text: JSON.stringify(RAW_API_WITH_FREE_ROW) }))
+    })
+
+    const snapshot = await service.getSnapshotAfterStaleRefresh()
+
+    // Provider-only recovery: canonical is fresh, so models.json is not queried.
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(snapshot?.fetchedAt).toBe(1_000_000)
+    expectScreenshotResolves(snapshot)
+    // Now complete-fresh: a further join queries neither source.
+    await service.getSnapshotAfterStaleRefresh()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps canonical success when the provider fetch fails, then retries only the provider source after the bounded interval', async () => {
+    let now = 1_000_000
+    const { service, fetchFn, readCacheFile } = makeService({ now: () => now })
+    readCacheFile.mockResolvedValue(diskEnvelope(incompleteDiskSnapshot(500_000)))
+    await service.ensureLoaded()
+
+    fetchFn.mockImplementation((url: string) => {
+      if (String(url).includes('models.json')) {
+        return Promise.resolve(
+          mockResponse({
+            headers: { 'content-type': 'application/json', etag: '"v2"' },
+            text: JSON.stringify(RAW_CANONICAL_FIXTURE)
+          })
+        )
+      }
+      return Promise.reject(new Error('api down'))
+    })
+
+    const result = await service.refresh({ force: true })
+    expect(result).toEqual({ ok: true, fetchedAt: 1_000_000 })
+    // Canonical success kept; prior provider data retained, not marked fresh.
+    expect(service.getSnapshot()?.models['moonshotai/kimi-k3']).toBeDefined()
+    expect(service.getSnapshot()?.providers.openrouter?.models).toBeUndefined()
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+
+    // Immediate re-join: bounded retry gate, no new network round.
+    await service.getSnapshotAfterStaleRefresh()
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+
+    // After the retry interval the provider source alone is retried and recovers.
+    now += MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS + 1
+    fetchFn.mockImplementation((url: string) => {
+      if (String(url).includes('models.json')) {
+        return Promise.resolve(mockResponse({ status: 304, ok: false, text: '' }))
+      }
+      return Promise.resolve(mockResponse({ text: JSON.stringify(RAW_API_WITH_FREE_ROW) }))
+    })
+    const recovered = await service.getSnapshotAfterStaleRefresh()
+    // Canonical still fresh (1h < 24h): only the provider source is retried.
+    expect(fetchFn).toHaveBeenCalledTimes(3)
+    expect(recovered?.providers.openrouter?.models?.['meta/muse-ember-1.1:free']).toBeDefined()
+  })
+
+  it('keeps usable provider recovery when the canonical fetch fails on a warm cache', async () => {
+    const now = 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1
+    const { service, fetchFn, readCacheFile } = makeService({ now: () => now })
+    readCacheFile.mockResolvedValue(diskEnvelope(incompleteDiskSnapshot(500_000)))
+    await service.ensureLoaded()
+
+    fetchFn.mockImplementation((url: string) => {
+      if (String(url).includes('models.json')) return Promise.reject(new Error('canonical down'))
+      return Promise.resolve(mockResponse({ text: JSON.stringify(RAW_API_WITH_FREE_ROW) }))
+    })
+
+    const snapshot = await service.getSnapshotAfterStaleRefresh()
+
+    // Canonical last-good retained with its original clock; provider data recovered.
+    expect(snapshot?.fetchedAt).toBe(500_000)
+    expect(snapshot?.etag).toBe('"v1"')
+    expect(snapshot?.models['meta/muse-ember-1.1']).toBeDefined()
+    expect(snapshot?.providers.openrouter?.models?.['meta/muse-ember-1.1:free']).toBeDefined()
+    expectScreenshotResolves(snapshot)
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(service.getStatus().kind).toBe('ready')
+  })
+
+  it('skips both sources for a complete-fresh cache and respects the persisted certificate across reload', async () => {
+    const { service, fetchFn, readCacheFile } = makeService()
+    readCacheFile.mockResolvedValue(certifiedDiskEnvelope(completeDiskSnapshot(1_000_000), 1_000_000, 900_000))
+    await service.ensureLoaded()
+
+    await expect(service.getSnapshotAfterStaleRefresh()).resolves.toBe(service.getSnapshot())
+    expect(fetchFn).not.toHaveBeenCalled()
+    expect(service.shouldRefresh()).toBe(false)
+    expectScreenshotResolves(service.getSnapshot())
+
+    // Persisted certificate: a reloaded service over the recovered envelope
+    // also skips both sources while fresh.
+    const recovered = makeService()
+    recovered.fetchFn.mockImplementation(() => Promise.reject(new Error('should not fetch')))
+    recovered.readCacheFile.mockResolvedValue(
+      certifiedDiskEnvelope(completeDiskSnapshot(1_000_000), 1_000_000, 900_000)
+    )
+    await recovered.service.ensureLoaded()
+    await recovered.service.getSnapshotAfterStaleRefresh()
+    expect(recovered.fetchFn).not.toHaveBeenCalled()
+
+    // A certificate beside an incomplete (logo-only) catalog does not
+    // count as fresh: completeness gates the certificate.
+    const incomplete = makeService()
+    incomplete.readCacheFile.mockResolvedValue(
+      certifiedDiskEnvelope(incompleteDiskSnapshot(1_000_000), 1_000_000, 900_000)
+    )
+    await incomplete.service.ensureLoaded()
+    expect(incomplete.service.shouldRefresh()).toBe(true)
+  })
+  it('does not let a canonical 304 mark a failed provider refresh fresh, then recovers on retry', async () => {
+    let now = 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1
+    const { service, fetchFn, readCacheFile, writeCacheFileAtomic } = makeService({ now: () => now })
+    readCacheFile.mockResolvedValue(diskEnvelope(incompleteDiskSnapshot(500_000)))
+    await service.ensureLoaded()
+
+    fetchFn.mockImplementation((url: string) => {
+      if (String(url).includes('models.json')) {
+        return Promise.resolve(mockResponse({ status: 304, ok: false, text: '' }))
+      }
+      return Promise.reject(new Error('api down'))
+    })
+
+    const snapshot = await service.getSnapshotAfterStaleRefresh()
+
+    // 304 advances only the canonical clock; prior provider data is kept
+    // and no fresh provider marker is persisted.
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(snapshot?.fetchedAt).toBe(now)
+    expect(snapshot?.etag).toBe('"v1"')
+    expect(snapshot?.providers.openrouter?.models).toBeUndefined()
+    const envelope = JSON.parse(writeCacheFileAtomic.mock.calls.at(-1)![1])
+    expect(envelope.providersFetchedAt).toBeUndefined()
+    expect(envelope.providersNormalizationRevision).toBeUndefined()
+
+    // Bounded retry gate: an immediate join does not re-query either source.
+    await service.getSnapshotAfterStaleRefresh()
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+
+    now += MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS + 1
+    fetchFn.mockImplementation((url: string) => {
+      expect(String(url)).toContain('api.json')
+      return Promise.resolve(mockResponse({ text: JSON.stringify(RAW_API_WITH_FREE_ROW) }))
+    })
+    const recovered = await service.getSnapshotAfterStaleRefresh()
+    expect(fetchFn).toHaveBeenCalledTimes(3)
+    expectScreenshotResolves(recovered)
+  })
+
+  it('repairs a fresh-in-clock pre-change v4 cache (full serving data, mapping dropped) on join', async () => {
+    const { service, fetchFn, readCacheFile, writeCacheFileAtomic } = makeService({ now: () => 1_000_000 })
+    readCacheFile.mockResolvedValue(diskEnvelope(preChangeV4DiskSnapshot(900_000)))
+    await service.ensureLoaded()
+
+    // Legacy cache stays readable as fallback, but its provider source is
+    // due despite the fresh canonical clock: presence of serving records
+    // (and the absence of any mapping) certifies nothing.
+    expect(service.getSnapshot()?.providers.openrouter?.models?.['meta/muse-ember-1.1:free']).toMatchObject({
+      cost: { input: 0, output: 0 }
+    })
+    expect(resolveDisplayCanonicalModel(SCREENSHOT_ID, service.getSnapshot())).toBeUndefined()
+    expect(service.shouldRefresh()).toBe(true)
+
+    fetchFn.mockImplementation((url: string) => {
+      expect(String(url)).toContain('api.json')
+      return Promise.resolve(
+        mockResponse({
+          text: JSON.stringify({
+            ...RAW_API_WITH_FREE_ROW,
+            meta: {
+              id: 'meta',
+              name: 'Meta',
+              api: 'https://meta.example/v1',
+              models: {
+                'deepseek-v4.1-flash': {
+                  id: 'deepseek-v4.1-flash',
+                  name: 'DeepSeek V4.1 Flash',
+                  cost: { input: 5, output: 5 }
+                }
+              }
+            }
+          })
+        })
+      )
+    })
+
+    const snapshot = await service.getSnapshotAfterStaleRefresh()
+
+    // Provider-only repair: canonical stays fresh and untouched; the exact
+    // explicit record (free price) is honored at the display boundary.
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(snapshot?.fetchedAt).toBe(900_000)
+    expectScreenshotResolves(snapshot)
+    const resolution = resolveDisplayCanonicalModel(SCREENSHOT_ID, snapshot)
+    expect(resolveExplicitServingRecord(resolution, snapshot)?.entry.cost).toEqual({ input: 0, output: 0 })
+    // The unconfirmed eco suffix candidate is unchanged by the repair.
+    expect(resolveDisplayCanonicalModel('deepseek-v4.1-flash-eco', snapshot)).toMatchObject({
+      canonicalId: 'deepseek/deepseek-v4.1-flash',
+      matchKind: 'candidate-suffix-stripped',
+      confirmed: false
+    })
+
+    // Successful current normalization persists an explicit certificate
+    // beside the snapshot (never inside it).
+    const envelope = JSON.parse(writeCacheFileAtomic.mock.calls.at(-1)![1])
+    expect(envelope.providersFetchedAt).toBe(1_000_000)
+    expect(envelope.providersNormalizationRevision).toBe(1)
+    expect(envelope.snapshot.providersFetchedAt).toBeUndefined()
+
+    // Successfully upgraded current cache stays quiet: further joins and a
+    // reload over the upgraded envelope refetch neither source.
+    await service.getSnapshotAfterStaleRefresh()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    const reloaded = makeService({ now: () => 1_000_000 })
+    reloaded.readCacheFile.mockResolvedValue(writeCacheFileAtomic.mock.calls.at(-1)![1])
+    await reloaded.service.ensureLoaded()
+    expect(reloaded.service.shouldRefresh()).toBe(false)
+    await reloaded.service.getSnapshotAfterStaleRefresh()
+    expect(reloaded.fetchFn).not.toHaveBeenCalled()
+  })
+
+  it('joins the startup provider-only repair while its fetch is pending despite the retry gate', async () => {
+    const { service, fetchFn, readCacheFile, writeCacheFileAtomic } = makeService({ now: () => 1_000_000 })
+    readCacheFile.mockResolvedValue(diskEnvelope(preChangeV4DiskSnapshot(900_000)))
+
+    let releaseProvider!: () => void
+    const providerGate = new Promise<void>((resolve) => {
+      releaseProvider = resolve
+    })
+    fetchFn.mockImplementation((url: string) => {
+      expect(String(url)).toContain('api.json')
+      return providerGate.then(() => mockResponse({ text: JSON.stringify(RAW_API_WITH_FREE_ROW) }))
+    })
+
+    // Startup starts the provider-only repair in the background. By the
+    // time the fetch is pending the attempt timestamp is already recorded:
+    // with a fresh canonical clock shouldRefresh() is gated off, yet the
+    // round is in flight and a waiting caller must join it, not settle on
+    // the legacy snapshot.
+    await service.init()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(resolveDisplayCanonicalModel(SCREENSHOT_ID, service.getSnapshot())).toBeUndefined()
+
+    // Warm non-waiting read stays immediate and returns the legacy data.
+    const immediate = service.getSnapshotWithStaleRefresh()
+    expect(immediate?.fetchedAt).toBe(900_000)
+    expect(resolveDisplayCanonicalModel(SCREENSHOT_ID, immediate)).toBeUndefined()
+
+    let settled = false
+    const joined = service.getSnapshotAfterStaleRefresh().then((snapshot) => {
+      settled = true
+      return snapshot
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(false)
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+
+    releaseProvider()
+    const snapshot = await joined
+
+    // The single shared fetch settles both startup and the waiting join:
+    // exact mapping + free price, canonical clock untouched, no duplicate.
+    expect(snapshot?.fetchedAt).toBe(900_000)
+    expectScreenshotResolves(snapshot)
+    const resolution = resolveDisplayCanonicalModel(SCREENSHOT_ID, snapshot)
+    expect(resolveExplicitServingRecord(resolution, snapshot)?.entry.cost).toEqual({ input: 0, output: 0 })
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    const envelope = JSON.parse(writeCacheFileAtomic.mock.calls.at(-1)![1])
+    expect(envelope.providersFetchedAt).toBe(1_000_000)
+    expect(envelope.providersNormalizationRevision).toBe(1)
+    await service.getSnapshotAfterStaleRefresh()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+  })
+
+  it('grants no certificate on canonical-only success or provider failure for legacy serving data', async () => {
+    let now = 500_000 + MODEL_METADATA_REFRESH_INTERVAL_MS + 1
+    const { service, fetchFn, readCacheFile, writeCacheFileAtomic } = makeService({ now: () => now })
+    readCacheFile.mockResolvedValue(diskEnvelope(preChangeV4DiskSnapshot(500_000)))
+    await service.ensureLoaded()
+    expect(service.shouldRefresh()).toBe(true)
+
+    fetchFn.mockImplementation((url: string) => {
+      if (String(url).includes('models.json')) {
+        return Promise.resolve(mockResponse({ status: 304, ok: false, text: '' }))
+      }
+      return Promise.reject(new Error('api down'))
+    })
+
+    const snapshot = await service.getSnapshotAfterStaleRefresh()
+
+    // The 304 advances only the canonical clock; legacy provider data is
+    // retained as fallback and no invalid certificate is persisted, so the
+    // provider source remains due (subject to the bounded retry gate).
+    expect(snapshot?.fetchedAt).toBe(now)
+    expect(snapshot?.providers.openrouter?.models?.['meta/muse-ember-1.1:free']).toMatchObject({
+      cost: { input: 0, output: 0 }
+    })
+    expect(resolveDisplayCanonicalModel(SCREENSHOT_ID, snapshot)).toBeUndefined()
+    const envelope = JSON.parse(writeCacheFileAtomic.mock.calls.at(-1)![1])
+    expect(envelope.providersFetchedAt).toBeUndefined()
+    expect(envelope.providersNormalizationRevision).toBeUndefined()
+
+    // After network recovery and the retry interval, the legacy profile
+    // self-repairs on the provider source alone.
+    now += MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS + 1
+    fetchFn.mockImplementation((url: string) => {
+      expect(String(url)).toContain('api.json')
+      return Promise.resolve(mockResponse({ text: JSON.stringify(RAW_API_WITH_FREE_ROW) }))
+    })
+    const recovered = await service.getSnapshotAfterStaleRefresh()
+    expectScreenshotResolves(recovered)
+    const repaired = JSON.parse(writeCacheFileAtomic.mock.calls.at(-1)![1])
+    expect(repaired.providersFetchedAt).toBe(now)
+    expect(repaired.providersNormalizationRevision).toBe(1)
+  })
+
+  it('does not trust a persisted timestamp without the current normalization revision (earlier inferred marker)', async () => {
+    for (const revisionField of [{}, { providersNormalizationRevision: 999 }]) {
+      const { service, readCacheFile } = makeService({ now: () => 1_000_000 })
+      readCacheFile.mockResolvedValue(
+        JSON.stringify({
+          version: 4,
+          fetchedAt: 900_000,
+          // A timestamp an earlier iteration may have inferred on load and
+          // re-persisted after a canonical-only refresh: indistinguishable
+          // from genuine success without the revision certificate.
+          providersFetchedAt: 900_000,
+          ...revisionField,
+          snapshot: preChangeV4DiskSnapshot(900_000)
+        })
+      )
+      await service.ensureLoaded()
+      expect(service.shouldRefresh()).toBe(true)
+    }
+  })
+
+  it('certifies a successful provider normalization whose catalog carries no explicit mapping', async () => {
+    const { service, fetchFn, readCacheFile, writeCacheFileAtomic } = makeService({ now: () => 1_000_000 })
+    readCacheFile.mockResolvedValue(diskEnvelope(incompleteDiskSnapshot(900_000)))
+    await service.ensureLoaded()
+
+    fetchFn.mockImplementation((url: string) => {
+      expect(String(url)).toContain('api.json')
+      // Serving records exist, but no record carries canonical_model_id:
+      // certification must not depend on any mapping being present.
+      return Promise.resolve(mockResponse({ text: JSON.stringify(RAW_PROVIDER_SOURCES_FIXTURE) }))
+    })
+
+    await service.getSnapshotAfterStaleRefresh()
+    const envelope = JSON.parse(writeCacheFileAtomic.mock.calls.at(-1)![1])
+    expect(envelope.providersFetchedAt).toBe(1_000_000)
+    expect(envelope.providersNormalizationRevision).toBe(1)
+    await service.getSnapshotAfterStaleRefresh()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('registerModelMetadataIpc', () => {
   it('registers the snapshot, refresh, and status channels in Main house style', () => {
     const { service } = makeService()
@@ -404,5 +1022,28 @@ describe('registerModelMetadataIpc', () => {
     expect(IpcChannel.ModelMetadata_GetSnapshot).toBe('model-metadata:get-snapshot')
     expect(IpcChannel.ModelMetadata_Refresh).toBe('model-metadata:refresh')
     expect(IpcChannel.ModelMetadata_GetStatus).toBe('model-metadata:get-status')
+  })
+
+  it('routes the wait flag to TTL-aware join and keeps plain reads immediate', async () => {
+    const { service } = makeService()
+    const cached: ModelMetadataSnapshot = { source: 'models.dev', fetchedAt: 1, models: {}, providers: {} }
+    const joined = vi.spyOn(service, 'getSnapshotAfterStaleRefresh').mockResolvedValue(cached)
+    const immediate = vi.spyOn(service, 'getSnapshotWithStaleRefresh').mockReturnValue(cached)
+    registerModelMetadataIpc(service)
+
+    const registered = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([channel]) => channel === IpcChannel.ModelMetadata_GetSnapshot)
+    const handler = registered?.[1] as ((event: unknown, options?: unknown) => unknown) | undefined
+    expect(handler).toBeTypeOf('function')
+
+    await expect(handler?.(null, { waitForStaleRefresh: true })).resolves.toBe(cached)
+    expect(joined).toHaveBeenCalledTimes(1)
+    expect(immediate).not.toHaveBeenCalled()
+
+    expect(handler?.(null, { waitForStaleRefresh: false })).toBe(cached)
+    expect(handler?.(null)).toBe(cached)
+    expect(immediate).toHaveBeenCalledTimes(2)
+    expect(joined).toHaveBeenCalledTimes(1)
   })
 })

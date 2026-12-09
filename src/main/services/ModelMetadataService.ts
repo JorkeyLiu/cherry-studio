@@ -26,6 +26,30 @@ import { ipcMain } from 'electron'
 import { getCacheDir, writeWithLock } from '../utils/file'
 
 const logger = loggerService.withContext('ModelMetadataService')
+/**
+ * Main-local bounded retry for the provider-serving source after a failed
+ * attempt in this session. A failed attempt never advances the provider
+ * success marker, and complete-fresh sources are never re-queried; across
+ * restarts an incomplete provider source is simply due again on load.
+ */
+export const MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS = 60 * 60 * 1000
+
+/**
+ * Current provider-normalization semantics revision (Main-local, persisted
+ * beside the snapshot in the cache envelope only — never part of the IPC
+ * snapshot). Revision 1 is the semantics that preserves an upstream
+ * `canonical_model_id` as `canonicalModelId`; bump this whenever
+ * `normalizeProviderSourcesPayload` changes such that serving records
+ * persisted under the old semantics could silently lose display fields.
+ * Provider freshness is certified only when a persisted success timestamp
+ * carries this revision: presence of serving records (or of any mapping)
+ * in a legacy cache proves nothing about the semantics that produced it.
+ */
+export const MODEL_METADATA_PROVIDER_NORMALIZATION_REVISION = 1
+
+function providersHaveServingModels(providers: Record<string, NormalizedProviderSource>): boolean {
+  return Object.values(providers).some((source) => !!source.models && Object.keys(source.models).length > 0)
+}
 
 export interface ModelMetadataServiceDeps {
   fetchFn?: typeof fetch
@@ -56,11 +80,22 @@ type FetchJsonOutcome =
  *
  * - Canonical model facts come from `models.json` (flat canonical id ->
  *   model map); the snapshot carries them in `snapshot.models`.
- * - `snapshot.providers` is the minimal provider-source list from `api.json`
- *   (`api` + `name` only, no model facts) and exists solely for
- *   connection-logo attribution. Model metadata and model logos never read
- *   it. A provider-list failure is best-effort: the prior list is retained
- *   (or stays empty) while canonical model facts still succeed.
+ * - `snapshot.providers` carries the provider-serving facts from `api.json`
+ *   (per-source `api`/`name` plus serving models) for connection-logo
+ *   attribution and model-centric reference display; it is never merged
+ *   into canonical `snapshot.models`.
+ * - The two sources refresh on independent clocks owned here in Main:
+ *   `snapshot.fetchedAt` (+ `etag`) is the canonical clock, while the
+ *   provider-serving success time is a Main-local certificate (timestamp +
+ *   provider-normalization revision) persisted beside the snapshot in the
+ *   cache envelope and never exposed to the renderer. Only that persisted
+ *   certificate proves provider freshness; legacy caches without it stay
+ *   readable as fallback while the provider source remains due.
+ *   A canonical revalidation therefore cannot mark an incomplete provider
+ *   source fresh, and a provider failure cannot discard a canonical
+ *   success (nor a canonical failure a usable provider source) — each
+ *   source keeps its last-good data and retries on its own bounded
+ *   schedule through the one shared refresh scheduler / in-flight dedupe.
  * - Cache lives under the existing userData Cache convention and holds the
  *   last-known-good normalized snapshot; it never touches the `llm` store.
  * - Startup and request paths never fail because of this service: refresh
@@ -75,6 +110,19 @@ export class ModelMetadataService {
   private inFlight: Promise<ModelMetadataRefreshResult> | null = null
   private lastFailureReason: ModelMetadataRefreshReason | undefined = undefined
   private readonly deps: Required<Omit<ModelMetadataServiceDeps, 'cacheFilePath'>> & { cacheFilePath?: string }
+  // Main-local provider-source clocks. `providersFetchedAt` is the last
+  // provider fetch certified under the current normalization semantics
+  // (null = never certified / incomplete). It is set only from a persisted
+  // timestamp carrying the current normalization revision, or by a
+  // successful provider normalization in this session — so a non-null
+  // value always truthfully pairs with the current revision on persist.
+  // `providersLastAttemptAt` gates in-session retries after a failure.
+  // Neither is part of the renderer-facing snapshot.
+  private providersFetchedAt: number | null = null
+  private providersLastAttemptAt: number | null = null
+  // Provider data fetched successfully while no canonical snapshot exists
+  // yet (cold canonical failure); reused instead of refetching if fresh.
+  private pendingProviders: Record<string, NormalizedProviderSource> | null = null
 
   constructor(deps: ModelMetadataServiceDeps = {}) {
     this.deps = {
@@ -136,6 +184,29 @@ export class ModelMetadataService {
         return null
       }
       this.snapshot = cached.snapshot
+      // Main-local provider success marker lives beside the snapshot in
+      // the envelope (loose schema key; never part of the IPC snapshot).
+      // Freshness is certified only by persisted evidence of a successful
+      // provider normalization under the current semantics: the timestamp
+      // must carry the current normalization revision. A bare timestamp
+      // (including one an earlier iteration inferred from content and
+      // re-persisted after a canonical-only refresh) certifies nothing, and
+      // neither does the presence of serving records or mappings — records
+      // normalized before `canonical_model_id` was preserved stay readable
+      // as fallback/offline data while the provider source remains due, so
+      // the next successful provider fetch self-repairs the cache.
+      const envelopeRecord =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined
+      const marker = envelopeRecord?.['providersFetchedAt']
+      const certified =
+        typeof marker === 'number' &&
+        Number.isFinite(marker) &&
+        envelopeRecord?.['providersNormalizationRevision'] === MODEL_METADATA_PROVIDER_NORMALIZATION_REVISION
+      // Completeness gates freshness: the certificate only counts when the
+      // persisted provider data actually carries serving models, so an
+      // incomplete (logo-only) catalog stays due even beside a stale
+      // marker or a fresh canonical timestamp.
+      this.providersFetchedAt = certified && providersHaveServingModels(cached.snapshot.providers) ? marker : null
       return this.snapshot
     } catch (error) {
       logger.debug('model metadata cache unavailable', error as Error)
@@ -143,10 +214,33 @@ export class ModelMetadataService {
     }
   }
 
-  /** True when there is no snapshot or the snapshot is older than 24h. */
+  /**
+   * Provider-serving source due check at `now`: due when it never succeeded
+   * (incomplete) or its last success is at least 24h old, unless a failed
+   * attempt in this session is still inside the bounded retry window.
+   * A complete-fresh provider source is never due.
+   */
+  private providersDueAt(now: number): boolean {
+    if (this.providersFetchedAt !== null && now - this.providersFetchedAt < MODEL_METADATA_REFRESH_INTERVAL_MS) {
+      return false
+    }
+    if (
+      this.providersLastAttemptAt !== null &&
+      now - this.providersLastAttemptAt < MODEL_METADATA_PROVIDER_RETRY_INTERVAL_MS
+    ) {
+      return false
+    }
+    return true
+  }
+
+  /**
+   * True when either source is due: no snapshot, the canonical snapshot is
+   * older than 24h, or the provider-serving source is incomplete/stale
+   * (even when the canonical timestamp is still fresh).
+   */
   shouldRefresh(now: number = this.deps.now()): boolean {
     if (!this.snapshot) return true
-    return now - this.snapshot.fetchedAt >= MODEL_METADATA_REFRESH_INTERVAL_MS
+    return now - this.snapshot.fetchedAt >= MODEL_METADATA_REFRESH_INTERVAL_MS || this.providersDueAt(now)
   }
 
   /**
@@ -167,7 +261,11 @@ export class ModelMetadataService {
    * failures (logged, sanitized), and never rejects.
    */
   async refreshIfStale(): Promise<void> {
-    if (!this.shouldRefresh()) return
+    // An active round is joinable even when shouldRefresh() is already
+    // gated off (the provider attempt timestamp is recorded before its
+    // fetch settles): refresh() checks inFlight before shouldRefresh(), so
+    // waiting callers share that single round instead of settling early.
+    if (!this.inFlight && !this.shouldRefresh()) return
     try {
       await this.refresh()
     } catch (error) {
@@ -192,6 +290,22 @@ export class ModelMetadataService {
   }
 
   /**
+   * Join the deduped stale refresh (if any) and return the resulting
+   * last-known-good. Main owns the TTL and in-flight dedupe: a fresh cache
+   * returns with zero fetches, an active round is always joined (even when
+   * the provider retry gate already suppresses a new attempt), a stale
+   * cache joins the single shared refresh, and a failure keeps the prior
+   * snapshot. Never forces a network round.
+   */
+  async getSnapshotAfterStaleRefresh(): Promise<ModelMetadataSnapshot | null> {
+    if (!this.snapshot && !this.diskLoaded) {
+      await this.ensureLoaded()
+    }
+    await this.refreshIfStale()
+    return this.snapshot
+  }
+
+  /**
    * Fetch, validate, normalize, and persist. Concurrent callers share one
    * in-flight refresh. Failure retains the prior memory/disk snapshot and
    * returns/logs a sanitized reason.
@@ -201,7 +315,7 @@ export class ModelMetadataService {
     if (!options.force && !this.shouldRefresh()) {
       return { ok: true, fetchedAt: this.snapshot?.fetchedAt, reason: 'fresh-cache' }
     }
-    this.inFlight = this.doRefresh()
+    this.inFlight = this.doRefresh(options.force === true)
     try {
       return await this.inFlight
     } finally {
@@ -284,62 +398,114 @@ export class ModelMetadataService {
     }
   }
 
-  private async doRefresh(): Promise<ModelMetadataRefreshResult> {
-    const fetchedAt = this.deps.now()
-    const etag = this.snapshot?.etag
-    const modelsOutcome = await this.fetchJson(MODEL_METADATA_ENDPOINT, etag)
+  private async doRefresh(force = false): Promise<ModelMetadataRefreshResult> {
+    const now = this.deps.now()
+    const prior = this.snapshot
+    // Per-source due decisions through the one shared scheduler: a fresh
+    // source is not re-queried, an incomplete/stale source is due on its
+    // own clock. `force` makes both due (manual refresh).
+    const canonicalDue = force || !prior || now - prior.fetchedAt >= MODEL_METADATA_REFRESH_INTERVAL_MS
+    const providersDue = force || this.providersDueAt(now)
 
-    if (modelsOutcome.status === 'not-modified') {
-      // ETag revalidated: the snapshot is still current; advance its
-      // timestamp so the 24h staleness check does not refetch in a loop.
-      if (this.snapshot) {
-        this.snapshot = { ...this.snapshot, fetchedAt }
-        this.lastFailureReason = undefined
-        await this.persistBestEffort()
-        return { ok: true, fetchedAt, notModified: true }
-      }
-      return this.fail('http-error', 'unexpected 304 without snapshot')
-    }
-
-    if (modelsOutcome.status === 'failure') {
-      return this.fail(modelsOutcome.reason, modelsOutcome.detail)
-    }
-
-    const canonical = normalizeCanonicalModelsPayload(modelsOutcome.body)
-    if (!canonical || Object.keys(canonical).length === 0) {
-      // An empty canonical map carries no enrichment value; retaining the
-      // prior last-known-good is strictly safer than persisting emptiness.
-      return this.fail('schema-mismatch')
-    }
-
-    // Provider-source list (connection logos only) is best-effort: a failure
-    // retains the prior list (or stays empty) while canonical model facts
-    // still succeed. Model metadata and model logos never read this list.
-    let providers: Record<string, NormalizedProviderSource> = this.snapshot?.providers ?? {}
-    const providersOutcome = await this.fetchJson(MODEL_METADATA_PROVIDER_SOURCES_ENDPOINT)
-    if (providersOutcome.status === 'ok') {
-      const normalized = normalizeProviderSourcesPayload(providersOutcome.body)
-      if (normalized) {
-        providers = normalized
+    // --- Canonical source (models.json, ETag-revalidated as before) ---
+    let canonicalModels = prior?.models
+    let etag = prior?.etag
+    let canonicalOk = !canonicalDue
+    let notModified = false
+    let canonicalFailure: { reason: ModelMetadataRefreshReason; detail?: string } | undefined
+    if (canonicalDue) {
+      const modelsOutcome = await this.fetchJson(MODEL_METADATA_ENDPOINT, etag)
+      if (modelsOutcome.status === 'not-modified') {
+        if (prior) {
+          // ETag revalidated only the canonical clock (advanced below);
+          // it says nothing about the provider source.
+          canonicalOk = true
+          notModified = true
+        } else {
+          canonicalFailure = { reason: 'http-error', detail: 'unexpected 304 without snapshot' }
+        }
+      } else if (modelsOutcome.status === 'failure') {
+        canonicalFailure = { reason: modelsOutcome.reason, detail: modelsOutcome.detail }
       } else {
-        logger.warn('model metadata provider list failed validation; retaining prior list')
+        const canonical = normalizeCanonicalModelsPayload(modelsOutcome.body)
+        if (!canonical || Object.keys(canonical).length === 0) {
+          // An empty canonical map carries no enrichment value; retaining
+          // the prior last-known-good is safer than persisting emptiness.
+          canonicalFailure = { reason: 'schema-mismatch' }
+        } else {
+          canonicalModels = canonical
+          etag = modelsOutcome.etag
+          canonicalOk = true
+        }
       }
-    } else if (providersOutcome.status === 'failure') {
-      logger.warn(`model metadata provider list refresh failed: ${providersOutcome.reason}; retaining prior list`)
     }
-    // A 304 for the unconditioned provider list cannot occur (no ETag sent).
 
+    // --- Provider-serving source (api.json, unconditioned as before) ---
+    // Attempted whenever due, independently of the canonical outcome, so a
+    // canonical 304/failure cannot skip needed provider recovery and a
+    // provider failure cannot discard a canonical success.
+    let providers: Record<string, NormalizedProviderSource> = prior?.providers ?? this.pendingProviders ?? {}
+    let providersOk = !providersDue
+    if (providersDue) {
+      this.providersLastAttemptAt = now
+      const providersOutcome = await this.fetchJson(MODEL_METADATA_PROVIDER_SOURCES_ENDPOINT)
+      if (providersOutcome.status === 'ok') {
+        const normalized = normalizeProviderSourcesPayload(providersOutcome.body)
+        if (normalized && providersHaveServingModels(normalized)) {
+          providers = normalized
+          providersOk = true
+          this.providersFetchedAt = now
+        } else if (normalized && !providersHaveServingModels(providers)) {
+          // Logo-only progress (no prior serving data to lose): adopt it
+          // as display data but never mark the catalog fresh.
+          providers = normalized
+          logger.warn('model metadata provider list has no serving models; retaining due state')
+        } else {
+          // Validation failed, or an incomplete payload would displace
+          // complete last-good serving data: retain prior, marker untouched.
+          logger.warn('model metadata provider list incomplete; retaining prior list')
+        }
+      } else if (providersOutcome.status === 'failure') {
+        logger.warn(`model metadata provider list refresh failed: ${providersOutcome.reason}; retaining prior list`)
+      }
+      // 'not-modified' cannot occur for the unconditioned provider fetch;
+      // treated as failure (retain prior, success marker untouched).
+    }
+
+    if (!canonicalOk) {
+      const failure = canonicalFailure ?? { reason: 'schema-mismatch' as ModelMetadataRefreshReason }
+      if (prior) {
+        // Keep usable provider recovery even when canonical failed; the
+        // canonical models/etag/fetchedAt stay exactly as they were.
+        if (providersDue && providersOk) {
+          this.snapshot = { ...prior, providers }
+          this.pendingProviders = null
+          await this.persistBestEffort()
+        }
+        return this.fail(failure.reason, failure.detail)
+      }
+      // Cold: stash a successful provider fetch so the next round reuses
+      // it while fresh instead of refetching it.
+      if (providersDue && providersOk) this.pendingProviders = providers
+      return this.fail(failure.reason, failure.detail)
+    }
+
+    // Canonical is fresh, revalidated (304), or newly fetched. Only a
+    // canonical fetch/revalidation advances the canonical clock; a
+    // provider-only recovery leaves `fetchedAt` untouched.
+    const fetchedAt = canonicalDue ? now : prior.fetchedAt
     this.snapshot = {
       source: 'models.dev',
       fetchedAt,
-      ...(modelsOutcome.etag !== undefined ? { etag: modelsOutcome.etag } : {}),
-      models: canonical,
+      ...(etag !== undefined ? { etag } : {}),
+      models: canonicalModels ?? {},
       providers
     }
+    this.pendingProviders = null
     this.lastFailureReason = undefined
     await this.persistBestEffort()
-    logger.info('model metadata refreshed', { models: Object.keys(canonical).length })
-    return { ok: true, fetchedAt }
+    logger.info('model metadata refreshed', { models: Object.keys(canonicalModels ?? {}).length })
+    return notModified ? { ok: true, fetchedAt, notModified: true } : { ok: true, fetchedAt }
   }
 
   private async persistBestEffort(): Promise<void> {
@@ -349,6 +515,17 @@ export class ModelMetadataService {
         version: MODEL_METADATA_CACHE_VERSION,
         fetchedAt: this.snapshot.fetchedAt,
         ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {}),
+        // Main-local provider certificate (loose envelope keys, not part
+        // of the snapshot/IPC contract): timestamp + normalization revision
+        // are persisted together, and only together. While uncertified
+        // (legacy data, provider failure, canonical-only refresh) both are
+        // omitted, so no refresh path can mint a certificate it did not earn.
+        ...(this.providersFetchedAt !== null
+          ? {
+              providersFetchedAt: this.providersFetchedAt,
+              providersNormalizationRevision: MODEL_METADATA_PROVIDER_NORMALIZATION_REVISION
+            }
+          : {}),
         snapshot: this.snapshot
       })
       await this.deps.writeCacheFileAtomic(this.cacheFilePath(), envelope)
@@ -365,12 +542,19 @@ export const modelMetadataService = new ModelMetadataService()
 /**
  * Main house-style IPC registration (called from central src/main/ipc.ts).
  * `getSnapshot` returns last-known-good immediately and refreshes stale data
- * in the background; `refresh` forces a manual refresh; `getStatus` returns
- * the reactive loading/ready/unavailable status. All resolve sanitized
+ * in the background; it can also join that deduped refresh when the caller
+ * asks for the settled result. `refresh` forces a manual refresh; `getStatus`
+ * returns the reactive loading/ready/unavailable status. All resolve sanitized
  * payloads only — never raw responses or filesystem paths.
  */
 export function registerModelMetadataIpc(service: ModelMetadataService = modelMetadataService): void {
-  ipcMain.handle(IpcChannel.ModelMetadata_GetSnapshot, () => service.getSnapshotWithStaleRefresh())
+  ipcMain.handle(IpcChannel.ModelMetadata_GetSnapshot, (_, options?: unknown) => {
+    const waitForStaleRefresh =
+      typeof options === 'object' &&
+      options !== null &&
+      (options as { waitForStaleRefresh?: unknown }).waitForStaleRefresh === true
+    return waitForStaleRefresh ? service.getSnapshotAfterStaleRefresh() : service.getSnapshotWithStaleRefresh()
+  })
   ipcMain.handle(IpcChannel.ModelMetadata_Refresh, () => service.refresh({ force: true }))
   ipcMain.handle(IpcChannel.ModelMetadata_GetStatus, () => service.getStatus())
 }

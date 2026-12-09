@@ -3,6 +3,13 @@ import { shouldShowModelId } from '@renderer/utils/modelDisplayName'
 import { memo } from 'react'
 
 export interface ModelNameWithIdProps {
+  /**
+   * Already-resolved presentation name for the primary text. When omitted the
+   * persisted `model.name` is used, so every existing caller keeps its exact
+   * behavior. ID visibility compares this presented name (never the raw name)
+   * against the original id.
+   */
+  displayName?: string
   model: Pick<Model, 'name' | 'id'>
   className?: string
   style?: React.CSSProperties
@@ -23,6 +30,7 @@ export interface ModelNameWithIdProps {
  */
 const ModelNameWithId = memo(
   ({
+    displayName,
     model,
     className,
     style,
@@ -33,7 +41,8 @@ const ModelNameWithId = memo(
     idMaxWidth,
     compact = false
   }: ModelNameWithIdProps) => {
-    const showId = shouldShowModelId(model.name, model.id)
+    const name = displayName ?? model.name
+    const showId = shouldShowModelId(name, model.id)
     const containerClass =
       className ?? (compact ? 'inline-flex min-w-0 items-center gap-1' : 'inline-flex min-w-0 items-center gap-1.5')
     const mergedIdStyle: React.CSSProperties | undefined =
@@ -42,7 +51,7 @@ const ModelNameWithId = memo(
     return (
       <span className={containerClass} style={style} data-testid="model-name-with-id">
         <span className={nameClassName ?? 'min-w-0 truncate'} style={nameStyle}>
-          {model.name}
+          {name}
         </span>
         {showId && (
           <span

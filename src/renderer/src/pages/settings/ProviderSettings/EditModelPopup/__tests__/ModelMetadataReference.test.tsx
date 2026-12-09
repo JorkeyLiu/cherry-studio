@@ -267,4 +267,65 @@ describe('ModelMetadataReference', () => {
     expect(formatReasoningControls(undefined)).toEqual({ text: '', known: false })
     expect(formatReasoningControls({})).toEqual({ text: '', known: false })
   })
+  it('shows the unified Model ID row for a confirmed directory id', () => {
+    render(
+      <ModelMetadataReference
+        entry={entryOf({ id: 'x', modalities: { input: ['text'], output: ['text'] }, limits: { context: 1000 } })}
+        matchedCanonicalId="meta/muse-ember-1.1"
+      />
+    )
+    expect(screen.getByTestId('ref-model-id')).toHaveTextContent('meta/muse-ember-1.1')
+    expect(screen.getByText('models.reference.model_id')).toBeInTheDocument()
+    const text = document.body.textContent ?? ''
+    expect(text).not.toMatch(/candidate|候选|匹配|推断/i)
+  })
+
+  it('prefers the selected reference record id over canonical ids in the unified Model ID row', () => {
+    render(
+      <ModelMetadataReference
+        entry={undefined}
+        matchedCanonicalId="meta/muse-spark-1.3"
+        referenceModelId="meta/muse-spark-1.3-contributor"
+      />
+    )
+    expect(screen.getByTestId('ref-model-id')).toHaveTextContent('meta/muse-spark-1.3-contributor')
+    expect(screen.getByText('models.reference.model_id')).toBeInTheDocument()
+  })
+
+  it('shows only the unified Model ID row (no facts) for a candidate id', () => {
+    const { container } = render(
+      <ModelMetadataReference entry={undefined} candidateCanonicalId="deepseek/deepseek-v4.1-flash" />
+    )
+    expect(screen.getByTestId('models-dev-reference')).toBeInTheDocument()
+    expect(screen.getByTestId('ref-model-id')).toHaveTextContent('deepseek/deepseek-v4.1-flash')
+    expect(screen.getByText('models.reference.model_id')).toBeInTheDocument()
+    expect(screen.queryByTestId('ref-price-input')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('ref-limit-context')).not.toBeInTheDocument()
+    expect(container.textContent ?? '').not.toMatch(/candidate|候选|匹配|推断/i)
+  })
+
+  it('shows candidate reference specs with the unified Model ID row and no price', () => {
+    const { container } = render(
+      <ModelMetadataReference
+        entry={entryOf({
+          id: 'deepseek/deepseek-v4.1-flash',
+          modalities: { input: ['text', 'image'], output: ['text'] },
+          limits: { context: 999000, output: 64000 }
+        })}
+        candidateCanonicalId="deepseek/deepseek-v4.1-flash"
+      />
+    )
+    expect(screen.getByTestId('ref-model-id')).toHaveTextContent('deepseek/deepseek-v4.1-flash')
+    expect(screen.getByTestId('ref-limit-context')).toHaveTextContent('999,000')
+    expect(screen.getByTestId('ref-limit-output')).toHaveTextContent('64,000')
+    expect(screen.queryByTestId('ref-price-input')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('ref-price-output')).not.toBeInTheDocument()
+    expect(container.textContent ?? '').not.toMatch(/candidate|候选|匹配|推断/i)
+  })
+
+  it('keeps the empty state when no directory id matched', () => {
+    render(<ModelMetadataReference entry={undefined} />)
+    expect(screen.queryByTestId('models-dev-reference')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('ref-model-id')).not.toBeInTheDocument()
+  })
 })

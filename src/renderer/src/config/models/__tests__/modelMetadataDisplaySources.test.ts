@@ -1,9 +1,18 @@
-import { setMetadataProviderResolver, setModelMetadataSnapshotForTests } from '@renderer/services/modelMetadata'
+import {
+  resolveReferenceServingForModel,
+  setMetadataProviderResolver,
+  setModelMetadataSnapshotForTests
+} from '@renderer/services/modelMetadata'
 import type { Model, Provider } from '@renderer/types'
 import type { ModelMetadataSnapshot } from '@shared/modelMetadata'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getModelMetadataForDisplay } from '../modelMetadata'
+import {
+  getModelMetadataForDisplay,
+  resolveExternalReasoningSupport,
+  resolveExternalToolCallSupport,
+  resolveExternalVisionSupport
+} from '../modelMetadata'
 
 vi.mock('@logger', () => ({
   loggerService: { withContext: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }) }
@@ -544,6 +553,270 @@ describe('getModelMetadataForDisplay source honest mixed rule (model-centric)', 
     // Direct full-id and basename inputs resolve without the reverse path.
     expect(getModelMetadataForDisplay(makeModel('deepseek/deepseek-v4.1-flash')).source).toBe('mixed')
     expect(getModelMetadataForDisplay(makeModel('deepseek-v4.1-flash')).source).toBe('mixed')
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+})
+
+describe('explicit serving alias + candidate display assembly', () => {
+  const museSnap: ModelMetadataSnapshot = {
+    source: 'models.dev',
+    fetchedAt: 1,
+    models: {
+      'meta/muse-ember-1.1': {
+        id: 'meta/muse-ember-1.1',
+        name: 'Muse Ember 1.1',
+        modalities: { input: ['text', 'image'], output: ['text'] },
+        toolCall: true,
+        reasoning: true,
+        limits: { context: 100000 }
+      },
+      'meta/muse-spark-1.3': {
+        id: 'meta/muse-spark-1.3',
+        name: 'Muse Spark 1.3',
+        modalities: { input: ['text'], output: ['text'] },
+        limits: { context: 200000 }
+      },
+      'deepseek/deepseek-v4.1-flash': {
+        id: 'deepseek/deepseek-v4.1-flash',
+        name: 'DeepSeek V4.1 Flash',
+        modalities: { input: ['text', 'image'], output: ['text'] },
+        toolCall: true,
+        reasoning: true,
+        limits: { context: 128000 }
+      }
+    },
+    providers: {
+      kilo: {
+        api: 'https://kilo.example/v1',
+        name: 'Kilo',
+        models: {
+          'meta/muse-ember-1.1:free': {
+            id: 'meta/muse-ember-1.1:free',
+            name: 'Meta: Muse Ember 1.1 (free)',
+            canonicalModelId: 'meta/muse-ember-1.1',
+            cost: { input: 0, output: 0 }
+          }
+        }
+      },
+      'opencode-go': {
+        api: 'https://opencode-go.example/v1',
+        name: 'OpenCode Go',
+        models: {
+          'muse-spark-1.3-contributor': {
+            id: 'muse-spark-1.3-contributor',
+            name: 'OpenCode Go Muse Spark',
+            canonicalModelId: 'meta/muse-spark-1.3',
+            cost: { input: 111, output: 111 },
+            limits: { context: 300000, output: 50000 }
+          }
+        }
+      },
+      meta: {
+        api: 'https://api.meta.example/v1',
+        name: 'Meta',
+        models: {
+          'muse-ember-1.1': { id: 'muse-ember-1.1', name: 'Muse Ember 1.1', cost: { input: 9, output: 9 } },
+          'muse-spark-1.3-contributor': {
+            id: 'muse-spark-1.3-contributor',
+            name: 'Muse Spark 1.3 Contributor',
+            canonicalModelId: 'meta/muse-spark-1.3',
+            cost: { input: 0, output: 0 }
+          },
+          'muse-spark-1.3': { id: 'muse-spark-1.3', name: 'Muse Spark 1.3', cost: { input: 5, output: 5 } }
+        }
+      }
+    }
+  }
+
+  it('confirms muse-ember-1.1:free explicitly and selects that exact provider record', () => {
+    setModelMetadataSnapshotForTests(museSnap)
+    const res = getModelMetadataForDisplay(makeModel('muse-ember-1.1:free'))
+    expect(res.matchedCanonicalId).toBe('meta/muse-ember-1.1')
+    expect(res.candidateCanonicalId).toBeUndefined()
+    expect(res.canonical?.id).toBe('meta/muse-ember-1.1')
+    // Exact (kilo, meta/muse-ember-1.1:free) pair: that record's own price (0),
+    // never the canonical-lab base price (9).
+    expect(res.serving?.cost).toEqual({ input: 0, output: 0 })
+    expect(res.effective?.cost).toEqual({ input: 0, output: 0 })
+    expect(res.referenceModelId).toBe('meta/muse-ember-1.1:free')
+    expect(res.source).toBe('mixed')
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+
+  it('uses the contributor variant own canonical-lab record, not the base price', () => {
+    setModelMetadataSnapshotForTests(museSnap)
+    const res = getModelMetadataForDisplay(makeModel('muse-spark-1.3-contributor'))
+    expect(res.matchedCanonicalId).toBe('meta/muse-spark-1.3')
+    expect(res.serving?.cost).toEqual({ input: 0, output: 0 })
+    expect(res.effective?.cost).toEqual({ input: 0, output: 0 })
+    expect(res.source).toBe('mixed')
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+
+  it('recovers opencode-go/muse-spark-1.3-contributor via known-source join and shows the exact selected record', () => {
+    setModelMetadataSnapshotForTests(museSnap)
+    const res = getModelMetadataForDisplay(makeModel('opencode-go/muse-spark-1.3-contributor'))
+    expect(res.matchedCanonicalId).toBe('meta/muse-spark-1.3')
+    expect(res.candidateCanonicalId).toBeUndefined()
+    // Exact (opencode-go, serving key) pair: that record's own name, price,
+    // and limits, never the meta-lab variant (0) or the base record (5).
+    expect(res.serving?.cost).toEqual({ input: 111, output: 111 })
+    expect(res.effective?.cost).toEqual({ input: 111, output: 111 })
+    expect(res.effective?.name).toBe('OpenCode Go Muse Spark')
+    expect(res.effective?.limits).toEqual({ context: 300000, output: 50000 })
+    expect(res.referenceModelId).toBe('opencode-go/muse-spark-1.3-contributor')
+    expect(res.source).toBe('mixed')
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+
+  it('projects deepseek-v4.1-flash-eco candidate facts with the selected record price and untouched strict capabilities', () => {
+    const snap = structuredClone(museSnap)
+    const canonical = snap.models['deepseek/deepseek-v4.1-flash']
+    delete canonical.limits
+    canonical.knowledgeCutoff = '2025-01'
+    canonical.releaseDate = '2025-06-01'
+    snap.providers.deepseek = {
+      api: 'https://api.deepseek.example/v1',
+      name: 'DeepSeek',
+      models: {
+        'deepseek-v4.1-flash': {
+          id: 'deepseek-v4.1-flash',
+          name: 'DeepSeek V4.1 Flash',
+          cost: { input: 7, output: 7 },
+          limits: { context: 999000, output: 64000 }
+        }
+      }
+    }
+    setModelMetadataSnapshotForTests(snap)
+    // Namespaced -eco form (the screenshot shape) resolves the same candidate.
+    const res = getModelMetadataForDisplay(makeModel('opendesign/deepseek-v4.1-flash-eco'))
+    expect(res.candidateCanonicalId).toBe('deepseek/deepseek-v4.1-flash')
+    expect(res.matchedCanonicalId).toBeUndefined()
+    expect(res.canonical?.id).toBe('deepseek/deepseek-v4.1-flash')
+    // Capabilities/modalities from canonical; context/output limits from the
+    // canonical-lab reference (canonical provides none); dates from canonical.
+    expect(res.effective?.modalities?.input).toEqual(['text', 'image'])
+    expect(res.effective?.toolCall).toBe(true)
+    expect(res.effective?.reasoning).toBe(true)
+    expect(res.effective?.limits).toEqual({ context: 999000, output: 64000 })
+    expect(res.effective?.knowledgeCutoff).toBe('2025-01')
+    expect(res.effective?.releaseDate).toBe('2025-06-01')
+    // The chosen canonical-lab reference record supplies its own price (7);
+    // no other record's price is borrowed.
+    expect(res.serving?.cost).toEqual({ input: 7, output: 7 })
+    expect(res.effective?.cost).toEqual({ input: 7, output: 7 })
+    expect(res.referenceModelId).toBe('deepseek/deepseek-v4.1-flash')
+    expect(res.source).toBe('mixed')
+    // Same-record only: with no cost on that record, the candidate shows no
+    // price at all (canonical supplies no cost by design).
+    const unpriced = structuredClone(snap)
+    delete unpriced.providers.deepseek.models!['deepseek-v4.1-flash'].cost
+    setModelMetadataSnapshotForTests(unpriced)
+    const noPrice = getModelMetadataForDisplay(makeModel('opendesign/deepseek-v4.1-flash-eco'))
+    expect(noPrice.candidateCanonicalId).toBe('deepseek/deepseek-v4.1-flash')
+    expect(noPrice.serving).toBeDefined()
+    expect(noPrice.serving?.cost).toBeUndefined()
+    expect(noPrice.effective?.cost).toBeUndefined()
+    setModelMetadataSnapshotForTests(snap)
+    // Candidate reference is not authoritative serving and strict capability
+    // resolution (direct canonical only) stays unknown.
+    expect(resolveReferenceServingForModel(makeModel('opendesign/deepseek-v4.1-flash-eco'))).toBeUndefined()
+    expect(resolveExternalVisionSupport(makeModel('opendesign/deepseek-v4.1-flash-eco'))).toBeUndefined()
+    expect(resolveExternalToolCallSupport(makeModel('opendesign/deepseek-v4.1-flash-eco'))).toBeUndefined()
+    expect(resolveExternalReasoningSupport(makeModel('opendesign/deepseek-v4.1-flash-eco'))).toBeUndefined()
+    expect(resolveExternalVisionSupport(makeModel('deepseek/deepseek-v4.1-flash'))).toBe(true)
+    setModelMetadataSnapshotForTests(museSnap)
+    const direct = getModelMetadataForDisplay(makeModel('deepseek/deepseek-v4.1-flash'))
+    expect(direct.matchedCanonicalId).toBe('deepseek/deepseek-v4.1-flash')
+    expect(direct.effective?.limits?.context).toBe(128000)
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+
+  it('returns no identifier at all when explicit mappings conflict', () => {
+    const conflict = structuredClone(museSnap)
+    conflict.providers.meta.models!['muse-spark-1.3-contributor'].canonicalModelId = 'meta/muse-ember-1.1'
+    conflict.providers.kilo.models!['muse-spark-1.3-contributor'] = {
+      id: 'muse-spark-1.3-contributor',
+      canonicalModelId: 'meta/muse-spark-1.3'
+    }
+    setModelMetadataSnapshotForTests(conflict)
+    const res = getModelMetadataForDisplay(makeModel('muse-spark-1.3-contributor'))
+    expect(res.source).toBe('none')
+    expect(res.matchedCanonicalId).toBeUndefined()
+    expect(res.candidateCanonicalId).toBeUndefined()
+    expect(res.effective).toBeUndefined()
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+
+  it('resolves the exact raw namespaced key via its sole precise record', () => {
+    setModelMetadataSnapshotForTests(museSnap)
+    const res = getModelMetadataForDisplay(makeModel('meta/muse-ember-1.1:free'))
+    expect(res.matchedCanonicalId).toBe('meta/muse-ember-1.1')
+    expect(res.serving?.cost).toEqual({ input: 0, output: 0 })
+    expect(res.referenceModelId).toBe('meta/muse-ember-1.1:free')
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+
+  it('confirms canonical identity from a foreign-source exact tail without selecting its record', () => {
+    setModelMetadataSnapshotForTests(museSnap)
+    for (const id of ['openrouter/meta/muse-ember-1.1:free', 'some-wrapper/meta/muse-ember-1.1:free']) {
+      const res = getModelMetadataForDisplay(makeModel(id))
+      expect(res.matchedCanonicalId).toBe('meta/muse-ember-1.1')
+      expect(res.candidateCanonicalId).toBeUndefined()
+      expect(res.canonical?.id).toBe('meta/muse-ember-1.1')
+      // Tail evidence is not source qualification: canonical fallback, no foreign price.
+      expect(res.serving).toBeUndefined()
+      expect(res.effective?.cost).toBeUndefined()
+      expect(res.referenceModelId).toBe('meta/muse-ember-1.1')
+      expect(resolveExternalVisionSupport(makeModel(id))).toBeUndefined()
+      expect(resolveReferenceServingForModel(makeModel(id))).toBeUndefined()
+    }
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+
+  it('prefers the source-qualified record and falls back canonically when unqualified sources multiply', () => {
+    const snap = structuredClone(museSnap)
+    snap.providers.openrouter = {
+      api: 'https://openrouter.example/v1',
+      name: 'OpenRouter',
+      models: {
+        'meta/muse-ember-1.1:free': {
+          id: 'meta/muse-ember-1.1:free',
+          name: 'OpenRouter Muse Ember Free',
+          canonicalModelId: 'meta/muse-ember-1.1',
+          cost: { input: 42, output: 42 }
+        }
+      }
+    }
+    setModelMetadataSnapshotForTests(snap)
+    const qualified = getModelMetadataForDisplay(makeModel('openrouter/meta/muse-ember-1.1:free'))
+    expect(qualified.matchedCanonicalId).toBe('meta/muse-ember-1.1')
+    expect(qualified.effective?.cost).toEqual({ input: 42, output: 42 })
+    expect(qualified.effective?.name).toBe('OpenRouter Muse Ember Free')
+    expect(qualified.referenceModelId).toBe('meta/muse-ember-1.1:free')
+    const unqualified = getModelMetadataForDisplay(makeModel('unknown-wrapper/meta/muse-ember-1.1:free'))
+    expect(unqualified.matchedCanonicalId).toBe('meta/muse-ember-1.1')
+    expect(unqualified.serving).toBeUndefined()
+    expect(unqualified.effective?.cost).toBeUndefined()
+    expect(unqualified.referenceModelId).toBe('meta/muse-ember-1.1')
+    setModelMetadataSnapshotForTests(baseSnapshot)
+  })
+
+  it('blocks on conflicting exact-tail canonical claims and rejects wrong-namespace adoption', () => {
+    const snap = structuredClone(museSnap)
+    snap.providers.openrouter = {
+      api: 'https://openrouter.example/v1',
+      name: 'OpenRouter',
+      models: {
+        'meta/muse-ember-1.1:free': {
+          id: 'meta/muse-ember-1.1:free',
+          canonicalModelId: 'meta/muse-spark-1.3'
+        }
+      }
+    }
+    setModelMetadataSnapshotForTests(snap)
+    expect(getModelMetadataForDisplay(makeModel('openrouter/meta/muse-ember-1.1:free')).source).toBe('none')
+    expect(getModelMetadataForDisplay(makeModel('wronglab/muse-ember-1.1:free')).source).toBe('none')
     setModelMetadataSnapshotForTests(baseSnapshot)
   })
 })

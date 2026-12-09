@@ -83,7 +83,13 @@ const ModelEditContent: FC<ModelEditContentProps & ModalProps> = ({ provider, mo
 
   // All three metadata groups empty: one status line, never per-group hints.
   // A cached snapshot means ready even for an unknown model id.
-  const allMetadataEmpty = !hasKnownInputModalities(entry) && !hasKnownFeatures(entry) && !hasConcreteModelData(entry)
+  const allMetadataEmpty =
+    !hasKnownInputModalities(entry) &&
+    !hasKnownFeatures(entry) &&
+    !hasConcreteModelData(entry) &&
+    !display.referenceModelId &&
+    !display.matchedCanonicalId &&
+    !display.candidateCanonicalId
   const emptyStateKey =
     metadataStatus.kind === 'loading'
       ? 'models.reference.loading'
@@ -168,7 +174,12 @@ const ModelEditContent: FC<ModelEditContentProps & ModalProps> = ({ provider, mo
         </Form.Item>
       </Form>
       <ModelCapabilityGroups entry={entry} />
-      <ModelMetadataReference entry={entry} />
+      <ModelMetadataReference
+        entry={entry}
+        matchedCanonicalId={display.matchedCanonicalId}
+        candidateCanonicalId={display.candidateCanonicalId}
+        referenceModelId={display.referenceModelId}
+      />
       {allMetadataEmpty && <MetadataEmpty data-testid="model-metadata-empty">{t(emptyStateKey)}</MetadataEmpty>}
     </Modal>
   )

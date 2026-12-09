@@ -4,8 +4,9 @@ import {
   MODALITY_ICONS,
   MODALITY_LABEL_KEYS
 } from '@renderer/components/modelMetadataDisplay'
+import { useModelMetadataStatus } from '@renderer/hooks/useModelMetadataStatus'
 import type { Model, Provider } from '@renderer/types'
-import { getSupportedInputModalitiesForDisplay } from '@renderer/utils/inputModalities'
+import { getSupportedInputModalitiesForDisplay, type InputModality } from '@renderer/utils/inputModalities'
 import type { FC } from 'react'
 import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -22,6 +23,11 @@ interface ModelTagsProps {
   provider?: Provider | null
   size?: number
   showTooltip?: boolean
+  /**
+   * Pre-resolved compact modalities from an already-owned display projection.
+   * When provided (including an empty list), no metadata lookup runs here.
+   */
+  modalities?: InputModality[]
   style?: React.CSSProperties
 }
 
@@ -44,13 +50,22 @@ interface ModelTagsProps {
  * Every slot carries a single native `title` plus a matching `aria-label`;
  * the svg is aria-hidden.
  */
-const ModelTagsWithLabel: FC<ModelTagsProps> = ({ model, provider, showTooltip = true, style }) => {
+const ModelTagsWithLabel: FC<ModelTagsProps> = ({
+  model,
+  provider,
+  showTooltip = true,
+  modalities: projected,
+  style
+}) => {
   const { t } = useTranslation()
 
-  const modalities = useMemo(
-    () => getSupportedInputModalitiesForDisplay(model, provider),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- model identity is the unit; provider id pins attribution
-    [model?.id, model?.provider, provider?.id]
+  // Registry status is a dependency of the projection: a cached transition
+  // re-renders the row so capability icons reflect the newly available metadata.
+  const metadataStatus = useModelMetadataStatus()
+  const resolvedModalities = useMemo(
+    () => projected ?? getSupportedInputModalitiesForDisplay(model, provider),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- model identity is the unit; provider id pins attribution; status re-reads the snapshot
+    [projected, model?.id, model?.provider, provider?.id, metadataStatus]
   )
 
   const labels = useMemo(
@@ -68,7 +83,7 @@ const ModelTagsWithLabel: FC<ModelTagsProps> = ({ model, provider, showTooltip =
 
   return (
     <Container style={style}>
-      {modalities.map((modality) => {
+      {resolvedModalities.map((modality) => {
         const Icon = MODALITY_ICONS[modality]
         const label = labels[modality]
         return (

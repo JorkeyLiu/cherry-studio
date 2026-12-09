@@ -3,11 +3,13 @@ import { showErrorDetailPopup } from '@renderer/components/ErrorDetailModal'
 import { type HealthResult, HealthStatusIndicator } from '@renderer/components/HealthStatusIndicator'
 import { HStack } from '@renderer/components/Layout'
 import ModelIdWithTags from '@renderer/components/ModelIdWithTags'
+import { useModelMetadataStatus } from '@renderer/hooks/useModelMetadataStatus'
 import type { Model, Provider } from '@renderer/types'
 import type { ModelWithStatus } from '@renderer/types/healthCheck'
 import { HealthStatus } from '@renderer/types/healthCheck'
 import { maskApiKey } from '@renderer/utils/api'
-import { shouldShowModelId } from '@renderer/utils/modelDisplayName'
+import { resolveSupportedInputModalities } from '@renderer/utils/inputModalities'
+import { getModelPresentation } from '@renderer/utils/modelPresentation'
 import { Button, Tooltip } from 'antd'
 import { Bolt, Minus } from 'lucide-react'
 import React, { memo, useCallback, useMemo } from 'react'
@@ -36,14 +38,22 @@ const ModelListItem: React.FC<ModelListItemProps> = ({
   onEdit,
   onRemove
 }) => {
-  // Provider Settings list panel shows `display name + serving ID` when trimmed
-  // name and id differ, matching the ModelSelector presentation intent.
-  // Duplicate-name disambiguation is no longer needed because the id is always
-  // visible when it differs from the display name; when equal we show once.
-  void showIdentifier
-  const effectiveShowIdentifier = shouldShowModelId(model.name, model.id)
+  // Name+ID visibility is decided by the shared row presentation
+  // (`ModelIdWithTags`) from the resolved display name; this caller only
+  // forwards its own duplicate-name intent.
+  const effectiveShowIdentifier = showIdentifier
   const { t } = useTranslation()
   const isChecking = modelStatus?.checking === true
+
+  // One reactive display projection for this row. Name, tags, and logo all
+  // read from this result; children never re-run the display match.
+  const metadataStatus = useModelMetadataStatus()
+  const presentation = useMemo(
+    () => getModelPresentation(model, provider),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- metadataStatus re-reads the module snapshot after a cached transition
+    [model, provider, metadataStatus]
+  )
+  const modalities = useMemo(() => resolveSupportedInputModalities(presentation.effective), [presentation.effective])
 
   const healthResults = useMemo(
     () =>
@@ -80,10 +90,12 @@ const ModelListItem: React.FC<ModelListItemProps> = ({
       {/* Serving ids are long: keep the row text selectable so the full id can be copied by selection, with no copy button. */}
       <ListItem ref={ref} className="selectable">
         <HStack alignItems="center" gap={10} style={{ flex: 1 }}>
-          <ModelAvatar model={model} provider={provider} size={24} />
+          <ModelAvatar model={model} provider={provider} canonicalLab={presentation.lab ?? null} size={24} />
           <ModelIdWithTags
             model={model}
             provider={provider}
+            presentation={presentation}
+            modalities={modalities}
             showIdentifier={effectiveShowIdentifier}
             style={{
               flex: 1,

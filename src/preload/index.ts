@@ -516,7 +516,9 @@ const api = {
     // Optional models.dev enrichment snapshot (last-known-good). Null when
     // nothing is cached yet — callers must treat null as unknown, never as
     // a reason to reject a model. Main refreshes stale data in background.
-    getSnapshot: (): Promise<ModelMetadataSnapshot | null> => ipcRenderer.invoke(IpcChannel.ModelMetadata_GetSnapshot),
+    // `waitForStaleRefresh` joins that deduped refresh without forcing a fetch.
+    getSnapshot: (options?: { waitForStaleRefresh?: boolean }): Promise<ModelMetadataSnapshot | null> =>
+      ipcRenderer.invoke(IpcChannel.ModelMetadata_GetSnapshot, options),
     refresh: (): Promise<ModelMetadataRefreshResult> => ipcRenderer.invoke(IpcChannel.ModelMetadata_Refresh),
     // Reactive registry status: loading (no snapshot, in progress), ready
     // (snapshot available; refresh failures stay ready), unavailable (no

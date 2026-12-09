@@ -2482,6 +2482,7 @@
       "input_audio": "音频输入",
       "knowledge_cutoff": "知识截止",
       "loading": "正在获取模型元数据…",
+      "model_id": "模型ID",
       "no_data": "暂无模型元数据",
       "output": "输出",
       "output_audio": "音频输出",

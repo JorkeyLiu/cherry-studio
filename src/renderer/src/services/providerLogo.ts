@@ -1,11 +1,12 @@
 import { loggerService } from '@logger'
+import { useModelMetadataStatus } from '@renderer/hooks/useModelMetadataStatus'
 import type { Model, Provider } from '@renderer/types'
-import type { ModelMetadataSnapshot } from '@shared/modelMetadata'
+import { isSafeMetadataKey, type ModelMetadataSnapshot, resolveDisplayCanonicalModel } from '@shared/modelMetadata'
 import { isSafeLogoSourceId, toProviderLogoDataUrl } from '@shared/providerLogo'
 import { useEffect, useState } from 'react'
 
 import { resolveExactProvider } from './exactProviderResolver'
-import { getModelMetadataSnapshot, resolveCanonicalModelLogoSource, resolveMetadataSource } from './modelMetadata'
+import { getModelMetadataSnapshot, resolveMetadataSource } from './modelMetadata'
 
 const logger = loggerService.withContext('ProviderLogo')
 
@@ -151,17 +152,30 @@ export function useModelProviderLogo(model: Model | undefined | null, explicit?:
 }
 
 /**
- * Canonical lab (model-brand logo key) for a model, resolved from the
- * canonical `models.json` entry — independent of the serving proxy
- * connection. Null means unknown/ambiguous: the caller must use the generic
- * model fallback, never the proxy connection logo. Never throws.
+ * Validate a canonical lab as a logo key. Null/absent or unsafe values mean
+ * unknown: the caller must use its owning-provider/initial fallback.
+ */
+function normalizeCanonicalLab(lab: string | null | undefined): string | null {
+  if (!lab || !isSafeLogoSourceId(lab) || !isSafeMetadataKey(lab)) return null
+  return lab
+}
+
+/**
+ * Canonical lab (model-brand logo key) for a model, resolved from the same
+ * display projection as the row name and capability icons (direct canonical,
+ * explicit serving alias, bounded official name association, then the
+ * single-step suffix candidate) and independent of the serving proxy
+ * connection. Display-only: never request identity or strict capability.
+ * Null means unknown/ambiguous: the caller must use the generic model
+ * fallback, never the proxy connection logo. Never throws.
  */
 export function resolveCanonicalModelLogo(
   model: Model | undefined | null,
   current: ModelMetadataSnapshot | null = getModelMetadataSnapshot()
 ): string | null {
   try {
-    return resolveCanonicalModelLogoSource(model, current)
+    if (!model || typeof model.id !== 'string') return null
+    return normalizeCanonicalLab(resolveDisplayCanonicalModel(model.id, current)?.lab)
   } catch {
     return null
   }
@@ -173,9 +187,17 @@ export function resolveCanonicalModelLogo(
  * matter which proxy serves it); unknown/ambiguous resolution yields null
  * (generic fallback), never the proxy logo. Connection UI keeps
  * `useProviderModelsDevLogo` / `useModelProviderLogo`.
+ *
+ * `explicitLab` lets a caller that already owns the display projection pass
+ * its resolved lab: a string reuses this IPC loader, `null` means "known no
+ * lab" and bypasses resolution entirely, while `undefined` keeps the legacy
+ * self-resolution path.
  */
-export function useCanonicalModelLogo(model: Model | undefined | null): string | null {
-  const source = resolveCanonicalModelLogo(model)
+export function useCanonicalModelLogo(model: Model | undefined | null, explicitLab?: string | null): string | null {
+  // Re-render when the cached metadata snapshot transitions: the lab source
+  // above is recomputed from the same module snapshot on the next render.
+  useModelMetadataStatus()
+  const source = explicitLab === undefined ? resolveCanonicalModelLogo(model) : normalizeCanonicalLab(explicitLab)
   const [logo, setLogo] = useState<string | null>(() => (source ? (dataUrlCache.get(source) ?? null) : null))
   useEffect(() => {
     if (!source) {

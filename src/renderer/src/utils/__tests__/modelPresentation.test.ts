@@ -148,4 +148,28 @@ describe('modelPresentation projection', () => {
     expect(p.displayName).toBe(p.effective?.name)
     expect(p.effective?.modalities?.input).toContain('image')
   })
+
+  it('projects the -eco suffix candidate into list presentation, without price', () => {
+    installEntry('deepseek-v4.1-flash', {
+      name: 'DeepSeek V4.1 Flash',
+      modalities: { input: ['text', 'image'], output: ['text'] },
+      toolCall: true,
+      reasoning: true,
+      limits: { context: 128000 }
+    })
+    const model = makeModel({
+      id: 'opendesign/deepseek-v4.1-flash-eco',
+      name: 'opendesign/deepseek-v4.1-flash-eco',
+      provider: 'my-proxy'
+    })
+    const p = getModelPresentation(model, proxyProvider)
+    // Same shared display projection as the Edit Model popup: list icons
+    // (modalities/features) appear, the record id is untouched, no price.
+    expect(p.effective?.modalities?.input).toEqual(['text', 'image'])
+    expect(p.effective?.toolCall).toBe(true)
+    expect(p.effective?.reasoning).toBe(true)
+    expect((p.effective as { cost?: unknown } | undefined)?.cost).toBeUndefined()
+    expect(p.source).toBe('canonical')
+    expect(p.model.id).toBe('opendesign/deepseek-v4.1-flash-eco')
+  })
 })

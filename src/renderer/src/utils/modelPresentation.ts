@@ -13,6 +13,11 @@ export interface ModelPresentation {
   effective?: ModelMetadataDisplaySources['effective']
   /** Serving/canonical source marker. */
   source: ModelMetadataDisplaySources['source']
+  /**
+   * Canonical lab from the same display resolution as `effective`; absent on
+   * a miss. Callers must still validate it before using it as a logo key.
+   */
+  lab?: string
 }
 
 /**
@@ -46,7 +51,8 @@ export function getModelPresentation(model: Model, provider: Provider | null | u
       provider: provider ?? null,
       displayName,
       effective,
-      source
+      source,
+      lab: display.lab
     }
   } catch {
     // Fail-open: never throws
@@ -55,6 +61,7 @@ export function getModelPresentation(model: Model, provider: Provider | null | u
       provider: provider ?? null,
       displayName: model.name?.trim() ? model.name : model.id,
       effective: undefined,
+      // Miss: no lab, so logo consumers use their owning-provider/initial fallback.
       source: 'none'
     }
   }

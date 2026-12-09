@@ -148,6 +148,13 @@ export interface NormalizedProviderServingCost {
 export interface NormalizedProviderServingModel {
   /** Exact serving id (key), may differ from display name. */
   id?: string
+  /**
+   * Explicit upstream `canonical_model_id` for this serving record, when
+   * published. Optional/fail-soft: absent or malformed values stay undefined
+   * and never reject the record or snapshot. Display enrichment only; never
+   * request identity, never used to rewrite the serving id.
+   */
+  canonicalModelId?: string
   name?: string
   description?: string
   family?: string
@@ -314,6 +321,9 @@ const ProviderServingCostSchema = z.looseObject({
 
 const NormalizedProviderServingModelSchema = z.looseObject({
   id: z.string().optional(),
+  // Optional upstream explicit canonical mapping (canonical_model_id is
+  // normalized to canonicalModelId). Absent on older caches stays readable.
+  canonicalModelId: z.string().optional(),
   name: z.string().optional(),
   description: z.string().optional(),
   family: z.string().optional(),
@@ -535,6 +545,16 @@ function normalizeProviderServingModel(
   const out: NormalizedProviderServingModel = {}
 
   const id = asString(raw['id'], limits.maxStringLength)
+  // Explicit upstream canonical mapping, fail-soft: a missing, non-string,
+  // blank, over-long, or unsafe value stays undefined and never rejects the
+  // record. The value is taken verbatim (trimmed only) — normalization never
+  // strips a suffix such as `:free` or `-contributor` to invent a mapping.
+  const rawCanonicalModelId = asString(raw['canonical_model_id'] ?? raw['canonicalModelId'], limits.maxKeyLength)
+  const canonicalModelId = rawCanonicalModelId?.trim()
+  const validCanonicalModelId =
+    canonicalModelId && canonicalModelId.length > 0 && isSafeMetadataKey(canonicalModelId)
+      ? canonicalModelId
+      : undefined
   const name = asString(raw['name'], limits.maxStringLength)
   const description = asString(raw['description'], limits.maxStringLength)
   const family = asString(raw['family'], limits.maxStringLength)
@@ -543,6 +563,7 @@ function normalizeProviderServingModel(
   const lastUpdated = asString(raw['last_updated'], limits.maxStringLength)
 
   if (id !== undefined) out.id = id
+  if (validCanonicalModelId !== undefined) out.canonicalModelId = validCanonicalModelId
   if (name !== undefined) out.name = name
   if (description !== undefined) out.description = description
   if (family !== undefined) out.family = family
@@ -736,11 +757,29 @@ export function resolveProviderServingEffort(
  * family/dates/limits as identity, and never affects request semantics.
  * Never throws.
  */
+export interface ReferenceServingRecord {
+  /** Key of the chosen record inside `snapshot.providers[lab].models`. */
+  servingKey: string
+  /** Canonical lab (source id) whose table supplied the record. */
+  lab: string
+  entry: NormalizedProviderServingModel
+}
+
 export function resolveReferenceServingModel(
   canonicalId: string | undefined | null,
   snapshot: ModelMetadataSnapshot | null | undefined,
-  canonicalName?: string | null
+  canonicalName?: string | null,
+  variantServingId?: string | null
 ): NormalizedProviderServingModel | undefined {
+  return resolveReferenceServingRecord(canonicalId, snapshot, canonicalName, variantServingId)?.entry
+}
+
+export function resolveReferenceServingRecord(
+  canonicalId: string | undefined | null,
+  snapshot: ModelMetadataSnapshot | null | undefined,
+  canonicalName?: string | null,
+  variantServingId?: string | null
+): ReferenceServingRecord | undefined {
   if (typeof canonicalId !== 'string') return undefined
   const canonicalKey = canonicalId.trim()
   if (!canonicalKey || !isSafeMetadataKey(canonicalKey)) return undefined
@@ -755,17 +794,45 @@ export function resolveReferenceServingModel(
   if (!models || typeof models !== 'object') return undefined
   const table = models as Record<string, unknown>
 
+  // (0) Variant's own record (explicit serving-alias display only): when the
+  // caller confirms a canonical via an explicit serving alias, the variant
+  // serving record inside the canonical lab is the only reference record;
+  // the base model's record must never be relabelled as the variant's own
+  // price/limits. Exact variant key first, then a unique basename match
+  // inside this lab table. Absent or ambiguous here fails closed without
+  // falling back to the base record below.
+  if (typeof variantServingId === 'string' && variantServingId.trim().length > 0) {
+    const variantKey = variantServingId.trim()
+    if (!isSafeMetadataKey(variantKey)) return undefined
+    const exactVariant = table[variantKey]
+    if (exactVariant && typeof exactVariant === 'object')
+      return { servingKey: variantKey, lab, entry: exactVariant as NormalizedProviderServingModel }
+    const variantBasename = basenameOf(variantKey)
+    const basenameMatches = Object.entries(table).filter(
+      ([servingKey, entry]) =>
+        isSafeMetadataKey(servingKey) &&
+        basenameOf(servingKey) === variantBasename &&
+        !!entry &&
+        typeof entry === 'object'
+    )
+    if (basenameMatches.length === 1)
+      return { servingKey: basenameMatches[0][0], lab, entry: basenameMatches[0][1] as NormalizedProviderServingModel }
+    return undefined
+  }
+
   // (a) exact canonical full ID key.
   if (isSafeMetadataKey(canonicalKey)) {
     const exact = table[canonicalKey]
-    if (exact && typeof exact === 'object') return exact as NormalizedProviderServingModel
+    if (exact && typeof exact === 'object')
+      return { servingKey: canonicalKey, lab, entry: exact as NormalizedProviderServingModel }
   }
 
   // (b) exact canonical basename key.
   const basename = basenameOf(canonicalKey)
   if (basename && basename !== canonicalKey && isSafeMetadataKey(basename)) {
     const byBasename = table[basename]
-    if (byBasename && typeof byBasename === 'object') return byBasename as NormalizedProviderServingModel
+    if (byBasename && typeof byBasename === 'object')
+      return { servingKey: basename, lab, entry: byBasename as NormalizedProviderServingModel }
   }
 
   // Resolve the canonical display name for (c)/(d): explicit arg wins,
@@ -789,7 +856,7 @@ export function resolveReferenceServingModel(
 
   // (c) exactly one trimmed case-sensitive display-name equality.
   const exactName = entries.filter(([, entry]) => typeof entry.name === 'string' && entry.name.trim() === displayName)
-  if (exactName.length === 1) return exactName[0][1]
+  if (exactName.length === 1) return { servingKey: exactName[0][0], lab, entry: exactName[0][1] }
   if (exactName.length > 1) return undefined
 
   // (d) exactly one trimmed case-folded display-name equality.
@@ -797,7 +864,7 @@ export function resolveReferenceServingModel(
   const foldedName = entries.filter(
     ([, entry]) => typeof entry.name === 'string' && entry.name.trim().toLowerCase() === folded
   )
-  if (foldedName.length === 1) return foldedName[0][1]
+  if (foldedName.length === 1) return { servingKey: foldedName[0][0], lab, entry: foldedName[0][1] }
   return undefined
 }
 
@@ -807,11 +874,20 @@ export function resolveReferenceServingModel(
 
 interface DisplayReverseIndex {
   servingKeyToSources: ReadonlyMap<string, ReadonlyArray<{ sourceId: string; entry: NormalizedProviderServingModel }>>
+  /** Serving entries by basename of their serving key (bare-query alias lookup). */
+  servingBasenameToSources: ReadonlyMap<
+    string,
+    ReadonlyArray<{ sourceId: string; servingKey: string; entry: NormalizedProviderServingModel }>
+  >
   canonicalByLab: ReadonlyMap<string, ReadonlyArray<{ canonicalId: string; entry: NormalizedModelMetadata }>>
 }
 
 function buildDisplayReverseIndex(snapshot: ModelMetadataSnapshot): DisplayReverseIndex {
   const servingKeyToSources = new Map<string, Array<{ sourceId: string; entry: NormalizedProviderServingModel }>>()
+  const servingBasenameToSources = new Map<
+    string,
+    Array<{ sourceId: string; servingKey: string; entry: NormalizedProviderServingModel }>
+  >()
   const canonicalByLab = new Map<string, Array<{ canonicalId: string; entry: NormalizedModelMetadata }>>()
   const providers = (snapshot as { providers?: unknown }).providers
   if (providers && typeof providers === 'object') {
@@ -825,6 +901,11 @@ function buildDisplayReverseIndex(snapshot: ModelMetadataSnapshot): DisplayRever
         const record = { sourceId, entry: entryRaw as NormalizedProviderServingModel }
         if (bucket) bucket.push(record)
         else servingKeyToSources.set(servingKey, [record])
+        const basename = basenameOf(servingKey)
+        const basenameBucket = servingBasenameToSources.get(basename)
+        const basenameRecord = { sourceId, servingKey, entry: entryRaw as NormalizedProviderServingModel }
+        if (basenameBucket) basenameBucket.push(basenameRecord)
+        else servingBasenameToSources.set(basename, [basenameRecord])
       }
     }
   }
@@ -840,7 +921,7 @@ function buildDisplayReverseIndex(snapshot: ModelMetadataSnapshot): DisplayRever
       else canonicalByLab.set(lab, [record])
     }
   }
-  return { servingKeyToSources, canonicalByLab }
+  return { servingKeyToSources, servingBasenameToSources, canonicalByLab }
 }
 
 /** Reverse-index cache: built once per snapshot object, never scanned per render. */
@@ -942,21 +1023,338 @@ export function resolveCanonicalViaOfficialServingId(
 }
 
 /**
- * Display-only canonical resolution for the Edit Model UI: try the existing
- * `resolveCanonicalModel` contract unchanged first; when it misses, apply the
- * bounded official serving-ID reverse association above. Direct canonical
- * matches keep precedence; the reverse path never affects requests, aiCore,
- * provider selection, reasoning request encoding, or connection logos.
+ * How a display canonical was found. `candidate-suffix-stripped` is the only
+ * unconfirmed kind: shared resolution itself supplies only the candidate
+ * entry/id here; renderers may project that entry (with the candidate base
+ * reference, including its same-record price) for display only, but it must
+ * never supply strict capability facts, authoritative serving, or request
+ * identity.
+ */
+export type DisplayCanonicalMatchKind =
+  | 'direct'
+  | 'explicit-canonical-model-id'
+  | 'official-serving-name'
+  | 'candidate-suffix-stripped'
+
+export interface DisplayCanonicalResolution extends CanonicalModelResolution {
+  matchKind: DisplayCanonicalMatchKind
+  /** False only for the single-step suffix candidate. */
+  confirmed: boolean
+  /**
+   * Serving key that carried the explicit `canonical_model_id` evidence
+   * (exact query key, the remainder after a known provider-source prefix, a
+   * complete namespace-bearing serving key after one routing prefix, or a
+   * namespace-guarded namespaced serving key), when unambiguous.
+   * Callers pass this — not an arbitrarily split query — as the variant
+   * serving id for the canonical-lab reference lookup. Absent otherwise.
+   */
+  servingKey?: string
+  /**
+   * Source-qualified id of the catalog serving record that carried the
+   * explicit evidence: precise (exact / known-source) evidence wins when it
+   * identifies exactly one qualified record; basename-only evidence counts
+   * only when it alone identifies exactly one. The serving key as-is when it
+   * already contains `/` (never double-prefixed), otherwise
+   * `<sourceId>/<servingKey>`. Display identifier only.
+   */
+  servingQualifiedId?: string
+  /**
+   * Provider source that carries the exact `servingKey` evidence, when the
+   * selected pair is unambiguous (one precise source+key pair, or one
+   * basename-only pair when no precise pair exists). Together with
+   * `servingKey` it names
+   * `snapshot.providers[servingSourceId].models[servingKey]` for display-only
+   * effective-reference selection. Absent otherwise.
+   */
+  servingSourceId?: string
+}
+
+function explicitCanonicalModelIdOf(entry: NormalizedProviderServingModel): string | undefined {
+  const raw = entry.canonicalModelId ?? (entry as { canonical_model_id?: unknown }).canonical_model_id
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed.length > 0 && isSafeMetadataKey(trimmed) ? trimmed : undefined
+}
+
+type ExplicitResolution =
+  | { status: 'confirmed'; resolution: DisplayCanonicalResolution }
+  | { status: 'blocked' }
+  | { status: 'none' }
+
+/**
+ * Display-only explicit serving-alias resolution via the upstream published
+ * `canonical_model_id` field (taken verbatim, trimmed only — normalization
+ * never strips `:free`, `-contributor`, or any other suffix to invent the
+ * mapping, and runtime snapshots carrying the raw snake-case key are read
+ * the same way). Eligible serving records, in one query algorithm:
+ * (1) serving key exactly equals the query;
+ * (2) known-source join — a split of the query at a `/` whose prefix is
+ * exactly a provider source id present in the snapshot and whose complete
+ * remainder is exactly a serving key in that source (the remainder is the
+ * serving key handed to the canonical-lab variant lookup — an arbitrary
+ * prefix split whose prefix is not a known source, or whose remainder is
+ * not in that source, never confirms);
+ * (2b) exact-tail evidence — one routing prefix (any single segment before
+ * the first `/`) followed by a complete namespace-bearing serving key that
+ * exists verbatim in some source (indexed exact-key lookup, no scan). This
+ * confirms canonical identity only: it never qualifies a (source, key) pair
+ * for reference-record selection, so multiple sources claiming the same
+ * canonical fall back to the canonical-lab reference instead of whichever
+ * source iterates first. A bare remainder never qualifies here, so
+ * `wronglab/model` cannot adopt `lab/model`;
+ * (3) for a bare or namespace-matching query, a namespaced serving key
+ * whose basename equals the query basename.
+ * A basename-only record is trusted only when its namespace (if any) matches
+ * the canonical lab it claims, so cross-directory basename collisions cannot
+ * confirm. All distinct explicit values must agree on exactly one canonical
+ * id that verifies against `snapshot.models`; multiple distinct values, or a
+ * single value that does not verify, block every later display path
+ * (fail-closed: no name join and no candidate may override explicit
+ * evidence, and no other source's record may silently relabel pricing).
+ * Records without the field are simply not explicit evidence.
+ * Never throws.
+ */
+function resolveCanonicalViaExplicitServingAlias(
+  queryKey: string,
+  snapshot: ModelMetadataSnapshot,
+  index: DisplayReverseIndex
+): ExplicitResolution {
+  const models = (snapshot as { models?: unknown }).models as Record<string, unknown> | undefined
+  if (!models || typeof models !== 'object') return { status: 'none' }
+  const queryBasename = basenameOf(queryKey)
+  const queryLab = labOf(queryKey)
+  const distinct = new Set<string>()
+  const preciseServingKeys = new Set<string>()
+  const tailServingKeys = new Set<string>()
+  const basenameServingKeys = new Set<string>()
+  const preciseQualifiedIds = new Set<string>()
+  const basenameQualifiedIds = new Set<string>()
+  // Exact (source, serving key) pairs, kept separately from the key/id sets
+  // so a display consumer can select the exact provider record only when the
+  // pair itself is unambiguous. Tail evidence deliberately never enters
+  // these pair/qualified sets: it confirms identity only.
+  const precisePairs = new Map<string, { sourceId: string; servingKey: string }>()
+  const basenamePairs = new Map<string, { sourceId: string; servingKey: string }>()
+  const consider = (
+    sourceId: string,
+    servingKey: string,
+    entry: NormalizedProviderServingModel,
+    kind: 'precise' | 'basename' | 'tail'
+  ): void => {
+    const canonicalId = explicitCanonicalModelIdOf(entry)
+    if (!canonicalId) return
+    if (kind === 'basename') {
+      // Basename-only alias: preserve namespace signals on both sides.
+      if (queryLab && labOf(servingKey) !== queryLab) return
+      const servingLab = labOf(servingKey)
+      if (servingLab && servingLab !== labOf(canonicalId)) return
+      basenameServingKeys.add(servingKey)
+    } else if (kind === 'tail') {
+      tailServingKeys.add(servingKey)
+    } else {
+      preciseServingKeys.add(servingKey)
+    }
+    distinct.add(canonicalId)
+    if (kind === 'tail') return
+    // Qualified record id: a serving key already containing `/` is a full
+    // id and is used as-is (never double-prefixed); a bare key is qualified
+    // by the source that actually carries the record. Precise and basename
+    // evidence are tracked separately so precise evidence can win below.
+    const qualifiedId = servingKey.includes('/') ? servingKey : `${sourceId}/${servingKey}`
+    if (kind === 'precise') preciseQualifiedIds.add(qualifiedId)
+    else basenameQualifiedIds.add(qualifiedId)
+    const pairKey = sourceId + '\u0000' + servingKey
+    if (kind === 'precise') precisePairs.set(pairKey, { sourceId, servingKey })
+    else basenamePairs.set(pairKey, { sourceId, servingKey })
+  }
+  // (1) Exact serving key.
+  for (const { sourceId, entry } of index.servingKeyToSources.get(queryKey) ?? [])
+    consider(sourceId, queryKey, entry, 'precise')
+  // (2) Known provider source + complete remaining serving key.
+  for (let slash = queryKey.indexOf('/'); slash >= 0; slash = queryKey.indexOf('/', slash + 1)) {
+    const sourceId = queryKey.slice(0, slash)
+    const remainder = queryKey.slice(slash + 1)
+    if (!sourceId || !remainder || !isSafeMetadataKey(remainder)) continue
+    for (const record of index.servingKeyToSources.get(remainder) ?? []) {
+      if (record.sourceId === sourceId) consider(sourceId, remainder, record.entry, 'precise')
+    }
+  }
+  // (2b) One routing prefix + complete namespace-bearing serving key (exact
+  // tail). Indexed exact-key lookup of the remainder after the first `/`
+  // only; a bare remainder never qualifies, and no source iteration order
+  // can select a record from this tier.
+  const firstSlash = queryKey.indexOf('/')
+  if (firstSlash > 0) {
+    const remainder = queryKey.slice(firstSlash + 1)
+    if (remainder.includes('/') && isSafeMetadataKey(remainder)) {
+      for (const record of index.servingKeyToSources.get(remainder) ?? [])
+        consider(record.sourceId, remainder, record.entry, 'tail')
+    }
+  }
+  // (3) Namespace-guarded basename serving key.
+  if (queryBasename && isSafeMetadataKey(queryBasename)) {
+    for (const record of index.servingBasenameToSources.get(queryBasename) ?? []) {
+      if (record.servingKey === queryKey) continue
+      consider(record.sourceId, record.servingKey, record.entry, 'basename')
+    }
+  }
+  if (distinct.size === 0) return { status: 'none' }
+  if (distinct.size > 1) return { status: 'blocked' }
+  const canonicalId = [...distinct][0]
+  const canonicalEntry = models[canonicalId]
+  if (!canonicalEntry || typeof canonicalEntry !== 'object') return { status: 'blocked' }
+  // The variant lookup key is trustworthy only when unambiguous: precise
+  // (exact / known-source) evidence wins, then exact-tail evidence, then
+  // basename evidence only when it alone carries exactly one serving key.
+  // Callers fall back to the full query id when this stays undefined — the
+  // fail-closed variant lookup then still cannot substitute the base record.
+  const servingKey =
+    preciseServingKeys.size === 1
+      ? [...preciseServingKeys][0]
+      : preciseServingKeys.size === 0 && tailServingKeys.size === 1
+        ? [...tailServingKeys][0]
+        : preciseServingKeys.size === 0 && tailServingKeys.size === 0 && basenameServingKeys.size === 1
+          ? [...basenameServingKeys][0]
+          : undefined
+  // The qualified record id follows the same precedence: exactly one
+  // precise qualified record wins; basename-only evidence identifies a
+  // record only when it alone carries exactly one qualified id.
+  const servingQualifiedId =
+    preciseQualifiedIds.size === 1
+      ? [...preciseQualifiedIds][0]
+      : preciseQualifiedIds.size === 0 && basenameQualifiedIds.size === 1
+        ? [...basenameQualifiedIds][0]
+        : undefined
+  // Exact (source, key) pair: a single precise pair wins; basename-only
+  // evidence names a pair only when no precise pair exists and exactly one
+  // basename pair is present. Consumers use it verbatim or not at all.
+  const pair =
+    precisePairs.size === 1
+      ? [...precisePairs.values()][0]
+      : precisePairs.size === 0 && basenamePairs.size === 1
+        ? [...basenamePairs.values()][0]
+        : undefined
+  return {
+    status: 'confirmed',
+    resolution: {
+      entry: canonicalEntry as NormalizedModelMetadata,
+      canonicalId,
+      lab: labOf(canonicalId),
+      matchKind: 'explicit-canonical-model-id',
+      confirmed: true,
+      ...(servingKey ? { servingKey } : {}),
+      ...(servingQualifiedId ? { servingQualifiedId } : {}),
+      ...(pair ? { servingSourceId: pair.sourceId } : {})
+    }
+  }
+}
+
+/**
+ * Display-only exact provider record for a confirmed explicit serving alias:
+ * `snapshot.providers[resolution.servingSourceId].models[resolution.servingKey]`.
+ * Returns undefined unless the resolver proved both halves of the pair and
+ * the record exists; it never falls back to another source or key. The
+ * canonical lab is not consulted here, and strict/request/reference-serving
+ * resolution never reads the result.
+ */
+export function resolveExplicitServingRecord(
+  resolution: Pick<DisplayCanonicalResolution, 'servingSourceId' | 'servingKey'> | null | undefined,
+  snapshot: ModelMetadataSnapshot | null | undefined
+): ReferenceServingRecord | undefined {
+  const sourceId = resolution?.servingSourceId?.trim()
+  const servingKey = resolution?.servingKey?.trim()
+  if (!sourceId || !servingKey) return undefined
+  if (!isSafeMetadataKey(sourceId) || !isSafeMetadataKey(servingKey)) return undefined
+  const providers = (snapshot as { providers?: unknown } | null | undefined)?.providers
+  if (!providers || typeof providers !== 'object') return undefined
+  const provider = (providers as Record<string, unknown>)[sourceId]
+  if (!provider || typeof provider !== 'object') return undefined
+  const models = (provider as { models?: unknown }).models
+  if (!models || typeof models !== 'object') return undefined
+  const entry = (models as Record<string, unknown>)[servingKey]
+  if (!entry || typeof entry !== 'object') return undefined
+  return { servingKey, lab: sourceId, entry: entry as NormalizedProviderServingModel }
+}
+
+/**
+ * Final display-only fallback (unconfirmed): strip exactly one trailing
+ * `-` followed by pure ASCII letters, then look the stripped form up by
+ * exact canonical full id, else by unique canonical basename. Single step
+ * only: no recursion, no `:free`-style separators, no fuzzy matching. Shared
+ * resolution returns only the candidate entry/id (`confirmed=false`); the
+ * renderer display projection may show that entry's full reference facts
+ * (including its price, never as authoritative serving) but strict capability
+ * resolution, request identity, and aiCore must never read it. Never throws.
+ */
+function resolveCandidateCanonical(
+  queryKey: string,
+  snapshot: ModelMetadataSnapshot
+): DisplayCanonicalResolution | undefined {
+  const strippedMatch = /^(.+)-[A-Za-z]+$/.exec(queryKey)
+  if (!strippedMatch) return undefined
+  const stripped = strippedMatch[1].trim()
+  if (!stripped || !isSafeMetadataKey(stripped)) return undefined
+  const models = (snapshot as { models?: unknown }).models as Record<string, unknown> | undefined
+  if (!models || typeof models !== 'object') return undefined
+  const exact = models[stripped]
+  if (exact && typeof exact === 'object') {
+    return {
+      entry: exact as NormalizedModelMetadata,
+      canonicalId: stripped,
+      lab: labOf(stripped),
+      matchKind: 'candidate-suffix-stripped',
+      confirmed: false
+    }
+  }
+  const canonicalIndex = getCanonicalModelIndex(snapshot)
+  const basename = basenameOf(stripped)
+  const candidates = basename ? canonicalIndex?.basenameToIds.get(basename) : undefined
+  if (!candidates || candidates.length !== 1) return undefined
+  const canonicalId = candidates[0]
+  const entry = models[canonicalId]
+  if (!entry || typeof entry !== 'object') return undefined
+  return {
+    entry: entry as NormalizedModelMetadata,
+    canonicalId,
+    lab: labOf(canonicalId),
+    matchKind: 'candidate-suffix-stripped',
+    confirmed: false
+  }
+}
+
+/**
+ * Display-only canonical resolution for the Edit Model UI, in order:
+ * direct canonical contract (unchanged) -> explicit upstream
+ * `canonical_model_id` serving alias (exact serving key, known-source +
+ * complete remainder serving-key join, one-routing-prefix exact-tail
+ * identity evidence, then unique namespace-guarded namespaced-basename
+ * serving key; conflicting or unverifiable explicit evidence blocks all
+ * later paths) -> bounded official serving-ID name reverse association ->
+ * single-step suffix candidate (unconfirmed). The
+ * candidate never affects requests, aiCore, provider selection, reasoning
+ * request encoding, connection logos, or strict capability resolution.
  * Never throws.
  */
 export function resolveDisplayCanonicalModel(
   query: string | undefined | null,
   snapshot: ModelMetadataSnapshot | null | undefined
-): CanonicalModelResolution | undefined {
+): DisplayCanonicalResolution | undefined {
   try {
-    const direct = resolveCanonicalModel(query, snapshot)
-    if (direct) return direct
-    return resolveCanonicalViaOfficialServingId(query, snapshot)
+    if (typeof query !== 'string') return undefined
+    const queryKey = query.trim()
+    if (!queryKey || !isSafeMetadataKey(queryKey)) return undefined
+    if (!snapshot || typeof snapshot !== 'object') return undefined
+    const direct = resolveCanonicalModel(queryKey, snapshot)
+    if (direct) return { ...direct, matchKind: 'direct', confirmed: true }
+    const index = getDisplayReverseIndex(snapshot)
+    if (index) {
+      const explicit = resolveCanonicalViaExplicitServingAlias(queryKey, snapshot, index)
+      if (explicit.status === 'confirmed') return explicit.resolution
+      if (explicit.status === 'blocked') return undefined
+    }
+    const viaName = resolveCanonicalViaOfficialServingId(queryKey, snapshot)
+    if (viaName) return { ...viaName, matchKind: 'official-serving-name', confirmed: true }
+    return resolveCandidateCanonical(queryKey, snapshot)
   } catch {
     return undefined
   }

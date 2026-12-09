@@ -2,7 +2,6 @@ import { loggerService } from '@logger'
 import type { Model, Provider } from '@renderer/types'
 import {
   asSafeMetadataFailureReason,
-  isSafeMetadataKey,
   type ModelMetadataRefreshReason,
   type ModelMetadataSnapshot,
   type ModelMetadataStatus,
@@ -15,7 +14,6 @@ import {
   resolveProviderServingModel,
   resolveReferenceServingModel
 } from '@shared/modelMetadata'
-import { isSafeLogoSourceId } from '@shared/providerLogo'
 
 import { resolveExactProvider, setExactProviderResolver } from './exactProviderResolver'
 
@@ -281,15 +279,12 @@ export function resolveCanonicalModelEntry(
 }
 
 /**
- * Model-centric reference serving record for Edit Model display only.
- *
- * Resolves display canonical first (direct canonical contract, then the
- * bounded official serving-ID reverse association), then the reference
- * serving entry inside `snapshot.providers[canonicalLab]` via
- * `resolveReferenceServingModel`. Never reads the user's provider/API host,
- * editable name/group, and never affects requests. Returns undefined when
- * canonical is unknown or the reference lookup is ambiguous/missing.
- * Never throws.
+ * Strict canonical-lab reference serving record for a confirmed display
+ * canonical. Display only and canonical-lab only: unlike the full display
+ * projection (`getModelMetadataForDisplay`), it never selects an exact
+ * foreign-source record. Candidates (unconfirmed) yield undefined.
+ * Never reads the user's provider/API host, editable name/group, and never
+ * affects requests. Never throws.
  */
 export function resolveReferenceServingForModel(
   model: Model | undefined | null,
@@ -300,8 +295,13 @@ export function resolveReferenceServingForModel(
     const snapshotToUse = current ?? snapshot
     if (!snapshotToUse) return undefined
     const resolved = resolveDisplayCanonicalModel(model.id, snapshotToUse)
-    if (!resolved) return undefined
-    return resolveReferenceServingModel(resolved.canonicalId, snapshotToUse, resolved.entry.name)
+    if (!resolved || !resolved.confirmed) return undefined
+    return resolveReferenceServingModel(
+      resolved.canonicalId,
+      snapshotToUse,
+      resolved.entry.name,
+      resolved.matchKind === 'explicit-canonical-model-id' ? (resolved.servingKey ?? model.id) : undefined
+    )
   } catch {
     return undefined
   }
@@ -349,28 +349,6 @@ export function resolveServingEffortForModel(
 }
 
 /**
- * Canonical lab (model-brand logo key) for a user/proxy model id. Returns
- * the canonical id prefix (e.g. `moonshotai` for `moonshotai/kimi-k3`) only
- * when canonical resolution succeeds and the lab is a safe logo key;
- * otherwise null — the caller must use the generic model fallback, never
- * the proxy connection logo. Never throws.
- */
-export function resolveCanonicalModelLogoSource(
-  model: Model | undefined | null,
-  current: ModelMetadataSnapshot | null = snapshot
-): string | null {
-  try {
-    if (!model || typeof model.id !== 'string') return null
-    const lab = resolveCanonicalModel(model.id, current)?.lab
-    if (!lab || !isSafeLogoSourceId(lab)) return null
-    if (!isSafeMetadataKey(lab)) return null
-    return lab
-  } catch {
-    return null
-  }
-}
-
-/**
  * Initialize the in-memory registry during normal store boot. Never throws
  * and never blocks readiness: failures (missing preload surface, IPC errors,
  * malformed snapshots) leave the registry empty, which every consumer treats
@@ -378,8 +356,10 @@ export function resolveCanonicalModelLogoSource(
  *
  * Status transitions (all notified to `useSyncExternalStore` subscribers, so
  * an open Edit Model popup re-renders when the async round completes):
- * - Main-reported `ready`/`unavailable` are adopted as-is (single source of
- *   truth; reasons stay sanitized).
+ * - Main-reported `ready` with a cached snapshot: adopt it immediately for
+ *   warm rendering, then make one `getSnapshot({ waitForStaleRefresh: true })`
+ *   call that joins Main's TTL-owned, deduped refresh and returns the settled
+ *   snapshot. No renderer clock, polling, push, or forced refresh.
  * - Main-reported `loading` with an empty snapshot read means this one-shot
  *   read caught Main still loading: converge with one bounded, awaited
  *   refresh + re-read round (existing `refresh` path, no polling, no push
@@ -406,24 +386,39 @@ export function initModelMetadataRegistry(): Promise<ModelMetadataSnapshot | nul
       // Prefer the reactive Main status when the surface exposes it; the
       // shared parser keeps the IPC boundary defensive.
       let mainInFlight = false
+      let warmCache = false
       if (typeof surface.getStatus === 'function') {
         try {
           const reported: unknown = await surface.getStatus()
           const parsedStatus = parseModelMetadataStatus(reported)
           if (parsedStatus) {
+            // A cached snapshot may be stale: Main refreshes it in the
+            // background after this read. Adopt it now, then converge once.
             if (parsedStatus.snapshot) {
               setStatusFromSnapshot(parsedStatus.snapshot)
-              return snapshot
-            }
-            if (parsedStatus.kind === 'unavailable' && !snapshot) {
+              warmCache = true
+            } else if (parsedStatus.kind === 'unavailable' && !snapshot) {
               setStatus(parsedStatus)
               return null
+            } else {
+              mainInFlight = parsedStatus.kind === 'loading'
             }
-            mainInFlight = parsedStatus.kind === 'loading'
           }
         } catch {
           // Fall through to the compatible snapshot read below.
         }
+      }
+      if (warmCache) {
+        // The cached snapshot is already rendered. One join on the existing
+        // getSnapshot surface lets Main decide TTL/dedupe and return the
+        // settled snapshot; never force a refresh or run a renderer clock.
+        try {
+          const joined = parseModelMetadataSnapshot(await surface.getSnapshot({ waitForStaleRefresh: true }))
+          if (joined) setStatusFromSnapshot(joined)
+        } catch (error) {
+          logger.warn('model metadata stale-refresh join failed; keeping cached snapshot', error as Error)
+        }
+        return snapshot
       }
       const received: unknown = await surface.getSnapshot()
       // The snapshot crosses IPC: validate with the shared schema. Malformed

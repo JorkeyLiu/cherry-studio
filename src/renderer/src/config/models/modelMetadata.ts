@@ -2,7 +2,6 @@ import {
   getModelMetadataSnapshot,
   resolveCanonicalModelEntry,
   resolveProviderForMetadata,
-  resolveReferenceServingForModel,
   resolveServingEffortForModel,
   resolveServingModelForModel
 } from '@renderer/services/modelMetadata'
@@ -12,7 +11,8 @@ import {
   type NormalizedModelMetadata,
   type NormalizedProviderServingModel,
   resolveDisplayCanonicalModel,
-  resolveReferenceServingModel
+  resolveExplicitServingRecord,
+  resolveReferenceServingRecord
 } from '@shared/modelMetadata'
 
 /**
@@ -77,16 +77,6 @@ export function getServingModelEntry(
   return resolveServingModelForModel(model, provider === undefined ? undefined : provider)
 }
 
-/**
- * Model-centric reference serving entry for Edit Model display: the serving
- * record inside `snapshot.providers[canonicalLab]` resolved after canonical,
- * independent of the user's provider/API host. Returns undefined when
- * canonical is unknown or the reference lookup misses. Never affects requests.
- */
-export function getReferenceServingEntry(model: Model | undefined | null): NormalizedProviderServingModel | undefined {
-  return resolveReferenceServingForModel(model)
-}
-
 export interface ModelMetadataDisplaySources {
   /** Canonical entry from models.json (lab standard facts). */
   canonical?: NormalizedModelMetadata
@@ -105,19 +95,60 @@ export interface ModelMetadataDisplaySources {
   }
   /** Which source contributed at least one field to the effective view. */
   source: 'canonical' | 'mixed' | 'none'
+  /**
+   * Canonical lab (id prefix) from the same display resolution that produced
+   * `effective`. Absent on a miss; callers still validate it as a logo key.
+   * Display identifier only; never request identity.
+   */
+  lab?: string
+  /**
+   * Confirmed display canonical id (direct / explicit serving alias /
+   * official name association). Display identifier only; never request
+   * identity. Absent for candidates and misses.
+   */
+  matchedCanonicalId?: string
+  /**
+   * Unconfirmed single-step suffix candidate id. Its canonical entry and
+   * canonical-lab reference facts (capabilities, limits, dates, and the
+   * selected reference record's full price) feed this same display
+   * projection — popup and model list share it — but strict capability
+   * resolvers, request identity, and `resolveReferenceServingForModel`
+   * never read it.
+   */
+  candidateCanonicalId?: string
+  /**
+   * Model ID for the unified Model ID row: identifies the record that
+   * supplied the displayed reference facts. Precedence: the selected
+   * canonical-lab reference record qualified as `<lab>/<servingKey>`
+   * (serving key as-is when it already contains `/`), else the explicit
+   * evidence record's source-qualified id (`servingQualifiedId`) when no
+   * reference record was selected, else the resolved canonical/candidate id.
+   * The row never pairs one record's id with another record's price/limits.
+   * Display identifier only; never request identity.
+   */
+  referenceModelId?: string
 }
 
 /**
- * Model-centric display metadata for the Edit Model UI: display canonical
- * resolves first (direct canonical contract unchanged, then the bounded
- * official serving-ID reverse association for differing serving IDs such as
- * `deepseek-flash`), then a display-only reference serving entry resolves
- * inside `snapshot.providers[canonicalLab]` only — never from the user's
- * provider/API host and never from the editable name/group. Reference serving
- * fields win, canonical fills only missing fields; the two sources stay
- * distinct and never gate or rewrite requests. The request `Model.id` is
- * never rewritten. The optional `provider` argument remains for call-site
- * compatibility but never controls the result.
+ * Model-centric display metadata: display canonical resolves first (direct
+ * canonical contract unchanged, then explicit upstream
+ * `canonical_model_id` serving alias via exact / known-source+remainder /
+ * one-routing-prefix exact-tail / namespace-guarded serving keys, then the
+ * bounded official serving-ID
+ * reverse association for differing serving IDs such as `deepseek-flash`;
+ * a single-step stripped-suffix candidate resolves last), then a
+ * display-only reference serving entry resolves inside
+ * `snapshot.providers[canonicalLab]` only — never from the user's
+ * provider/API host and never from the editable name/group. Confirmed and
+ * candidate results share this one projection (Edit Model popup, manage
+ * list icons/modalities via `effective`), including the selected reference
+ * record's full price; the candidate-only safeguard is that the result
+ * stays unconfirmed for strict/request lanes. When the selected reference
+ * record carries no cost, no price is borrowed from any other record.
+ * Reference serving fields win, canonical fills only missing fields; the
+ * two sources stay distinct and never gate or rewrite requests. The
+ * request `Model.id` is never rewritten. The optional `provider` argument
+ * remains for call-site compatibility but never controls the result.
  */
 export function getModelMetadataForDisplay(
   model: Model | undefined | null,
@@ -128,10 +159,51 @@ export function getModelMetadataForDisplay(
   const snapshot = getModelMetadataSnapshot()
   const resolved = resolveDisplayCanonicalModel(model.id, snapshot)
   if (!resolved) return { source: 'none' }
+  // Candidate (unconfirmed suffix inference): same display projection as a
+  // confirmed result — canonical facts plus canonical-lab reference
+  // capabilities/specs/limits and that record's full price — except the
+  // result stays unconfirmed, so strict capability resolvers and the
+  // authoritative serving lookup stay unaffected.
+  const isCandidate = !resolved.confirmed
   const canonical = resolved.entry
-  const serving = resolveReferenceServingModel(resolved.canonicalId, snapshot, canonical.name)
+  // Confirmed explicit alias with a proven (source, serving key) pair: that
+  // exact provider record is the effective reference for display (Model ID
+  // row, name, price, limits). The canonical lab still supplies branding and
+  // any missing canonical facts. Strict/request/reference-serving resolution
+  // never reads this selection.
+  const explicitRecord =
+    !isCandidate && resolved.matchKind === 'explicit-canonical-model-id'
+      ? resolveExplicitServingRecord(resolved, snapshot)
+      : undefined
+  const servingRecord =
+    explicitRecord ??
+    resolveReferenceServingRecord(
+      resolved.canonicalId,
+      snapshot,
+      canonical.name,
+      !isCandidate && resolved.matchKind === 'explicit-canonical-model-id'
+        ? (resolved.servingKey ?? model.id)
+        : undefined
+    )
+  const serving = servingRecord?.entry
+  const qualifiedServingId = servingRecord
+    ? servingRecord.servingKey.includes('/')
+      ? servingRecord.servingKey
+      : `${servingRecord.lab}/${servingRecord.servingKey}`
+    : undefined
+  const referenceModelId = qualifiedServingId ?? resolved.servingQualifiedId ?? resolved.canonicalId
+  const idFields = isCandidate
+    ? { candidateCanonicalId: resolved.canonicalId, referenceModelId }
+    : { matchedCanonicalId: resolved.canonicalId, referenceModelId }
   if (!serving) {
-    return { canonical, serving, effective: canonical as ModelMetadataDisplaySources['effective'], source: 'canonical' }
+    return {
+      canonical,
+      serving,
+      effective: canonical as ModelMetadataDisplaySources['effective'],
+      source: 'canonical',
+      lab: resolved.lab,
+      ...idFields
+    }
   }
   // Both present: canonical-lab reference serving wins, canonical fills gaps.
   // Cost, limits, and effort can appear from the reference entry;
@@ -180,7 +252,7 @@ export function getModelMetadataForDisplay(
     serving.cost !== undefined ||
     serving.effort !== undefined
   const source: ModelMetadataDisplaySources['source'] = hasServingField ? 'mixed' : 'canonical'
-  return { serving, canonical, effective: eff, source }
+  return { serving, canonical, effective: eff, source, lab: resolved.lab, ...idFields }
 }
 
 /**

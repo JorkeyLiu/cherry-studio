@@ -15,8 +15,10 @@ import {
   resolveCanonicalModel,
   resolveCanonicalViaOfficialServingId,
   resolveDisplayCanonicalModel,
+  resolveExplicitServingRecord,
   resolveProviderServingModel,
   resolveReferenceServingModel,
+  resolveReferenceServingRecord,
   toModelMetadataStatus
 } from '../modelMetadata'
 
@@ -1220,5 +1222,369 @@ describe('resolveCanonicalViaOfficialServingId — display-only reverse associat
     expect(resolveDisplayCanonicalModel('case-model', snapshot)?.canonicalId).toBe('lab-a/case-model')
     // Direct canonical resolution itself is unchanged by the reverse path.
     expect(resolveCanonicalModel('lab-a/case-model', snapshot)?.canonicalId).toBe('lab-a/case-model')
+  })
+})
+
+describe('explicit canonical_model_id serving alias + suffix candidate (display only)', () => {
+  function museSnapshot(): ModelMetadataSnapshot {
+    return {
+      source: 'models.dev',
+      fetchedAt: 1,
+      models: {
+        'meta/muse-ember-1.1': {
+          id: 'meta/muse-ember-1.1',
+          name: 'Muse Ember 1.1',
+          modalities: { input: ['text', 'image'], output: ['text'] },
+          toolCall: true,
+          reasoning: true,
+          limits: { context: 100000 }
+        },
+        'meta/muse-spark-1.3': {
+          id: 'meta/muse-spark-1.3',
+          name: 'Muse Spark 1.3',
+          modalities: { input: ['text'], output: ['text'] },
+          limits: { context: 200000 }
+        },
+        'meta/muse-other': {
+          id: 'meta/muse-other',
+          name: 'Muse Other',
+          modalities: { input: ['text'], output: ['text'] }
+        },
+        'deepseek/deepseek-v4.1-flash': {
+          id: 'deepseek/deepseek-v4.1-flash',
+          name: 'DeepSeek V4.1 Flash',
+          modalities: { input: ['text', 'image'], output: ['text'] },
+          toolCall: true
+        }
+      },
+      providers: {
+        kilo: {
+          api: 'https://kilo.example/v1',
+          name: 'Kilo',
+          models: {
+            'meta/muse-ember-1.1:free': {
+              id: 'meta/muse-ember-1.1:free',
+              name: 'Meta: Muse Ember 1.1 (free)',
+              canonicalModelId: 'meta/muse-ember-1.1',
+              cost: { input: 0, output: 0 }
+            }
+          }
+        },
+        meta: {
+          api: 'https://api.meta.example/v1',
+          name: 'Meta',
+          models: {
+            'muse-ember-1.1': { id: 'muse-ember-1.1', name: 'Muse Ember 1.1', cost: { input: 9, output: 9 } },
+            'muse-spark-1.3-contributor': {
+              id: 'muse-spark-1.3-contributor',
+              name: 'Muse Spark 1.3 Contributor',
+              canonicalModelId: 'meta/muse-spark-1.3',
+              cost: { input: 0, output: 0 }
+            },
+            'muse-spark-1.3': { id: 'muse-spark-1.3', name: 'Muse Spark 1.3', cost: { input: 5, output: 5 } }
+          }
+        },
+        openrouter: {
+          api: 'https://openrouter.example/v1',
+          name: 'OpenRouter',
+          models: {
+            // No canonical_model_id published here: ignored, never blocking.
+            'meta/muse-spark-1.3-contributor': {
+              id: 'meta/muse-spark-1.3-contributor',
+              name: 'Muse Spark 1.3 Contributor'
+            }
+          }
+        }
+      }
+    }
+  }
+
+  it('normalizes canonical_model_id verbatim and fail-soft on bad optional values', () => {
+    const normalized = normalizeProviderSourcesPayload({
+      kilo: {
+        api: 'https://kilo.example/v1',
+        name: 'Kilo',
+        models: {
+          'meta/muse-ember-1.1:free': {
+            id: 'x',
+            name: 'Free',
+            canonical_model_id: 'meta/muse-ember-1.1',
+            cost: { input: 0 }
+          },
+          good2: { id: 'good2', name: 'Two', canonical_model_id: ' meta/muse-spark-1.3 ' },
+          badnum: { id: 'badnum', name: 'Bad', canonical_model_id: 42, cost: { input: 1 } },
+          badempty: { id: 'badempty', name: 'Bad', canonical_model_id: '   ', cost: { input: 1 } },
+          badproto: { id: 'badproto', name: 'Bad', canonical_model_id: '__proto__', cost: { input: 1 } }
+        }
+      }
+    })
+    expect(normalized?.kilo.models?.['meta/muse-ember-1.1:free'].canonicalModelId).toBe('meta/muse-ember-1.1')
+    expect(normalized?.kilo.models?.good2.canonicalModelId).toBe('meta/muse-spark-1.3')
+    // Bad optional values stay undefined; the records themselves survive.
+    expect(normalized?.kilo.models?.badnum.canonicalModelId).toBeUndefined()
+    expect(normalized?.kilo.models?.badnum.cost).toEqual({ input: 1 })
+    expect(normalized?.kilo.models?.badempty.canonicalModelId).toBeUndefined()
+    expect(normalized?.kilo.models?.badproto.canonicalModelId).toBeUndefined()
+    // Old-cache records without the field remain readable through the snapshot parser.
+    const legacy = parseModelMetadataSnapshot({
+      source: 'models.dev',
+      fetchedAt: 1,
+      models: {},
+      providers: { kilo: { api: 'https://k.example', name: 'K', models: { a: { id: 'a', name: 'A' } } } }
+    })
+    expect(legacy?.providers.kilo.models?.a.name).toBe('A')
+    expect(legacy?.providers.kilo.models?.a.canonicalModelId).toBeUndefined()
+    const withField = parseModelMetadataSnapshot({
+      source: 'models.dev',
+      fetchedAt: 1,
+      models: {},
+      providers: {
+        kilo: { api: 'https://k.example', name: 'K', models: { a: { canonicalModelId: 'meta/muse-ember-1.1' } } }
+      }
+    })
+    expect(withField?.providers.kilo.models?.a.canonicalModelId).toBe('meta/muse-ember-1.1')
+  })
+
+  it('resolves bare muse-ember-1.1:free via the namespaced serving key basename + explicit mapping', () => {
+    const snapshot = museSnapshot()
+    expect(resolveCanonicalModel('muse-ember-1.1:free', snapshot)).toBeUndefined()
+    const bare = resolveDisplayCanonicalModel('muse-ember-1.1:free', snapshot)
+    expect(bare?.canonicalId).toBe('meta/muse-ember-1.1')
+    expect(bare?.confirmed).toBe(true)
+    expect(bare?.matchKind).toBe('explicit-canonical-model-id')
+    const namespaced = resolveDisplayCanonicalModel('meta/muse-ember-1.1:free', snapshot)
+    expect(namespaced?.canonicalId).toBe('meta/muse-ember-1.1')
+    expect(namespaced?.confirmed).toBe(true)
+  })
+
+  it('confirms canonical identity from a foreign-source exact tail without qualifying a record', () => {
+    const snapshot = museSnapshot()
+    for (const query of ['openrouter/meta/muse-ember-1.1:free', 'some-wrapper/meta/muse-ember-1.1:free']) {
+      const resolved = resolveDisplayCanonicalModel(query, snapshot)
+      expect(resolved?.canonicalId).toBe('meta/muse-ember-1.1')
+      expect(resolved?.confirmed).toBe(true)
+      expect(resolved?.matchKind).toBe('explicit-canonical-model-id')
+      expect(resolved?.servingKey).toBe('meta/muse-ember-1.1:free')
+      expect(resolved?.servingSourceId).toBeUndefined()
+      expect(resolved?.servingQualifiedId).toBeUndefined()
+      expect(resolveExplicitServingRecord(resolved, snapshot)).toBeUndefined()
+      expect(resolveCanonicalModel(query, snapshot)).toBeUndefined()
+    }
+    expect(resolveDisplayCanonicalModel('wronglab/muse-ember-1.1:free', snapshot)).toBeUndefined()
+  })
+
+  it('prefers a source-qualified tail record and blocks conflicting tail claims', () => {
+    const snapshot = museSnapshot()
+    snapshot.providers.openrouter.models!['meta/muse-ember-1.1:free'] = {
+      id: 'meta/muse-ember-1.1:free',
+      canonicalModelId: 'meta/muse-ember-1.1',
+      cost: { input: 42, output: 42 }
+    }
+    const qualified = resolveDisplayCanonicalModel('openrouter/meta/muse-ember-1.1:free', snapshot)
+    expect(qualified?.servingSourceId).toBe('openrouter')
+    expect(resolveExplicitServingRecord(qualified, snapshot)?.entry.cost).toEqual({ input: 42, output: 42 })
+    const unqualified = resolveDisplayCanonicalModel('unknown-wrapper/meta/muse-ember-1.1:free', snapshot)
+    expect(unqualified?.canonicalId).toBe('meta/muse-ember-1.1')
+    expect(unqualified?.servingSourceId).toBeUndefined()
+    expect(resolveExplicitServingRecord(unqualified, snapshot)).toBeUndefined()
+    const conflict = museSnapshot()
+    conflict.providers.openrouter.models!['meta/muse-ember-1.1:free'] = {
+      id: 'meta/muse-ember-1.1:free',
+      canonicalModelId: 'meta/muse-spark-1.3'
+    }
+    expect(resolveDisplayCanonicalModel('openrouter/meta/muse-ember-1.1:free', conflict)).toBeUndefined()
+    expect(resolveDisplayCanonicalModel('unknown-wrapper/meta/muse-ember-1.1:free', conflict)).toBeUndefined()
+  })
+
+  it('resolves bare muse-spark-1.3-contributor via its explicit mapping (missing fields elsewhere do not block)', () => {
+    const resolved = resolveDisplayCanonicalModel('muse-spark-1.3-contributor', museSnapshot())
+    expect(resolved?.canonicalId).toBe('meta/muse-spark-1.3')
+    expect(resolved?.confirmed).toBe(true)
+    expect(resolved?.matchKind).toBe('explicit-canonical-model-id')
+  })
+
+  it('resolves source-prefixed contributor via known-source + complete remainder serving key', () => {
+    const snapshot = museSnapshot()
+    snapshot.providers['opencode-go'] = {
+      api: 'https://opencode-go.example/v1',
+      name: 'OpenCode Go',
+      models: {
+        'muse-spark-1.3-contributor': {
+          id: 'muse-spark-1.3-contributor',
+          name: 'Muse Spark 1.3 Contributor',
+          canonicalModelId: 'meta/muse-spark-1.3',
+          cost: { input: 111, output: 111 }
+        }
+      }
+    }
+    const resolved = resolveDisplayCanonicalModel('opencode-go/muse-spark-1.3-contributor', snapshot)
+    expect(resolved?.canonicalId).toBe('meta/muse-spark-1.3')
+    expect(resolved?.confirmed).toBe(true)
+    expect(resolved?.matchKind).toBe('explicit-canonical-model-id')
+    // The complete remainder (not an arbitrarily split query) is the variant key.
+    expect(resolved?.servingKey).toBe('muse-spark-1.3-contributor')
+    // Precise known-source evidence identifies the evidence record itself,
+    // even though basename evidence also reaches the meta-lab record.
+    expect(resolved?.servingQualifiedId).toBe('opencode-go/muse-spark-1.3-contributor')
+    expect(resolved?.servingSourceId).toBe('opencode-go')
+    expect(resolveCanonicalModel('opencode-go/muse-spark-1.3-contributor', snapshot)).toBeUndefined()
+    // Exact (source, key) pair selects the opencode-go record for display.
+    const explicit = resolveExplicitServingRecord(resolved, snapshot)
+    expect(explicit?.lab).toBe('opencode-go')
+    expect(explicit?.servingKey).toBe('muse-spark-1.3-contributor')
+    expect(explicit?.entry.cost).toEqual({ input: 111, output: 111 })
+    // The strict reference-serving resolver is unchanged: the meta-lab own
+    // record (0), never the base price (5).
+    const serving = resolveReferenceServingModel(
+      resolved!.canonicalId,
+      snapshot,
+      resolved!.entry.name,
+      resolved!.servingKey
+    )
+    expect(serving?.cost).toEqual({ input: 0, output: 0 })
+    const servingRecord = resolveReferenceServingRecord(
+      resolved!.canonicalId,
+      snapshot,
+      resolved!.entry.name,
+      resolved!.servingKey
+    )
+    expect(servingRecord?.servingKey).toBe('muse-spark-1.3-contributor')
+    expect(servingRecord?.lab).toBe('meta')
+    expect(servingRecord?.entry.cost).toEqual({ input: 0, output: 0 })
+    // A forged/unknown source prefix must not confirm: it can only reach
+    // the unconfirmed suffix candidate, never the explicit mapping.
+    const forged = resolveDisplayCanonicalModel('forged-source/muse-spark-1.3-contributor', snapshot)
+    expect(forged?.canonicalId).toBe('meta/muse-spark-1.3')
+    expect(forged?.confirmed).toBe(false)
+    expect(forged?.matchKind).toBe('candidate-suffix-stripped')
+  })
+
+  it('fails closed when exact serving key and known-source join name conflicting canonicals', () => {
+    const snapshot: ModelMetadataSnapshot = {
+      source: 'models.dev',
+      fetchedAt: 1,
+      models: {
+        'meta/a-model': { id: 'meta/a-model', modalities: { input: ['text'], output: ['text'] } },
+        'meta/b-model': { id: 'meta/b-model', modalities: { input: ['text'], output: ['text'] } }
+      },
+      providers: {
+        src: {
+          api: 'https://src.example',
+          name: 'Src',
+          models: { 'x-contributor': { id: 'x-contributor', canonicalModelId: 'meta/a-model' } }
+        },
+        other: {
+          api: 'https://other.example',
+          name: 'Other',
+          models: { 'src/x-contributor': { id: 'src/x-contributor', canonicalModelId: 'meta/b-model' } }
+        }
+      }
+    }
+    expect(resolveDisplayCanonicalModel('src/x-contributor', snapshot)).toBeUndefined()
+  })
+
+  it('keeps direct canonical precedence over explicit serving evidence', () => {
+    const snapshot = museSnapshot()
+    snapshot.providers.kilo.models!['meta/muse-ember-1.1'] = {
+      id: 'meta/muse-ember-1.1',
+      canonicalModelId: 'meta/muse-other'
+    }
+    const resolved = resolveDisplayCanonicalModel('meta/muse-ember-1.1', snapshot)
+    expect(resolved?.canonicalId).toBe('meta/muse-ember-1.1')
+    expect(resolved?.matchKind).toBe('direct')
+  })
+
+  it('fails closed on conflicting explicit mappings and never falls back to a suffix candidate', () => {
+    const snapshot: ModelMetadataSnapshot = {
+      source: 'models.dev',
+      fetchedAt: 1,
+      models: {
+        'meta/x-model': { id: 'meta/x-model', modalities: { input: ['text'], output: ['text'] } },
+        'meta/a-model': { id: 'meta/a-model', modalities: { input: ['text'], output: ['text'] } },
+        'meta/b-model': { id: 'meta/b-model', modalities: { input: ['text'], output: ['text'] } }
+      },
+      providers: {
+        p1: {
+          api: 'https://p1.example',
+          name: 'P1',
+          models: { 'x-model-contributor': { id: 'x-model-contributor', canonicalModelId: 'meta/a-model' } }
+        },
+        p2: {
+          api: 'https://p2.example',
+          name: 'P2',
+          models: { 'x-model-contributor': { id: 'x-model-contributor', canonicalModelId: 'meta/b-model' } }
+        }
+      }
+    }
+    // Stripping -contributor would yield candidate meta/x-model; explicit conflict must block it.
+    expect(resolveDisplayCanonicalModel('x-model-contributor', snapshot)).toBeUndefined()
+  })
+
+  it('fails closed when the explicit mapping does not verify against canonical models', () => {
+    const snapshot = museSnapshot()
+    snapshot.providers.kilo.models!['meta/muse-ember-1.1:free'].canonicalModelId = 'meta/not-in-catalog'
+    expect(resolveDisplayCanonicalModel('muse-ember-1.1:free', snapshot)).toBeUndefined()
+  })
+
+  it('does not strip :free or other separators to invent a confirmation', () => {
+    const snapshot: ModelMetadataSnapshot = {
+      source: 'models.dev',
+      fetchedAt: 1,
+      models: {
+        'meta/muse-ember-1.1': { id: 'meta/muse-ember-1.1', modalities: { input: ['text'], output: ['text'] } }
+      },
+      providers: {}
+    }
+    expect(resolveDisplayCanonicalModel('muse-ember-1.1:free', snapshot)).toBeUndefined()
+  })
+
+  it('yields only an unconfirmed candidate for deepseek-v4.1-flash-eco (single-step suffix strip)', () => {
+    const snapshot = museSnapshot()
+    const candidate = resolveDisplayCanonicalModel('deepseek-v4.1-flash-eco', snapshot)
+    expect(candidate?.canonicalId).toBe('deepseek/deepseek-v4.1-flash')
+    expect(candidate?.confirmed).toBe(false)
+    expect(candidate?.matchKind).toBe('candidate-suffix-stripped')
+    // Namespaced form resolves by exact stripped full id.
+    expect(resolveDisplayCanonicalModel('deepseek/deepseek-v4.1-flash-eco', snapshot)?.canonicalId).toBe(
+      'deepseek/deepseek-v4.1-flash'
+    )
+    // Direct strict matching is untouched by the candidate.
+    expect(resolveCanonicalModel('deepseek-v4.1-flash-eco', snapshot)).toBeUndefined()
+    // Single step only: stripping again would be required here, so no candidate.
+    expect(resolveDisplayCanonicalModel('deepseek-v4.1-flash-eco-extra', snapshot)).toBeUndefined()
+  })
+
+  it('fails closed when the stripped basename is ambiguous, and ignores non-letter suffixes', () => {
+    const snapshot: ModelMetadataSnapshot = {
+      source: 'models.dev',
+      fetchedAt: 1,
+      models: {
+        'lab-a/model-x': { id: 'lab-a/model-x', modalities: { input: ['text'], output: ['text'] } },
+        'lab-b/model-x': { id: 'lab-b/model-x', modalities: { input: ['text'], output: ['text'] } }
+      },
+      providers: {}
+    }
+    expect(resolveDisplayCanonicalModel('model-x-eco', snapshot)).toBeUndefined()
+    expect(resolveDisplayCanonicalModel('model-x-eco2', museSnapshot())).toBeUndefined()
+  })
+
+  it('prefers the variant own canonical-lab record and never relabels the base record', () => {
+    const snapshot = museSnapshot()
+    const contributor = resolveReferenceServingModel(
+      'meta/muse-spark-1.3',
+      snapshot,
+      'Muse Spark 1.3',
+      'muse-spark-1.3-contributor'
+    )
+    expect(contributor?.cost).toEqual({ input: 0, output: 0 })
+    // Free variant has no record inside the canonical (meta) lab: no base price may be substituted.
+    expect(
+      resolveReferenceServingModel('meta/muse-ember-1.1', snapshot, 'Muse Ember 1.1', 'muse-ember-1.1:free')
+    ).toBeUndefined()
+    // Without a variant id the established (a)-(d) reference lookup is unchanged.
+    expect(resolveReferenceServingModel('meta/muse-spark-1.3', snapshot, 'Muse Spark 1.3')?.cost).toEqual({
+      input: 5,
+      output: 5
+    })
   })
 })

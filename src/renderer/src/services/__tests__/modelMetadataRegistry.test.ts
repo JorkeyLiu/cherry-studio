@@ -1,4 +1,5 @@
 import type { Model, Provider } from '@renderer/types'
+import { act, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@logger', () => ({
@@ -14,7 +15,6 @@ import {
   normalizeApiUrl,
   refreshModelMetadataRegistry,
   resolveCanonicalModelEntry,
-  resolveCanonicalModelLogoSource,
   resolveMetadataSource,
   resolveProviderForMetadata,
   setMetadataProviderResolver,
@@ -274,21 +274,6 @@ describe('resolveCanonicalModelEntry — canonical identity, no provider attribu
   })
 })
 
-describe('resolveCanonicalModelLogoSource — model-brand logo key', () => {
-  it('returns the canonical lab independent of the serving proxy', () => {
-    expect(resolveCanonicalModelLogoSource(makeModel('kimi-k3', 'proxy-1'), SNAPSHOT)).toBe('moonshotai')
-    expect(resolveCanonicalModelLogoSource(makeModel('alibaba/kimi-k3', 'proxy-1'), SNAPSHOT)).toBe('moonshotai')
-    expect(resolveCanonicalModelLogoSource(makeModel('openai/gpt-5-mini', 'o'), SNAPSHOT)).toBe('openai')
-  })
-
-  it('returns null for unknown/ambiguous/malformed ids (generic fallback, never proxy logo)', () => {
-    expect(resolveCanonicalModelLogoSource(makeModel('custom-unknown-1', 'proxy-1'), SNAPSHOT)).toBeNull()
-    expect(resolveCanonicalModelLogoSource(makeModel('', 'proxy-1'), SNAPSHOT)).toBeNull()
-    expect(resolveCanonicalModelLogoSource(undefined, SNAPSHOT)).toBeNull()
-    expect(resolveCanonicalModelLogoSource(makeModel('kimi-k3', 'proxy-1'), null)).toBeNull()
-  })
-})
-
 describe('resolveProviderForMetadata — injected accessor, exact match only', () => {
   const provider = makeProvider({ id: 'a', type: 'anthropic' })
 
@@ -531,6 +516,141 @@ describe('initModelMetadataRegistry — boot never blocks', () => {
       setModelMetadataSnapshotForTests(null)
       await expect(initModelMetadataRegistry()).resolves.toBeNull()
       expect(resolveCanonicalModelEntry('kimi-k3')).toBeUndefined()
+    } finally {
+      delete (window as any).api.modelMetadata
+      setModelMetadataSnapshotForTests(null)
+    }
+  })
+})
+
+describe('initModelMetadataRegistry — warm cache joins Main-owned stale refresh', () => {
+  const STALE_SNAPSHOT: ModelMetadataSnapshot = {
+    ...SNAPSHOT,
+    fetchedAt: 1_000_000
+  }
+  const FRESH_SNAPSHOT: ModelMetadataSnapshot = {
+    ...SNAPSHOT,
+    fetchedAt: 1_000_001,
+    models: {
+      ...SNAPSHOT.models,
+      'meta/muse-ember-1.1': {
+        id: 'meta/muse-ember-1.1',
+        name: 'Muse Ember 1.1',
+        modalities: { input: ['text'], output: ['text'] }
+      }
+    },
+    providers: {
+      ...SNAPSHOT.providers,
+      openrouter: { api: '', name: 'OpenRouter' }
+    }
+  }
+
+  it('renders a warm cache without calling forced refresh', async () => {
+    const getSnapshot = vi.fn(async () => STALE_SNAPSHOT)
+    const getStatus = vi.fn(async () => ({ kind: 'ready' as const, snapshot: STALE_SNAPSHOT }))
+    const refresh = vi.fn()
+    ;(window as any).api = { ...(window as any).api, modelMetadata: { getSnapshot, getStatus, refresh } }
+
+    try {
+      setModelMetadataSnapshotForTests(null)
+      await expect(initModelMetadataRegistry()).resolves.toEqual(STALE_SNAPSHOT)
+      expect(getModelMetadataStatus().snapshot).toEqual(STALE_SNAPSHOT)
+      expect(getStatus).toHaveBeenCalledTimes(1)
+      expect(getSnapshot).toHaveBeenCalledTimes(1)
+      expect(getSnapshot).toHaveBeenCalledWith({ waitForStaleRefresh: true })
+      expect(refresh).not.toHaveBeenCalled()
+    } finally {
+      delete (window as any).api.modelMetadata
+      setModelMetadataSnapshotForTests(null)
+    }
+  })
+
+  it('adopts the joined stale-refresh result and notifies an open subscriber', async () => {
+    let settleJoin!: (snapshot: ModelMetadataSnapshot | null) => void
+    const joinGate = new Promise<ModelMetadataSnapshot | null>((resolve) => {
+      settleJoin = resolve
+    })
+    const getSnapshot = vi.fn((options?: unknown) => {
+      expect(options).toEqual({ waitForStaleRefresh: true })
+      return joinGate
+    })
+    const getStatus = vi.fn(async () => ({ kind: 'ready' as const, snapshot: STALE_SNAPSHOT }))
+    const refresh = vi.fn()
+    ;(window as any).api = { ...(window as any).api, modelMetadata: { getSnapshot, getStatus, refresh } }
+
+    try {
+      setModelMetadataSnapshotForTests(null)
+      const seen: Array<{ kind: string; hasVariant: boolean }> = []
+      const unsubscribe = subscribeModelMetadataStatus(() => {
+        const current = getModelMetadataStatusSnapshot()
+        seen.push({
+          kind: current.kind,
+          hasVariant: Boolean(current.snapshot?.models['meta/muse-ember-1.1'])
+        })
+      })
+      try {
+        const initStarted = initModelMetadataRegistry()
+        await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(1))
+        // Cached snapshot is rendered while Main's TTL-owned refresh is pending.
+        expect(getModelMetadataStatus().snapshot).toEqual(STALE_SNAPSHOT)
+        expect(resolveCanonicalModelEntry('meta/muse-ember-1.1')).toBeUndefined()
+        expect(refresh).not.toHaveBeenCalled()
+
+        await act(async () => {
+          settleJoin(FRESH_SNAPSHOT)
+          await initStarted
+        })
+        await expect(initStarted).resolves.toEqual(FRESH_SNAPSHOT)
+        expect(getModelMetadataStatus().snapshot).toEqual(FRESH_SNAPSHOT)
+        expect(getModelMetadataStatus().kind).toBe('ready')
+        expect(resolveCanonicalModelEntry('meta/muse-ember-1.1')?.id).toBe('meta/muse-ember-1.1')
+        expect(seen).toEqual([
+          { kind: 'loading', hasVariant: false },
+          { kind: 'ready', hasVariant: false },
+          { kind: 'ready', hasVariant: true }
+        ])
+        expect(getStatus).toHaveBeenCalledTimes(1)
+        expect(getSnapshot).toHaveBeenCalledTimes(1)
+        expect(refresh).not.toHaveBeenCalled()
+      } finally {
+        unsubscribe()
+      }
+    } finally {
+      delete (window as any).api.modelMetadata
+      setModelMetadataSnapshotForTests(null)
+    }
+  })
+
+  it('keeps the cached snapshot ready when the join fails', async () => {
+    let rejectJoin!: (error: Error) => void
+    const joinGate = new Promise<ModelMetadataSnapshot | null>((_, reject) => {
+      rejectJoin = reject
+    })
+    const getSnapshot = vi.fn(() => joinGate)
+    const getStatus = vi.fn(async () => ({ kind: 'ready' as const, snapshot: STALE_SNAPSHOT }))
+    const refresh = vi.fn()
+    ;(window as any).api = { ...(window as any).api, modelMetadata: { getSnapshot, getStatus, refresh } }
+
+    try {
+      setModelMetadataSnapshotForTests(null)
+      const listener = vi.fn()
+      const unsubscribe = subscribeModelMetadataStatus(listener)
+      try {
+        const initStarted = initModelMetadataRegistry()
+        await waitFor(() => expect(getSnapshot).toHaveBeenCalledWith({ waitForStaleRefresh: true }))
+        await act(async () => {
+          rejectJoin(new Error('offline'))
+          await initStarted
+        })
+        await expect(initStarted).resolves.toEqual(STALE_SNAPSHOT)
+        expect(getModelMetadataStatus().kind).toBe('ready')
+        expect(getModelMetadataStatus().snapshot).toEqual(STALE_SNAPSHOT)
+        // loading -> warm ready; the failed join must not emit another transition.
+        expect(listener).toHaveBeenCalledTimes(2)
+        expect(refresh).not.toHaveBeenCalled()
+      } finally {
+        unsubscribe()
+      }
     } finally {
       delete (window as any).api.modelMetadata
       setModelMetadataSnapshotForTests(null)

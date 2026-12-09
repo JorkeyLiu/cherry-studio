@@ -2482,6 +2482,7 @@
       "input_audio": "Input audio",
       "knowledge_cutoff": "Knowledge cutoff",
       "loading": "Fetching model metadata…",
+      "model_id": "Model ID",
       "no_data": "No model metadata available",
       "output": "Output",
       "output_audio": "Output audio",
