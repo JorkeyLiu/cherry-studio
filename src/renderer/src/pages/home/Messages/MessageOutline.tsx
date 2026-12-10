@@ -70,7 +70,8 @@ const FOLLOW_RESUME_IDLE_MS = 800
 
 /**
  * Expand/collapse transition: one 180ms ease-out over the SHELL only — the
- * panel's measured width, the halo's capped height, padding, shadow and the
+ * panel's measured width, the body's measured height, the halo's capped
+ * height, padding, shadow and the
  * glass surface's opacity, and the staged marker handoff (dot <-> text, group
  * nodes, divider opacity). The glass gradient/backdrop-filter ride on the
  * surface layer's opacity (see `MessageOutlineSurface`), never on the body's
@@ -88,6 +89,14 @@ const FOLLOW_RESUME_IDLE_MS = 800
  * already at their destination geometry. Because the row geometry lands in
  * one commit, an interrupted switch still reverses every animated shell
  * property from wherever it currently is, in either direction.
+ *
+ * The shell's height is measured the same way its width is (see
+ * `measureShellGeometry`): the body's explicit height targets the endpoint
+ * of the state being entered, so the swapped rows' intrinsic height never
+ * grabs the shell at `t=0` — on a short list the box keeps animating between
+ * the two measured endpoints and the final intrinsic height only coincides
+ * with the destination endpoint, never pre-empts it. The halo's `max-height`
+ * transition stays as the cap guard the explicit endpoint already respects.
  */
 const EXPAND_TRANSITION_MS = 180
 /**
@@ -166,6 +175,8 @@ const COLLAPSED_MAX_HEIGHT_VH = 28
 // Exact 24 collapsed rows (24 * 6 + 23 * 3 = 213px) so the box stops cleanly
 // on a full row boundary without slicing the bottom visible tick.
 const COLLAPSED_MAX_HEIGHT_PX = 213
+const EXPANDED_MAX_HEIGHT_VH = 45
+const EXPANDED_MAX_HEIGHT_PX = 420
 /**
  * The navigation gutter the reading area reserves on its left: the Chat
  * message row owns it as its own left padding so no message box ever covers
@@ -428,8 +439,9 @@ const applyGeometryAnchor = (container: HTMLElement, anchor: GeometryAnchor) => 
  * The switch is ONE reversible transition, not a state swap with animations
  * bolted on. Entering is immediate and leaving waits COLLAPSE_GRACE_MS, but past
  * that point both directions interpolate the same CONTAINER-level properties
- * from whatever the screen currently shows: the panel's width (measured, see
- * `measurePanelWidth`), the halo's capped height, the body's padding, background
+ * from whatever the screen currently shows: the panel's width and the body's
+ * height (both measured endpoints, see `measureShellGeometry`), the halo's
+ * capped height, the body's padding, background
  * and shadow, and the staged opacity handoff of the markers (dot <-> text, group
  * nodes, divider rows). The row list's own geometry is NOT interpolated: each
  * state has one stable row height and gap, swapped in the commit that flips
@@ -483,7 +495,7 @@ const applyGeometryAnchor = (container: HTMLElement, anchor: GeometryAnchor) => 
  * the outline container's own scrollTop ever moves, and only for a row past the
  * box edge or cut by it — never `scrollIntoView`, which would move the chat.
  * An expand/collapse switch swaps the whole row list's stable geometry in one
- * commit and then animates the shell (panel width, halo height) around it while
+ * commit and then animates the shell (panel width, body height, halo height) around it while
  * a long list keeps its scroll range, so both directions hold one row's
  * on-screen position
  * for the switch's settle window (which row wins, and why it need not be the
@@ -535,12 +547,19 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   const latestActiveIdRef = useRef<string | null | undefined>(activeId)
   latestActiveIdRef.current = activeId
 
-  // Measured presentation widths (see `measurePanelWidth`): the expanded
+  // Measured presentation widths (see `measureShellGeometry`): the expanded
   // panel's own width and the column cap it may not exceed. Both are read from
   // layout, never modelled per screen.
   const contentRef = useRef<HTMLDivElement | null>(null)
   const [panelWidthPx, setPanelWidthPx] = useState(RAIL_CONTENT_WIDTH_PX)
   const [panelCapPx, setPanelCapPx] = useState<number | null>(null)
+  // The body's explicit height endpoint for the current state (see
+  // `measureShellGeometry`): `null` only until the first measurement lands,
+  // when the body is still auto-sized at exactly that endpoint. From then on
+  // the height is a measured px target in both states, so the 180ms shell
+  // transition interpolates it like the panel width instead of letting the
+  // swapped rows' intrinsic height decide the box at `t=0`.
+  const [shellHeightPx, setShellHeightPx] = useState<number | null>(null)
   // Group-run count for the width measurement below, which is a stable empty-
   // dep callback: the ref carries the current count without re-subscribing
   // the ResizeObserver on every row list change.
@@ -752,9 +771,25 @@ const MessageOutline: FC<MessageOutlineProps> = ({
    * scrollbar gutter the body reserves around the panel, so the panel never
    * pushes past the body's `max-width` clamp (which would clip it instead of
    * ellipsizing the row at that edge). Divider rows carry no text, so they
-   * never take part in the measurement.
+   * never take part in the WIDTH measurement (they still take part in the
+   * height one below — they occupy vertical space).
+   *
+   * The same pass measures the shell's height endpoint, for the same reason:
+   * a `height` target the browser can interpolate between the two states'
+   * resting heights, instead of the box being whatever the just-swapped
+   * intrinsic content height says at `t=0`. The endpoint is the content's
+   * own height for the entering state — read from its rect, which the body's
+   * explicit height never feeds back into (rows have fixed heights and the
+   * body only clips/scrolls them) — plus the entering state's vertical body
+   * padding, clamped to that state's own cap (the same constants the halo's
+   * `max-height` carries, resolved against the host height and the viewport
+   * exactly as the CSS `min(100%, vh, px)` cap resolves). On a long list the
+   * endpoint is therefore the cap; on a short list it is the intrinsic
+   * height, and the transition between the two endpoints is the shell's
+   * height in both directions — symmetric with the width, with no
+   * direction-specific timing anywhere.
    */
-  const measurePanelWidth = useCallback((expandedTarget: boolean) => {
+  const measureShellGeometry = useCallback((expandedTarget: boolean) => {
     const container = containerRef.current
     const content = contentRef.current
     // The reading-area-sized container, one level above the body's halo: the
@@ -762,14 +797,32 @@ const MessageOutline: FC<MessageOutlineProps> = ({
     // measurement feeds.
     const host = container?.parentElement?.parentElement
     if (!container || !content || !host) return
-    const hostWidth = host.getBoundingClientRect().width
-    if (hostWidth <= 0) return
-    const bodyCap = Math.min(OUTLINE_MAX_WIDTH_PX, hostWidth - OUTLINE_MAX_WIDTH_INSET_PX)
+    const hostRect = host.getBoundingClientRect()
+    if (hostRect.width <= 0) return
+    const bodyCap = Math.min(OUTLINE_MAX_WIDTH_PX, hostRect.width - OUTLINE_MAX_WIDTH_INSET_PX)
     const bodyChrome = 2 * EXPANDED_BODY_PADDING_PX + Math.max(container.offsetWidth - container.clientWidth, 0)
     const cap = Math.max(RAIL_CONTENT_WIDTH_PX, bodyCap - bodyChrome)
     setPanelCapPx((previous) => (previous === cap ? previous : cap))
+    const contentRect = content.getBoundingClientRect()
+    if (contentRect.height > 0) {
+      const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
+      const capHeight = Math.min(
+        ...(hostRect.height > 0 ? [hostRect.height] : []),
+        ...(viewportHeight > 0
+          ? [((expandedTarget ? EXPANDED_MAX_HEIGHT_VH : COLLAPSED_MAX_HEIGHT_VH) / 100) * viewportHeight]
+          : []),
+        expandedTarget ? EXPANDED_MAX_HEIGHT_PX : COLLAPSED_MAX_HEIGHT_PX
+      )
+      const intrinsicHeight = contentRect.height + (expandedTarget ? 2 * EXPANDED_BODY_PADDING_PX : 0)
+      const height = Math.min(intrinsicHeight, capHeight)
+      if (height > 0) {
+        setShellHeightPx((previous) =>
+          previous == null || Math.abs(previous - height) >= POSITION_TOLERANCE_PX ? height : previous
+        )
+      }
+    }
     if (!expandedTarget) return
-    const needed = content.getBoundingClientRect().width
+    const needed = contentRect.width
     if (needed <= 0) return
     const floor = Math.min(OUTLINE_MIN_WIDTH_PX, cap)
     const width = Math.min(Math.max(needed, floor), cap)
@@ -777,15 +830,18 @@ const MessageOutline: FC<MessageOutlineProps> = ({
   }, [])
 
   // Before paint: the first frame of the switch already animates towards the
-  // width this state really needs, so entering never opens towards a stale one.
+  // shell size this state really needs, so entering never opens towards a
+  // stale one and the height starts from the previous state's explicit
+  // endpoint rather than from the new rows' intrinsic height.
   useLayoutEffect(() => {
-    measurePanelWidth(expanded)
-  }, [expanded, measurePanelWidth])
+    measureShellGeometry(expanded)
+  }, [expanded, measureShellGeometry])
 
   // The switch's settled signal (see `EXPAND_SETTLE_DELAY_MS`), which drives
   // both the scrollbar's paint window and the rows' pointer gate. Any change of
-  // the width target — opening, closing, and a re-measure while open — clears it
-  // and re-arms the timer, so a reversal can never settle on an edge that is
+  // the width or height target — opening, closing, and a re-measure while open
+  // (including a host-height change that redirects the height endpoint) — clears
+  // it and re-arms the timer, so a reversal can never settle on an edge that is
   // still moving and a rapid re-entry restarts the settlement instead of
   // inheriting the first window's. Running before paint keeps the clear in the
   // same frame as the transition, and clearing at the head of every run (plus on
@@ -812,22 +868,22 @@ const MessageOutline: FC<MessageOutlineProps> = ({
       scrollbarTimerRef.current = null
       setScrollbarSettled(true)
     }, EXPAND_SETTLE_DELAY_MS)
-  }, [expanded, panelWidthPx])
+  }, [expanded, panelWidthPx, shellHeightPx])
 
   // The content's box changes when its text does, and the column when the
   // window or the layout column does: both are measurement inputs. Neither is
-  // driven by the panel's animated width — the content is intrinsically sized
-  // and the panel clips it — so observing them cannot feed back into the
-  // transition.
+  // driven by the shell's animated size — the content is intrinsically sized,
+  // the panel clips its width and the body clips/scrolls its height — so
+  // observing them cannot feed back into the transition.
   useEffect(() => {
     const content = contentRef.current
     const host = containerRef.current?.parentElement?.parentElement
     if (!content || !host || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => measurePanelWidth(latestExpandedRef.current))
+    const observer = new ResizeObserver(() => measureShellGeometry(latestExpandedRef.current))
     observer.observe(content)
     observer.observe(host)
     return () => observer.disconnect()
-  }, [measurePanelWidth])
+  }, [measureShellGeometry])
   // Group overlay geometry: one READ pass over the runs, then one WRITE pass.
   //
   // The node links live in an SVG overlay that scrolls with the content, so
@@ -1361,6 +1417,7 @@ const MessageOutline: FC<MessageOutlineProps> = ({
         <MessageOutlineSurface aria-hidden="true" data-testid="conversation-nav-surface" />
         <MessageOutlineBody
           ref={containerRef}
+          style={shellHeightPx == null ? undefined : { height: shellHeightPx }}
           $expanded={expanded}
           // Painted only where the switch has finished: compact never paints one,
           // and an open panel only once its final width is on screen.
@@ -1588,7 +1645,7 @@ const MessageOutlineHalo = styled.div`
   pointer-events: auto;
   transition: max-height ${EXPAND_TRANSITION_MS}ms ease-out;
   &[data-expanded='true'] {
-    max-height: calc(min(100%, 45vh, 420px) + ${2 * OUTLINE_HALO_PAD_PX}px);
+    max-height: calc(min(100%, ${EXPANDED_MAX_HEIGHT_VH}vh, ${EXPANDED_MAX_HEIGHT_PX}px) + ${2 * OUTLINE_HALO_PAD_PX}px);
   }
   &::before,
   &::after {
@@ -1966,6 +2023,14 @@ const MessageOutlineForkDots = styled.div`
  * container's definite one. The halo carries them, and this box only has to
  * shrink into what they leave — `flex` lets it, and an overflow that is not
  * `visible` is what keeps its automatic minimum size at zero.
+ *
+ * This box's height is the inline measured endpoint (see
+ * `measureShellGeometry`), transitioning on the same 180ms as its width: the
+ * rows inside swap geometry in the switch commit, but the box they sit in
+ * moves between the two states' resting heights, so a short list's shell
+ * never collapses to the new intrinsic height while its width is still
+ * travelling. The halo shrink-wraps this box, so the glass surface and the
+ * halo hitbox follow the same box.
  */
 const MessageOutlineBody = styled(Scrollbar).attrs<{
   $expanded: boolean
@@ -1995,7 +2060,8 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
      0 0 10px 0 rgba(128, 128, 128, 0);
    transition:
      padding ${EXPAND_TRANSITION_MS}ms ease-out,
-     box-shadow ${EXPAND_TRANSITION_MS}ms ease-out;
+     box-shadow ${EXPAND_TRANSITION_MS}ms ease-out,
+     height ${EXPAND_TRANSITION_MS}ms ease-out;
    /**
     * Scoped to this body: the app's scrollbars stay classic and untouched, and
     * only this one element withholds its paint (see the reveal delay constant).
@@ -2021,7 +2087,8 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
        var(--glass-shadow-popover);
      transition:
        padding ${EXPAND_TRANSITION_MS}ms ease-out,
-       box-shadow ${EXPAND_TRANSITION_MS}ms ease-out;
+       box-shadow ${EXPAND_TRANSITION_MS}ms ease-out,
+       height ${EXPAND_TRANSITION_MS}ms ease-out;
      /* Static per state, no geometry transition: the whole row list is laid out
         once here, in the commit that flips the expanded flag, and the switch then
         only animates the shell around it. */
@@ -2061,6 +2128,12 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
   }
    @media (prefers-reduced-motion: reduce) {
      transition: none;
+    // The expanded rule's transition outranks the bare body rule above, so
+    // it repeats here at equal specificity, later in the file — otherwise
+    // opening would still animate padding/shadow/height under reduced motion.
+    &[data-expanded='true'] {
+      transition: none;
+    }
      ${MessageOutlinePanel} {
        transition: none;
      }

@@ -1915,14 +1915,20 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
       .replace(/\s+/g, '')
     // Core constraint — the SHELL animates, the inside does not. One 180ms
     // container timeline in BOTH directions: the panel's measured width, the
-    // halo's capped height and the body's padding/box-shadow move a clip and
-    // the box around the rows and never reflow the row list, so opening and
-    // closing are the same transition run forwards and backwards (the
-    // behavioural reversal cases elsewhere in this file pin the turnaround).
+    // body's measured height, the halo's capped height and the body's
+    // padding/box-shadow move a clip and the box around the rows and never
+    // reflow the row list, so opening and closing are the same transition run
+    // forwards and backwards (the behavioural reversal cases elsewhere in
+    // this file pin the turnaround).
     expect(norm).toContain('transition:width180msease-out')
     expect(norm).toContain('transition:max-height180msease-out')
     expect(norm).toContain('padding180msease-out')
     expect(norm).toContain('box-shadow180msease-out')
+    // The body's shell height is one of the shell transitions (base rule and
+    // expanded destination rule both carry it), so the box interpolates
+    // between its two measured endpoints instead of following the swapped
+    // rows' intrinsic height at t=0.
+    expect((norm.match(/,height180msease-out/g) ?? []).length).toBeGreaterThanOrEqual(2)
     // Bidirectional shell proof: the width and halo-height transitions also
     // appear under a selector with NO `[data-expanded=...]` ancestor — the
     // component's own/base rule, which governs both destinations. A
@@ -1938,12 +1944,13 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     // interpolated: 6px row + 3px gap collapsed, 24px row + 4px gap open,
     // swapped in the commit that flips `expanded`. No row height, content
     // gap or divider margin/height carries a geometry transition, so the
-    // inside is never squeezed frame-by-frame while the shell narrows.
+    // inside is never squeezed frame-by-frame while the shell narrows. The
+    // only `height` transitions in the component are the shell's own (the
+    // body's box above and the halo's `max-height` cap), never a row's.
     expect(norm).toContain('height:6px')
     expect(norm).toContain('height:24px')
     expect(norm).toContain('gap:3px')
     expect(norm).toContain('gap:4px')
-    expect(norm).not.toContain('transition:height180msease-out')
     expect(norm).not.toContain('transition:gap180msease-out')
     expect(norm).not.toContain('transition:height')
     expect(norm).not.toContain('margin-top180msease-out')
@@ -2036,6 +2043,60 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     expect(vi.getTimerCount()).toBe(0)
     flushRaf()
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('targets explicit shell height endpoints in both states', () => {
+    const { nav, body, content, advance } = renderOutline()
+    // A tall host keeps both caps (28vh/213px collapsed, 45vh/420px expanded)
+    // above the short-list intrinsic endpoints below, so the explicit
+    // `height` on the body is the content height (+ expanded body padding),
+    // never the cap.
+    stubBox(nav, 0, 1000, 400)
+    stubBox(content, 0, 24, 200)
+    act(() => {
+      for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
+    })
+    // Stable collapsed endpoint: 3 rows at 6px + 2 gaps at 3px, no padding.
+    expect(body.getAttribute('data-expanded')).toBe('false')
+    expect(body.style.height).toBe('24px')
+
+    // Stable expanded endpoint: the swapped rows' 3*24px + 2*4px = 80px plus
+    // the expanded body's 8px top/bottom padding — the target the 180ms
+    // height transition interpolates to, identical on every open.
+    stubBox(content, 0, 80, 200)
+    fireEvent.mouseEnter(body)
+    expect(body.getAttribute('data-expanded')).toBe('true')
+    expect(body.style.height).toBe('96px')
+
+    stubBox(content, 0, 24, 200)
+    fireEvent.mouseLeave(body)
+    advance(COLLAPSE_GRACE_MS)
+    expect(body.getAttribute('data-expanded')).toBe('false')
+    expect(body.style.height).toBe('24px')
+  })
+
+  it('drops the shell height transition under reduced motion', () => {
+    const { body } = renderOutline()
+    const styles = Array.from(document.querySelectorAll('style')).map((el) =>
+      (el.textContent ?? '').replace(/\s+/g, '')
+    )
+    // The body's styled-components selector class (not its `sc-*` marker):
+    // the class that actually heads a rule in the injected sheet.
+    const bodyClass = Array.from(body.classList).find((name) => styles.some((css) => css.includes(`.${name}{`)))
+    expect(bodyClass).toBeTruthy()
+    const bodyCss =
+      styles.find((css) => css.includes(`.${bodyClass}`) && css.includes('@media(prefers-reduced-motion:reduce)')) ?? ''
+    expect(bodyCss).not.toBe('')
+    // Outside reduced motion the body's base and expanded rules both carry
+    // the height on the 180ms shell transition...
+    expect((bodyCss.match(/,height180msease-out/g) ?? []).length).toBeGreaterThanOrEqual(2)
+    // ...and under reduced motion both body rules drop every transition, so
+    // the height endpoint above is applied instantly in both directions. The
+    // expanded override repeats the attribute at equal specificity because
+    // the expanded destination rule would otherwise outrank the bare rule.
+    const reducedSlice = bodyCss.slice(bodyCss.indexOf('@media(prefers-reduced-motion:reduce)'))
+    expect(reducedSlice).toContain(`.${bodyClass}{transition:none`)
+    expect(reducedSlice).toMatch(new RegExp(`\\.${bodyClass}\\[data-expanded=['"]?true['"]?\\]\\{transition:none`))
   })
 })
 
