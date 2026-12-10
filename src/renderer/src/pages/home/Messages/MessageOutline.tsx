@@ -69,19 +69,25 @@ const NO_GROUP_RUNS: readonly NavGroupRun[] = []
 const FOLLOW_RESUME_IDLE_MS = 800
 
 /**
- * Expand/collapse transition: one 180ms ease-out over the things that do NOT
- * reflow the row list — the panel's measured width, the body's capped height,
- * padding, background and shadow, and the staged marker handoff (dot <-> text,
- * group nodes, divider rows). The rows themselves are not part of it: the rail
- * and the open panel each keep ONE stable height and gap (6px/3px compact,
- * 24px/4px open, see `ROW_HEIGHT_COLLAPSED_PX`/`ROW_HEIGHT_EXPANDED_PX`), and
- * the commit that flips `expanded` swaps them. Interpolating every historical
- * row's height and the content gap would re-lay out the whole list on every
- * frame of the switch — the cost a long route pays as hundreds of milliseconds
- * of long tasks at 500 rows — while a container-level animation plus the staged
- * fade reads as the same switch and never touches the rows' layout. Because the
- * row geometry lands in one commit, an interrupted switch still reverses every
- * animated property from wherever it currently is.
+ * Expand/collapse transition: one 180ms ease-out over the SHELL only — the
+ * panel's measured width, the halo's capped height, padding, shadow and the
+ * glass surface's opacity, and the staged marker handoff (dot <-> text, group
+ * nodes, divider opacity). The glass gradient/backdrop-filter ride on the
+ * surface layer's opacity (see `MessageOutlineSurface`), never on the body's
+ * own background, so closing fades the frosted glass out over the same 180ms
+ * the shell narrows in instead of dropping it in the `expanded` commit.
+ * panel each keep ONE stable height and gap (6px/3px compact, 24px/4px open,
+ * see `ROW_HEIGHT_COLLAPSED_PX`/`ROW_HEIGHT_EXPANDED_PX`), and the commit
+ * that flips `expanded` swaps them, so the internal layout never re-lays out
+ * frame by frame while the shell moves around it. Interpolating every
+ * historical row's height and the content gap would squeeze the whole list
+ * on every frame of the switch — the cost a long route pays as hundreds of
+ * milliseconds of long tasks at 500 rows — and would paint half-cut text
+ * inside shrinking rows while the panel narrows. Instead the content hands
+ * off by opacity (see below) and the shell's clip moves around rows that are
+ * already at their destination geometry. Because the row geometry lands in
+ * one commit, an interrupted switch still reverses every animated shell
+ * property from wherever it currently is, in either direction.
  */
 const EXPAND_TRANSITION_MS = 180
 /**
@@ -200,7 +206,7 @@ const OUTLINE_MIN_WIDTH_PX = 200
  * Collapsed: height 0 + margins -1px*2 = -2px effective, plus 2px+2px gaps
  * minus the baseline 2px = 0 extra, so the dot column keeps its rhythm.
  * Height/margin are static per state (the switch swaps them in one commit, see
- * `EXPAND_TRANSITION_MS`); opacity follows the content handoff (40ms out /
+ * `EXPAND_TRANSITION_MS`); only opacity follows the content handoff (40ms out /
  * 40ms delay + 140ms in). They never carry text, so they never take part in
  * width measurement.
  */
@@ -431,11 +437,11 @@ const applyGeometryAnchor = (container: HTMLElement, anchor: GeometryAnchor) => 
  * laid out once per switch instead of once per frame — the difference between a
  * smooth switch at 46 rows and one that costs hundreds of milliseconds of long
  * tasks at 500. Nothing is held back for later, so a pointer that leaves and
- * returns mid-collapse turns the running transition around in place. The content
- * beside the panel keeps its own intrinsic width in both states, so the panel's
- * animation moves a clip and never reflows the rows; the one thing the switch
- * still moves under the reader is the body's capped box, which the geometry
- * compensation below follows.
+ * returns mid-collapse turns the running shell transition around in place. The
+ * content beside the panel keeps its own intrinsic width in both states, so the
+ * panel's animation moves a clip and never reflows the rows; the one thing the
+ * switch still moves under the reader is the body's capped box, which the
+ * geometry compensation below follows.
  * $level props stay because dot size/padding still use them.
  * prefers-reduced-motion disables every transition, so the same switch settles in
  * the frame it is applied instead of waiting out a timeline.
@@ -477,8 +483,9 @@ const applyGeometryAnchor = (container: HTMLElement, anchor: GeometryAnchor) => 
  * the outline container's own scrollTop ever moves, and only for a row past the
  * box edge or cut by it — never `scrollIntoView`, which would move the chat.
  * An expand/collapse switch swaps the whole row list's stable geometry in one
- * commit and then animates the body's capped box around it while a long list
- * keeps its scroll range, so both directions hold one row's on-screen position
+ * commit and then animates the shell (panel width, halo height) around it while
+ * a long list keeps its scroll range, so both directions hold one row's
+ * on-screen position
  * for the switch's settle window (which row wins, and why it need not be the
  * active one, is decided in `resolveGeometryAnchor`): the row never leaves the
  * box, so there is no drift and nothing to snap back.
@@ -1344,6 +1351,14 @@ const MessageOutline: FC<MessageOutlineProps> = ({
         data-expanded={expanded ? 'true' : 'false'}
         data-overflow-top={overflowEdges.top ? 'true' : 'false'}
         data-overflow-bottom={overflowEdges.bottom ? 'true' : 'false'}>
+        {/*
+          The glass surface (see `MessageOutlineSurface`): a non-scrolling layer
+          exactly under the body's border box, carrying the frosted gradient and
+          backdrop-filter. It is mounted in both states and only its opacity
+          follows the switch, so closing fades the glass out over the same
+          180ms the shell narrows in instead of dropping it in one commit.
+        */}
+        <MessageOutlineSurface aria-hidden="true" data-testid="conversation-nav-surface" />
         <MessageOutlineBody
           ref={containerRef}
           $expanded={expanded}
@@ -1613,6 +1628,62 @@ const MessageOutlineHalo = styled.div`
   }
 `
 
+/**
+ * The frosted glass surface: the gradient background and backdrop-filter live
+ * here, on their own layer, instead of on the body's `data-expanded` rule.
+ * That rule removed both in the commit that flipped `expanded`, so on closing
+ * the blur vanished at once while the panel width, halo height, padding and
+ * shadow were still easing over 180ms — the shell kept shrinking around a
+ * surface that was already gone, which reads as the window disappearing.
+ *
+ * This layer is a child of the halo (which never scrolls; the body's own
+ * pseudo-elements would scroll with a long list, and the halo's two
+ * pseudo-elements carry the overflow ticks) inset by exactly the halo's
+ * padding, so its box is the body's border box at every frame of the switch:
+ * the halo shrink-wraps the body, and the same width/height transitions that
+ * move the body move this box around it. Only opacity (and the radius,
+ * mirroring the body's 10px collapsed / 12px expanded corners) transitions,
+ * on the same 180ms ease-out as the rest of the shell, in both directions:
+ * expanded it is fully present; collapsing, the destination (base) rule holds
+ * opacity 0 with an 180ms fade, so a reversal mid-fade turns around from the
+ * drawn value. `visibility` flips with a delayed 0s on the way out so the
+ * settled compact rail — the resting state — carries no backdrop-filter paint
+ * at all. The body itself stays transparent-background and keeps its
+ * padding/box-shadow transitions, so the rim shadows still paint over this
+ * layer and the rows' clip, scroll and measurement are untouched.
+ */
+const MessageOutlineSurface = styled.div`
+  position: absolute;
+  top: ${OUTLINE_HALO_PAD_PX}px;
+  right: ${NAV_GUTTER_INSET_PX}px;
+  bottom: ${OUTLINE_HALO_PAD_PX}px;
+  left: ${OUTLINE_HALO_PAD_PX}px;
+  border-radius: 10px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  ${frostedPopoverSurface}
+  transition:
+    opacity ${EXPAND_TRANSITION_MS}ms ease-out,
+    border-radius ${EXPAND_TRANSITION_MS}ms ease-out,
+    visibility 0s linear ${EXPAND_TRANSITION_MS}ms;
+  ${MessageOutlineHalo}[data-expanded='true'] & {
+    opacity: 1;
+    visibility: visible;
+    border-radius: 12px;
+    transition:
+      opacity ${EXPAND_TRANSITION_MS}ms ease-out,
+      border-radius ${EXPAND_TRANSITION_MS}ms ease-out,
+      visibility 0s;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    ${MessageOutlineHalo}[data-expanded='true'] & {
+      transition: none;
+    }
+  }
+`
+
 const MessageOutlineItemDot = styled.div<{ $level: number }>`
    position: absolute;
    right: 0;
@@ -1639,6 +1710,9 @@ const MessageOutlineItemDot = styled.div<{ $level: number }>`
  * glyph fading inside a 6px clipped row paints cut letters for the whole fade,
  * which is what the state switch must never show; expanded it waits 40ms then
  * fades over 140ms, so the dot and the text are never both clearly visible.
+ * The text therefore never fades while the panel is narrowing around it: on
+ * closing it is already gone in the commit that swaps the row geometry, and
+ * on opening it only appears once the shell has room for whole glyphs.
  */
 const MessageOutlineItemText = styled.div<{ $level: number; $miniLevel: number }>`
    flex: 1;
@@ -1812,7 +1886,8 @@ const MessageOutlineGroupOverlay = styled.svg`
  * 12px total) instead of a blank line. Collapsed it compresses to height 0
  * with -1px margins (0 extra beyond the ordinary row gap). Like the rows, its
  * height and margins are static per state — swapped in the commit that flips
- * `expanded`, never interpolated — while opacity follows the content handoff.
+ * `expanded`, never interpolated — while only opacity follows the content
+ * handoff.
  * The DOM stays mounted so the switch reverses mid-flight. It is spacing, not
  * a message row — it carries no text, so it never takes part in width
  * measurement.
@@ -1879,9 +1954,12 @@ const MessageOutlineForkDots = styled.div`
  * The body is the clip and the scroll container, not the width owner: it is
  * intrinsically sized around the panel, so its 34px compact strip and its
  * expanded width both come from the one width the panel animates, plus this
- * box's own padding. Its background, shadow and padding are part of the same
- * transition as the rows, so the chrome eases in with them instead of appearing
- * in one frame.
+ * box's own padding. Its shadow and padding are part of the same transition
+ * as the rows, so the chrome eases in with them instead of appearing in one
+ * frame; its background stays transparent in both states — the frosted glass
+ * is the surface layer's (see `MessageOutlineSurface`), painted underneath
+ * this box (`position: relative` + `z-index` keep it below the content while
+ * the surface's backdrop-filter still applies behind the transparent body).
  *
  * Both caps live on the halo (see `MessageOutlineHalo`): this box's percentages
  * would resolve against the halo's auto-sized content box instead of the
@@ -1900,6 +1978,8 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
 }))`
    min-height: 0;
    flex: 0 1 auto;
+   position: relative;
+   z-index: 1;
    overflow-x: hidden;
    overflow-y: hidden;
    scrollbar-gutter: auto;
@@ -1915,8 +1995,7 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
      0 0 10px 0 rgba(128, 128, 128, 0);
    transition:
      padding ${EXPAND_TRANSITION_MS}ms ease-out,
-     box-shadow ${EXPAND_TRANSITION_MS}ms ease-out,
-     background-color 0s linear ${EXPAND_TRANSITION_MS}ms;
+     box-shadow ${EXPAND_TRANSITION_MS}ms ease-out;
    /**
     * Scoped to this body: the app's scrollbars stay classic and untouched, and
     * only this one element withholds its paint (see the reveal delay constant).
@@ -1936,18 +2015,16 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
      overflow-y: auto;
      scrollbar-gutter: stable;
      border-radius: 12px;
-     ${frostedPopoverSurface}
      box-shadow:
        inset 0 1px 0 0 var(--glass-rim-top),
        inset 0 0 0 1px var(--glass-rim-side),
        var(--glass-shadow-popover);
      transition:
        padding ${EXPAND_TRANSITION_MS}ms ease-out,
-       box-shadow ${EXPAND_TRANSITION_MS}ms ease-out,
-       background-color 0s;
+       box-shadow ${EXPAND_TRANSITION_MS}ms ease-out;
      /* Static per state, no geometry transition: the whole row list is laid out
         once here, in the commit that flips the expanded flag, and the switch then
-        only animates the container around it. */
+        only animates the shell around it. */
      ${MessageOutlineContent} {
        gap: ${EXPANDED_ROW_GAP_PX}px;
      }
@@ -1971,7 +2048,7 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
      ${MessageOutlineDividerRow} {
       opacity: 1;
       transition: opacity ${CONTENT_FADE_IN_MS}ms ease-out ${CONTENT_FADE_DELAY_MS}ms;
-    }
+     }
    }
   &[data-expanded='false'] {
     ${MessageOutlineDividerRow} {
@@ -1987,9 +2064,13 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
      ${MessageOutlinePanel} {
        transition: none;
      }
-     // Rows and content carry no transition of their own any more (static
-     // geometry), so nothing to drop here: the container's width/height, the
-     // marker handoff and the divider opacity are what reduced motion settles.
+    // Rows and content carry no transition of their own (static geometry), so
+    // nothing to drop there: the shell's width/height, the marker handoff and
+    // the divider opacity are what reduced motion settles. The divider's
+    // collapsed rule carries its [data-expanded='false'] selector, which
+    // outranks a bare descendant override, so that one override repeats the
+    // attribute selector — equal specificity, later in this block — or
+    // reduced-motion users would still see the divider fade on closing.
     ${MessageOutlineItemText} {
       transition: none;
     }
@@ -2001,6 +2082,11 @@ const MessageOutlineBody = styled(Scrollbar).attrs<{
    }
    ${MessageOutlineDividerRow} {
      transition: none;
+   }
+   &[data-expanded='false'] {
+     ${MessageOutlineDividerRow} {
+       transition: none;
+     }
    }
    ${MessageOutlineDividerLine} {
      transition: none;

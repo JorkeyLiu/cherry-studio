@@ -7,10 +7,12 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * The navigator body: the container's only element child is the hover halo, and
- * the halo's only element child is the body.
+ * The navigator body: the container's only element child is the hover halo,
+ * and the body is the halo child carrying `data-expanded` — the glass surface
+ * layer ahead of it carries no state attribute.
  */
-const outlineBody = (nav: Element | null | undefined) => nav?.firstElementChild?.firstElementChild as HTMLElement
+const outlineBody = (nav: Element | null | undefined) =>
+  nav?.firstElementChild?.querySelector(':scope > [data-expanded]') as HTMLElement
 
 const mocks = vi.hoisted(() => {
   const onNavigate = vi.fn()

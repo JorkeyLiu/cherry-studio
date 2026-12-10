@@ -10,11 +10,14 @@ vi.mock('@renderer/components/Scrollbar', () => ({
 import MessageOutline from '../MessageOutline'
 
 /**
- * The navigator body: the container's only element child is the hover halo, and
- * the halo's only element child is the body — the box whose collapse/expand
- * state, pointer target and scroll geometry these cases are about.
+ * The navigator body: the container's only element child is the hover halo,
+ * and the body is the halo child carrying `data-expanded` — the surface layer
+ * ahead of it carries no state attribute. The body is the box whose
+ * collapse/expand state, pointer target and scroll geometry these cases are
+ * about.
  */
-const outlineBody = (nav: Element | null | undefined) => nav?.firstElementChild?.firstElementChild as HTMLElement
+const outlineBody = (nav: Element | null | undefined) =>
+  nav?.firstElementChild?.querySelector(':scope > [data-expanded]') as HTMLElement
 
 /** A DOMRect for stub geometry: jsdom lays nothing out, so the test supplies it. */
 const domRect = (top: number, bottom: number): DOMRect =>
@@ -46,13 +49,16 @@ describe('MessageOutline restored original presentation', () => {
     const nav = container.querySelector('[data-testid="conversation-navigation"]')
     expect(nav).not.toBeNull()
     expect(nav?.tagName).toBe('DIV')
-    // The halo is the pointer surface and the body is its only element child, so
-    // the rail is wrapped in nothing that paints, clips or re-sizes it.
+    // The halo is the pointer surface: its children are the non-scrolling glass
+    // surface layer and the body behind it, so the rail's clip/scroll box is
+    // wrapped in nothing that re-sizes it.
     const halo = nav!.firstElementChild
     expect(halo?.getAttribute('data-testid')).toBe('conversation-nav-hitzone')
+    expect(halo?.firstElementChild?.getAttribute('data-testid')).toBe('conversation-nav-surface')
     const body = outlineBody(nav)
     expect(body).not.toBeNull()
     expect(body.parentElement).toBe(halo)
+    expect(halo?.lastElementChild).toBe(body)
     // Rows are the content box's children (body > panel > content); the
     // hierarchy the test checks is the row itself.
     const rows = Array.from(body.querySelectorAll('div[data-message-id]'))
@@ -1838,50 +1844,150 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     expect(panel.style.width).toBe('200px')
   })
 
-  it('keeps the switch to container-level 180ms animation over static row geometry', () => {
+  it('fades the glass surface with the shell on collapse instead of dropping it', () => {
+    const { nav, body, panel, content, advance } = renderOutline()
+    stubBox(nav, 0, 100, 400)
+    stubBox(content, 0, 100, 200)
+    const halo = nav.firstElementChild as HTMLElement
+    const surface = () => screen.getByTestId('conversation-nav-surface') as HTMLElement
+    const surfaceEl = surface()
+
+    // Element-bound contract: the rules carrying this element's own class are
+    // the ones holding the frosted glass and its fade — not a global CSS string
+    // any other component could satisfy. jsdom never runs the transition, so
+    // the destination rule (base: opacity 0 over 180ms) plus the mounted-layer
+    // behaviour below is the observable half of the fade.
+    const css = Array.from(document.querySelectorAll('style'))
+      .map((el) => el.textContent ?? '')
+      .join('\n')
+      .replace(/\s+/g, '')
+    const rules = (css.match(/[^{}]+{[^}]*}/g) ?? [])
+      .map((rule) => {
+        const at = rule.indexOf('{')
+        return { selector: rule.slice(0, at), body: rule.slice(at + 1, -1) }
+      })
+      .filter((rule) => Array.from(surfaceEl.classList).some((name) => rule.selector.includes(`.${name}`)))
+    const baseRule = rules.find(
+      (rule) => rule.body.includes('backdrop-filter:') && !rule.selector.includes('data-expanded')
+    )
+    const expandedRule = rules.find(
+      (rule) => /data-expanded=(?:'true'|true|"true")/.test(rule.selector) && rule.body.includes('opacity:1')
+    )
+    expect(baseRule).toBeDefined()
+    expect(baseRule!.body).toContain('opacity:0')
+    expect(baseRule!.body).toContain('backdrop-filter:blur(22px)saturate(175%)')
+    expect(baseRule!.body).toContain('transition:opacity180msease-out')
+    expect(baseRule!.body).toContain('pointer-events:none')
+    expect(expandedRule).toBeDefined()
+
+    // Compact at rest: the layer is mounted and decorative-only.
+    expect(halo.getAttribute('data-expanded')).toBe('false')
+    expect(surfaceEl.getAttribute('aria-hidden')).toBe('true')
+
+    fireEvent.mouseEnter(body)
+    expect(panel.style.width).toBe('200px')
+    expect(halo.getAttribute('data-expanded')).toBe('true')
+    expect(surface()).toBe(surfaceEl)
+
+    // Collapse after the unchanged 160ms grace: the shell targets its compact
+    // width in the same commit, and the surface stays mounted on that same DOM
+    // node so the browser fades it to the base rule's opacity 0 over 180ms
+    // instead of the glass vanishing with the state flip.
+    fireEvent.mouseLeave(body)
+    advance(COLLAPSE_GRACE_MS)
+    expect(body.getAttribute('data-expanded')).toBe('false')
+    expect(panel.style.width).toBe('14px')
+    expect(surface()).toBe(surfaceEl)
+    expect(surfaceEl.isConnected).toBe(true)
+
+    // A mid-collapse re-entry reverses onto the same layer.
+    fireEvent.mouseEnter(body)
+    expect(halo.getAttribute('data-expanded')).toBe('true')
+    expect(surface()).toBe(surfaceEl)
+  })
+
+  it('animates only the shell in both directions, with content handing off by opacity', () => {
     const { content } = renderOutline()
     expect(content.style.maxWidth).toBe('')
     const norm = Array.from(document.querySelectorAll('style'))
       .map((el) => el.textContent ?? '')
       .join('\n')
       .replace(/\s+/g, '')
-    // One 180ms container timeline: the panel's measured width, the halo's
-    // capped height and the body's padding/box-shadow. These move a clip and the
-    // box around the rows and never reflow the row list.
+    // Core constraint — the SHELL animates, the inside does not. One 180ms
+    // container timeline in BOTH directions: the panel's measured width, the
+    // halo's capped height and the body's padding/box-shadow move a clip and
+    // the box around the rows and never reflow the row list, so opening and
+    // closing are the same transition run forwards and backwards (the
+    // behavioural reversal cases elsewhere in this file pin the turnaround).
     expect(norm).toContain('transition:width180msease-out')
     expect(norm).toContain('transition:max-height180msease-out')
     expect(norm).toContain('padding180msease-out')
-    // The row list itself has ONE stable geometry per state — 6px row + 3px gap
-    // collapsed, 24px row + 4px gap open — and the commit that flips the state
-    // lays it out. No row height, content gap or divider margin carries a
-    // geometry transition: interpolating them re-lays out every historical row
-    // on every frame of the switch, the cost this design removes.
+    expect(norm).toContain('box-shadow180msease-out')
+    // Bidirectional shell proof: the width and halo-height transitions also
+    // appear under a selector with NO `[data-expanded=...]` ancestor — the
+    // component's own/base rule, which governs both destinations. A
+    // destination-only placement would jump in the opposite direction.
+    const selectorsWith = (needle: string) =>
+      Array.from(norm.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+        .filter((m) => m[2].includes(needle))
+        .map((m) => m[1])
+    for (const needle of ['transition:width180msease-out', 'transition:max-height180msease-out']) {
+      expect(selectorsWith(needle).some((s) => !s.includes('data-expanded'))).toBe(true)
+    }
+    // Core constraint — internal geometry is static per state, never
+    // interpolated: 6px row + 3px gap collapsed, 24px row + 4px gap open,
+    // swapped in the commit that flips `expanded`. No row height, content
+    // gap or divider margin/height carries a geometry transition, so the
+    // inside is never squeezed frame-by-frame while the shell narrows.
     expect(norm).toContain('height:6px')
     expect(norm).toContain('height:24px')
     expect(norm).toContain('gap:3px')
     expect(norm).toContain('gap:4px')
     expect(norm).not.toContain('transition:height180msease-out')
     expect(norm).not.toContain('transition:gap180msease-out')
-    expect(norm).not.toContain('transition:margin-top180msease-out')
-    // Staged handoff, not one shared fade: outgoing layers fade in 40ms with
-    // no delay; incoming layers wait 40ms then fade over 140ms (40+140=180),
-    // so dot and text/nodes/divider are never both clearly visible and a
-    // reversal starts from the current value with at most ~40ms of blank.
+    expect(norm).not.toContain('transition:height')
+    expect(norm).not.toContain('margin-top180msease-out')
+    expect(norm).not.toContain('margin-bottom180msease-out')
+    // Core constraint — content hands off by opacity, staged, not one shared
+    // fade: outgoing layers fade in 40ms with no delay; incoming layers wait
+    // 40ms then fade over 140ms (40+140=180), so dot and text/nodes/divider
+    // are never both clearly visible and a reversal starts from the current
+    // value with at most ~40ms of blank. The text is the exception on the
+    // way out (next test), so no glyph ever fades inside a narrowing row.
     expect(norm).toContain('opacity40msease-out0ms')
     expect(norm).toContain('opacity140msease-out40ms')
-    // Opaque surface without interpolation: expanding lands in the same commit
-    // (0s, no delay); collapsing holds through the 180ms switch with a delayed
-    // 0s flip, then drops to transparent — no translucent mid-frame.
-    expect(norm).toContain('background-color0s')
-    expect(norm).toContain('background-color0slinear180ms')
+    // The glass surface is not on the body any more: it rides its own layer's
+    // opacity over the same 180ms, so neither destination flips a background
+    // in one commit. (The focused surface test below pins the layer itself.)
+    expect(norm).not.toContain('background-color0slinear180ms')
+    expect(norm).toContain('opacity180msease-out')
     // Elevated frosted glass surface with soft ambient halo.
     expect(norm).toContain('backdrop-filter:blur(22px)saturate(175%)')
     expect(norm).toContain('var(--glass-shadow-popover)')
     // Neither the text nor the fork label is display-swapped, so neither can pop.
     expect(norm).not.toContain('display:none')
-    // Reduced motion drops every one of them, so the switch settles at once.
+    // Reduced motion drops every remaining transition, so the switch settles
+    // at once in BOTH directions. Rows/content carry none to drop. The
+    // divider's collapsed rule still carries the `[data-expanded='false']`
+    // selector, which outranks a bare descendant override, so exactly that
+    // override repeats the attribute selector (equal specificity, later in
+    // the media block) — otherwise the divider alone would still fade.
     expect(norm).toContain('@media(prefers-reduced-motion:reduce)')
     expect(norm).toContain('transition:none')
+    const bodyCss =
+      Array.from(document.querySelectorAll('style'))
+        .map((el) => (el.textContent ?? '').replace(/\s+/g, ''))
+        .find(
+          (css) =>
+            css.includes('@media(prefers-reduced-motion:reduce)') && /\[data-expanded=['"]?false['"]?\]/.test(css)
+        ) ?? ''
+    const reducedAt = bodyCss.indexOf('@media(prefers-reduced-motion:reduce)')
+    expect(reducedAt).toBeGreaterThan(-1)
+    const reducedSlice = bodyCss.slice(reducedAt)
+    expect((reducedSlice.match(/transition:none/g) ?? []).length).toBeGreaterThanOrEqual(8)
+    const collapsedOverrides =
+      reducedSlice.match(/\[data-expanded=['"]?false['"]?\][^{]+\{transition:none[;}\]]/g) ?? []
+    expect(collapsedOverrides.length).toBeGreaterThanOrEqual(1)
   })
 
   it('hands markers without overlap or long blank on a rapid reverse', () => {
@@ -1900,7 +2006,7 @@ describe('MessageOutline single reversible compact/expanded transition', () => {
     // the exception on the way out: a 13px glyph fading inside a 6px clipped
     // row paints cut letters for the whole fade, so collapsed text goes
     // transparent in the commit itself (no out-transition) and keeps only the
-    // expanded-side 140ms/40ms fade in.
+    // expanded-side 140ms/40ms fade in — no text is ever visible mid-narrowing.
     expect(out40).toBeGreaterThanOrEqual(3)
     expect(in140).toBeGreaterThanOrEqual(3)
   })
@@ -2113,7 +2219,7 @@ describe('MessageOutline navigation hover halo', () => {
     // (centering included) moved.
     expect(nav.firstElementChild).toBe(zone)
     expect(nav.lastElementChild).toBe(zone)
-    expect(zone.firstElementChild).toBe(body)
+    expect(zone.lastElementChild).toBe(body)
     const zoneBaseRule = rulesFor(zone)
       .filter((rule) => !rule.includes('::before') && !rule.includes('::after'))
       .join('\n')
