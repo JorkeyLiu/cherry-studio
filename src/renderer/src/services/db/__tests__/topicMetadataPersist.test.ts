@@ -31,7 +31,7 @@ class MockChatDbResultError extends Error {
 
 import store from '@renderer/store'
 
-import { persistTopicMetadata } from '../topicMetadataPersist'
+import { persistAutomaticTopicName, persistTopicMetadata } from '../topicMetadataPersist'
 
 // --- Fixtures -------------------------------------------------------------
 
@@ -145,5 +145,43 @@ describe('persistTopicMetadata (Phase 5.2B)', () => {
     mockUpdateTopicMetadata.mockRejectedValue(transportError)
 
     await expect(persistTopicMetadata(next)).rejects.toBe(transportError)
+  })
+})
+
+describe('persistAutomaticTopicName (automatic naming consumption)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('writes name and consumes eligibility in the same conditional write', async () => {
+    mockUpdateTopicMetadata.mockResolvedValue({ name: 'Summarized Name', isAutoNamingEligible: false })
+    const expected = { expectedName: 'New Topic', expectedIsAutoNamingEligible: true }
+
+    const wire = await persistAutomaticTopicName('t-1', 'Summarized Name', expected)
+
+    expect(mockUpdateTopicMetadata).toHaveBeenCalledExactlyOnceWith(
+      't-1',
+      'Summarized Name',
+      undefined,
+      undefined,
+      false,
+      expected
+    )
+    expect(wire).toEqual({ name: 'Summarized Name', isAutoNamingEligible: false })
+  })
+
+  it('propagates conditional-write rejection without consuming eligibility', async () => {
+    const transportError = new Error('IPC channel closed')
+    mockUpdateTopicMetadata.mockRejectedValue(transportError)
+
+    await expect(
+      persistAutomaticTopicName('t-1', 'Summarized Name', {
+        expectedName: 'New Topic',
+        expectedIsAutoNamingEligible: true
+      })
+    ).rejects.toBe(transportError)
+    // The single attempted write carried the preimage; no separate
+    // consumption write follows a rejection.
+    expect(mockUpdateTopicMetadata).toHaveBeenCalledTimes(1)
   })
 })

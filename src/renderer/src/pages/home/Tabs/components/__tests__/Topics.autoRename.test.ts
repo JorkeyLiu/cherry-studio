@@ -19,46 +19,52 @@ function makeLatest(overrides: Partial<Topic> = {}): Topic {
 }
 
 describe('resolveManualAutoRenameProjection (manual Auto Rename authoritative flag)', () => {
-  it('projects name + true eligibility on authoritative success', () => {
-    const latest = makeLatest({ pinned: true, prompt: 'keep-me', isAutoNamingEligible: false })
-    const data = resolveManualAutoRenameProjection(
-      { name: 'Summarized Name', isAutoNamingEligible: true },
-      'Summarized Name',
-      latest
-    )
-    expect(data).not.toBeNull()
-    expect(data!.name).toBe('Summarized Name')
-    expect(data!.isAutoNamingEligible).toBe(true)
-    expect(data!.pinned).toBe(true)
-    expect(data!.prompt).toBe('keep-me')
-  })
-
-  it('same-name collision (intervening manual rename to exactly summaryText) keeps protected state: skips projection', () => {
-    // Main atomically no-ops on preimage mismatch and returns the current wire
-    // unchanged: name coincidentally equals summaryText but the authoritative
-    // eligibility is still false. Caller must skip so Redux keeps it false.
-    const latest = makeLatest({ name: 'Summarized Name', isAutoNamingEligible: false })
+  it('projects name + false eligibility on authoritative success (consumes, never re-arms)', () => {
+    const latest = makeLatest({ pinned: true, prompt: 'keep-me', isAutoNamingEligible: true })
     const data = resolveManualAutoRenameProjection(
       { name: 'Summarized Name', isAutoNamingEligible: false },
       'Summarized Name',
       latest
     )
-    expect(data).toBeNull()
-    expect(latest.isAutoNamingEligible).toBe(false)
+    expect(data).not.toBeNull()
+    expect(data!.name).toBe('Summarized Name')
+    expect(data!.isAutoNamingEligible).toBe(false)
+    expect(data!.pinned).toBe(true)
+    expect(data!.prompt).toBe('keep-me')
+  })
+
+  it('same-name collision locks Main no-op current-wire behavior: projection is same-value only', () => {
+    // Main atomically no-ops on preimage mismatch and returns the current
+    // wire unchanged: an intervening manual rename to exactly summaryText
+    // already carries name=summaryText and flag=false. Within the existing
+    // wire (no new IPC result type) that return matches both checks, so the
+    // projection can only re-apply the same name/false values — the manual
+    // rename survives unchanged.
+    const latest = makeLatest({ name: 'Summarized Name', isAutoNamingEligible: false, pinned: true })
+    const data = resolveManualAutoRenameProjection(
+      { name: 'Summarized Name', isAutoNamingEligible: false },
+      'Summarized Name',
+      latest
+    )
+    expect(data).not.toBeNull()
+    expect(data!.name).toBe(latest.name)
+    expect(data!.isAutoNamingEligible).toBe(false)
+    expect(data!.isAutoNamingEligible).toBe(latest.isAutoNamingEligible)
+    expect(data!.pinned).toBe(latest.pinned)
   })
 
   it('name mismatch (changed preimage) skips projection', () => {
     const latest = makeLatest()
     expect(
       resolveManualAutoRenameProjection(
-        { name: 'My Manual Title', isAutoNamingEligible: true },
+        { name: 'My Manual Title', isAutoNamingEligible: false },
         'Stale Summary',
         latest
       )
     ).toBeNull()
   })
 
-  it('missing returned flag (not authoritative true) skips projection', () => {
+  it('conditional rejection (returned flag not the requested false) skips projection', () => {
     const latest = makeLatest()
     expect(resolveManualAutoRenameProjection({ name: 'Summarized Name' }, 'Summarized Name', latest)).toBeNull()
     expect(
@@ -70,7 +76,7 @@ describe('resolveManualAutoRenameProjection (manual Auto Rename authoritative fl
     ).toBeNull()
     expect(
       resolveManualAutoRenameProjection(
-        { name: 'Summarized Name', isAutoNamingEligible: false },
+        { name: 'Summarized Name', isAutoNamingEligible: true },
         'Summarized Name',
         latest
       )

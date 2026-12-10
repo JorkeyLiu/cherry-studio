@@ -2880,6 +2880,54 @@ describe('ChatDbAggregateService', () => {
       expect(okValue(result).name).toBe('Auto Name')
     })
 
+    it('updateTopicMetadata conditional: matching preimage writes name + consumes eligibility (false) in one write', () => {
+      const topicId = `t-${uid()}`
+      agg.ensureTopic(topicId)
+      agg.updateTopicMetadata(topicId, 'New Topic', undefined, undefined, true)
+      const result = agg.updateTopicMetadata(topicId, 'Auto Name', undefined, undefined, false, 'New Topic', true)
+      expect(result.ok).toBe(true)
+      expect(okValue(result).name).toBe('Auto Name')
+      expect(okValue(result).isAutoNamingEligible).toBe(false)
+      const reread = okValue(agg.updateTopicMetadata(topicId))
+      expect(reread.name).toBe('Auto Name')
+      expect(reread.isAutoNamingEligible).toBe(false)
+    })
+
+    it('updateTopicMetadata conditional: stale name preimage requesting false leaves name and eligibility unchanged', () => {
+      const topicId = `t-${uid()}`
+      agg.ensureTopic(topicId)
+      agg.updateTopicMetadata(topicId, 'Manual Title', undefined, undefined, true)
+      const result = agg.updateTopicMetadata(topicId, 'Stale Auto', undefined, undefined, false, 'New Topic', true)
+      expect(result.ok).toBe(true)
+      expect(okValue(result).name).toBe('Manual Title')
+      expect(okValue(result).isAutoNamingEligible).toBe(true)
+    })
+
+    it('updateTopicMetadata conditional: stale flag preimage requesting false leaves name and eligibility unchanged', () => {
+      const topicId = `t-${uid()}`
+      agg.ensureTopic(topicId)
+      agg.updateTopicMetadata(topicId, 'New Topic', undefined, undefined, false)
+      const result = agg.updateTopicMetadata(topicId, 'Stale Auto', undefined, undefined, false, 'New Topic', true)
+      expect(result.ok).toBe(true)
+      expect(okValue(result).name).toBe('New Topic')
+      expect(okValue(result).isAutoNamingEligible).toBe(false)
+    })
+
+    it('updateTopicMetadata conditional: same-name collision returns current wire unchanged (Main no-op)', () => {
+      const topicId = `t-${uid()}`
+      agg.ensureTopic(topicId)
+      agg.updateTopicMetadata(topicId, 'Summarized Name', undefined, undefined, false)
+      const before = okValue(agg.updateTopicMetadata(topicId))
+      const result = agg.updateTopicMetadata(topicId, 'Summarized Name', undefined, undefined, false, 'New Topic', true)
+      expect(result.ok).toBe(true)
+      // Established current-wire behavior (no new IPC result type): the
+      // returned name coincides with the request, but nothing was written —
+      // the manual name/false row is returned unchanged.
+      expect(okValue(result).name).toBe('Summarized Name')
+      expect(okValue(result).isAutoNamingEligible).toBe(false)
+      expect(okValue(result).updatedAt).toBe(before.updatedAt)
+    })
+
     it('updateTopicMetadata conditional: stale name preimage is a graceful no-op', () => {
       const topicId = `t-${uid()}`
       agg.ensureTopic(topicId)

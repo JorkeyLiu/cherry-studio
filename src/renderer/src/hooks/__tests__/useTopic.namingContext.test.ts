@@ -9,7 +9,7 @@ const { dbServiceMocks, persistAutoMock, summaryMock, settingMock, dispatchMock,
         _topicId: string,
         name: string,
         _expected: { expectedName?: string | null; expectedIsAutoNamingEligible?: boolean | null }
-      ) => ({ name })
+      ) => ({ name, isAutoNamingEligible: false })
     ),
     summaryMock: vi.fn(),
     settingMock: vi.fn(),
@@ -95,7 +95,7 @@ describe('autoRenameTopic — bounded naming authority', () => {
         _topicId: string,
         name: string,
         _expected: { expectedName?: string | null; expectedIsAutoNamingEligible?: boolean | null }
-      ) => ({ name })
+      ) => ({ name, isAutoNamingEligible: false })
     )
     summaryMock.mockReset()
     summaryMock.mockResolvedValue({ text: 'Summarized Name' })
@@ -266,12 +266,12 @@ describe('autoRenameTopic — bounded naming authority', () => {
     expect(persistAutoMock).toHaveBeenCalledOnce()
   })
 
-  it('Redux ineligibility blocks even when authority eligibility is true', async () => {
+  it('Redux projection false does not gate an eligible authority read', async () => {
     seedStore({ id: 'topic-1', assistantId: 'assistant-1', name: 'New Topic', isAutoNamingEligible: false })
     dbServiceMocks.fetchTopicNamingContext.mockResolvedValue(namingContext())
     await autoRenameTopic(assistant, 'topic-1')
-    expect(summaryMock).not.toHaveBeenCalled()
-    expect(persistAutoMock).not.toHaveBeenCalled()
+    expect(summaryMock).toHaveBeenCalledOnce()
+    expect(persistAutoMock).toHaveBeenCalledOnce()
   })
 
   it('non-default authority name with ineligible state is preserved without summary', async () => {
@@ -291,7 +291,7 @@ describe('autoRenameTopic — bounded naming authority', () => {
     // Wait until the summary request is actually in flight (initial authority
     // read already captured), then intervene before resolving.
     await vi.waitFor(() => expect(summaryMock).toHaveBeenCalledTimes(1))
-    persistAutoMock.mockImplementationOnce(async () => ({ name: 'My Manual Title' }))
+    persistAutoMock.mockImplementationOnce(async () => ({ name: 'My Manual Title', isAutoNamingEligible: false }))
     seedStore({ id: 'topic-1', assistantId: 'assistant-1', name: 'My Manual Title', isAutoNamingEligible: false })
     resolveSummary({ text: 'Stale Summary' })
     await run
@@ -304,7 +304,7 @@ describe('autoRenameTopic — bounded naming authority', () => {
   it('intervening successful auto name discards stale result (changed preimage no-op)', async () => {
     dbServiceMocks.fetchTopicNamingContext.mockResolvedValue(namingContext())
     summaryMock.mockResolvedValue({ text: 'Stale Summary' })
-    persistAutoMock.mockResolvedValueOnce({ name: 'Fresh Auto Name' })
+    persistAutoMock.mockResolvedValueOnce({ name: 'Fresh Auto Name', isAutoNamingEligible: false })
     seedStore({ id: 'topic-1', assistantId: 'assistant-1', name: 'Fresh Auto Name', isAutoNamingEligible: true })
     await autoRenameTopic(assistant, 'topic-1')
     expect(persistAutoMock).toHaveBeenCalledOnce()
@@ -325,7 +325,7 @@ describe('autoRenameTopic — bounded naming authority', () => {
   it('missing Redux topic at commit time never reintroduces the topic', async () => {
     dbServiceMocks.fetchTopicNamingContext.mockResolvedValue(namingContext())
     summaryMock.mockResolvedValue({ text: 'Late Summary' })
-    persistAutoMock.mockResolvedValueOnce({ name: 'Late Summary' })
+    persistAutoMock.mockResolvedValueOnce({ name: 'Late Summary', isAutoNamingEligible: false })
     getStateMock.mockReturnValue({
       assistants: { assistants: [{ id: 'assistant-1', topics: [] }] },
       runtime: { chat: { renamingTopics: [], newlyRenamedTopics: [] } }
@@ -334,7 +334,7 @@ describe('autoRenameTopic — bounded naming authority', () => {
     expect(updateTopicMock).not.toHaveBeenCalled()
   })
 
-  it('successful conditional write updates only the intended name from latest Redux (no stale flag revert)', async () => {
+  it('successful conditional write updates name and consumes eligibility from latest Redux', async () => {
     seedStore({
       id: 'topic-1',
       assistantId: 'assistant-1',
@@ -345,14 +345,33 @@ describe('autoRenameTopic — bounded naming authority', () => {
     })
     dbServiceMocks.fetchTopicNamingContext.mockResolvedValue(namingContext())
     summaryMock.mockResolvedValue({ text: 'Fresh Name' })
-    persistAutoMock.mockResolvedValueOnce({ name: 'Fresh Name' })
+    persistAutoMock.mockResolvedValueOnce({ name: 'Fresh Name', isAutoNamingEligible: false })
     await autoRenameTopic(assistant, 'topic-1')
     expect(updateTopicMock).toHaveBeenCalledOnce()
     const payload = updateTopicMock.mock.calls[0][0]
     expect(payload.topic.name).toBe('Fresh Name')
     expect(payload.topic.pinned).toBe(true)
     expect(payload.topic.prompt).toBe('keep-me')
-    expect(payload.topic.isAutoNamingEligible).toBe(true)
+    expect(payload.topic.isAutoNamingEligible).toBe(false)
+  })
+
+  it('successful automatic naming consumes eligibility: a second call with authority false never summarizes', async () => {
+    dbServiceMocks.fetchTopicNamingContext.mockResolvedValueOnce(namingContext())
+    await autoRenameTopic(assistant, 'topic-1')
+    expect(summaryMock).toHaveBeenCalledOnce()
+    expect(persistAutoMock).toHaveBeenCalledOnce()
+    expect(updateTopicMock).toHaveBeenCalledOnce()
+    expect(updateTopicMock.mock.calls[0][0].topic.isAutoNamingEligible).toBe(false)
+
+    dbServiceMocks.fetchTopicNamingContext.mockResolvedValue(
+      namingContext({
+        topic: { id: 'topic-1', name: 'Summarized Name', isAutoNamingEligible: false }
+      })
+    )
+    await autoRenameTopic(assistant, 'topic-1')
+    expect(summaryMock).toHaveBeenCalledOnce()
+    expect(persistAutoMock).toHaveBeenCalledOnce()
+    expect(updateTopicMock).toHaveBeenCalledOnce()
   })
 
   it('passes the captured branch route through (true-branch send preserves logical name contract)', async () => {

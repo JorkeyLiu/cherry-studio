@@ -94,14 +94,17 @@ interface Props {
   setActiveTopic: (topic: Topic) => void
 }
 
-// Manual Auto Rename projection guard (bounded same-name collision fix).
+// Manual Auto Rename projection guard.
 // Main returns the current wire unchanged on preimage mismatch (graceful
-// no-op). A name-only `wire.name === summaryText` check is insufficient: an
-// intervening manual rename to exactly `summaryText` no-ops atomically but
-// still matches by name. The projection must therefore require the
-// authoritative returned eligibility to equal the requested `true`; any other
-// value (false/null/undefined) means the automatic write did not win and the
-// Redux projection must be left untouched.
+// no-op). The conditional write requests eligibility `false` (it consumes
+// the one-time qualification, never re-arms it), so the projection must
+// require the authoritative returned eligibility to equal the requested
+// `false`; any other value (true/null/undefined) means the automatic write
+// did not win and the Redux projection must be left untouched.
+// Same-name collision: an intervening manual rename to exactly
+// `summaryText` already carries `false`, so the current-wire return matches
+// both checks; projecting it is a same-value no-op (the manual name and
+// `false` survive) within the existing wire — no new IPC result type.
 // Returns the projected Topic on authoritative success, otherwise null.
 export function resolveManualAutoRenameProjection(
   wire: { name?: string | null; isAutoNamingEligible?: boolean | null },
@@ -111,13 +114,13 @@ export function resolveManualAutoRenameProjection(
   if (wire.name !== summaryText) {
     return null
   }
-  if (wire.isAutoNamingEligible !== true) {
+  if (wire.isAutoNamingEligible !== false) {
     return null
   }
   return {
     ...latest,
     name: wire.name ?? summaryText,
-    isAutoNamingEligible: true
+    isAutoNamingEligible: false
   } as Topic
 }
 
@@ -491,14 +494,14 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
               if (summaryText) {
                 let wire: { name?: string | null; isAutoNamingEligible?: boolean | null }
                 try {
-                  // Name + re-enable eligibility only; Main guards the
+                  // Name + consume eligibility only; Main guards the
                   // preimage atomically. Missing topic throws NOT_FOUND → no-op.
                   wire = await dbService.updateTopicMetadata(
                     topicIdForRename,
                     summaryText,
                     undefined,
                     undefined,
-                    true,
+                    false,
                     expectedPreimage
                   )
                 } catch (err) {
@@ -514,10 +517,11 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
                 if (!latest) {
                   return
                 }
-                // Authoritative flag guard: same-name collision (intervening
-                // manual rename to exactly summaryText) no-ops atomically with
-                // flag true — never clear the projection flag. Null/skip when
-                // the returned flag is not the requested false.
+                // Authoritative flag guard: skip the projection when the
+                // returned flag is not the requested false (conditional
+                // rejection). A same-name collision returns the current wire
+                // (name already summaryText, flag already false), so any
+                // projection there is same-value only.
                 const data = resolveManualAutoRenameProjection(wire, summaryText, latest)
                 if (!data) {
                   return

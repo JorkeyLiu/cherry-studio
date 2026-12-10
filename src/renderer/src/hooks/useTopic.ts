@@ -157,15 +157,10 @@ export const autoRenameTopic = async (assistant: Assistant, topicId: string, bra
       return
     }
 
-    // One explicit eligibility state, read from both authority and projection:
-    // automatic naming requires authority true, and an explicit projection
-    // false still blocks a stale authority read. Title text is never a
+    // Eligibility is decided solely by the Main authority; Redux is only a
+    // projection and never a second eligibility gate. Title text is never a
     // predicate.
-    const reduxTopicAtRead = store
-      .getState()
-      .assistants.assistants.flatMap((a) => a.topics)
-      .find((t) => t.id === topicId)
-    if (authorityTopic.isAutoNamingEligible !== true || reduxTopicAtRead?.isAutoNamingEligible === false) {
+    if (authorityTopic.isAutoNamingEligible !== true) {
       return
     }
 
@@ -184,23 +179,25 @@ export const autoRenameTopic = async (assistant: Assistant, topicId: string, bra
       if (!name) {
         return false
       }
-      let wire: { name?: string | null }
+      let wire: { name?: string | null; isAutoNamingEligible?: boolean | null }
       try {
         // Atomic Main guard: stale preimage (intervening manual rename,
-        // non-default change, flag flip) returns the current wire unchanged.
+        // flag flip) returns the current wire unchanged and writes nothing.
+        // The same conditional write consumes eligibility on success.
         // Missing topic throws NOT_FOUND → graceful no-op.
         wire = await persistAutomaticTopicName(topicId, name, expectedPreimage)
       } catch {
         return false
       }
-      // Guarded no-op: Main kept the old name (changed preimage) or the topic
-      // is gone → never touch the projection, never reintroduce the topic.
-      if (wire.name !== name) {
+      // Guarded no-op: Main kept the old name / did not consume eligibility
+      // (changed preimage) or the topic is gone → never touch the
+      // projection, never reintroduce the topic, eligibility unchanged.
+      if (wire.name !== name || wire.isAutoNamingEligible !== false) {
         return false
       }
       // Projection update only after the authoritative change, built from the
       // latest Redux topic (never the stale pre-await snapshot) so only the
-      // intended name changes and stale whole-topic flags are never reverted.
+      // intended name changes and eligibility reflects the consumption.
       const latest = store
         .getState()
         .assistants.assistants.flatMap((a) => a.topics)
@@ -208,7 +205,7 @@ export const autoRenameTopic = async (assistant: Assistant, topicId: string, bra
       if (!latest) {
         return false
       }
-      const data = { ...latest, name: wire.name ?? name } as Topic
+      const data = { ...latest, name: wire.name ?? name, isAutoNamingEligible: false } as Topic
       if (topicId === _activeTopic?.id) {
         _setActiveTopic(data)
       }
