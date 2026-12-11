@@ -50,6 +50,15 @@ const { mockLogger, mockSqliteInstances, MockDatabase, appliedMigrationKeys, mak
       // Empty FTS index — the smoke MATCH matches no document (stmt.get() → undefined).
       return { get: vi.fn(() => undefined) }
     }
+    // Migration 022 postflight: `verifyFtsExternalContentIntegrity` runs the
+    // migration-004 count probes (matched above) plus one projection-drift probe
+    // on the RAW handle. The mocked database is EMPTY, so the drift count is
+    // zero and the postflight passes — mirroring a fresh production DB. The
+    // rank-1 integrity-check is a `run()` on that handle, which the fallback
+    // statement already provides.
+    if (sql === MIGRATION_022_POSTFLIGHT_PROJECTION_DRIFT_SQL) {
+      return { get: vi.fn(() => ({ n: 0 })) }
+    }
     return { get: vi.fn(() => undefined), all: vi.fn(() => []), run: vi.fn(() => ({ changes: 0 })) }
   }
 
@@ -229,6 +238,7 @@ import {
   MIGRATION_004_PARITY_FTS_COUNT_SQL,
   MIGRATION_004_PARITY_FTS_OUTER_SQL,
   MIGRATION_004_PARITY_NORMALIZED_COUNT_SQL,
+  MIGRATION_022_POSTFLIGHT_PROJECTION_DRIFT_SQL,
   MIGRATIONS,
   runMigrations
 } from '../migration'
@@ -724,8 +734,8 @@ describe('BetterSqlite3BackupAdapter', () => {
 // ---------------------------------------------------------------------------
 
 describe('Migration registry', () => {
-  it('should have exactly eleven migrations (001 + 002 + 003 + 004 + 015 + 016 + 017 + 018 + 019 + 020 + 021)', () => {
-    expect(MIGRATIONS).toHaveLength(11)
+  it('should have exactly twelve migrations (001 + 002 + 003 + 004 + 015 + 016 + 017 + 018 + 019 + 020 + 021 + 022)', () => {
+    expect(MIGRATIONS).toHaveLength(12)
     expect(MIGRATIONS[0].key).toBe('001_initial_schema')
     expect(MIGRATIONS[1].key).toBe('002_corrective_schema')
     expect(MIGRATIONS[2].key).toBe('003_fts5_normalized_search')
@@ -737,6 +747,7 @@ describe('Migration registry', () => {
     expect(MIGRATIONS[8].key).toBe('019_retire_segment_fold')
     expect(MIGRATIONS[9].key).toBe('020_topic_segment_header_identity')
     expect(MIGRATIONS[10].key).toBe('021_topic_segment_single_membership')
+    expect(MIGRATIONS[11].key).toBe('022_fts_external_content')
   })
 
   it('001_initial_schema should have SQL statements', () => {

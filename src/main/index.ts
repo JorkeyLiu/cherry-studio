@@ -36,6 +36,7 @@ import { versionService } from './services/VersionService'
 import { windowService } from './services/WindowService'
 import { initWebviewHotkeys } from './services/WebviewService'
 import { chatDbService } from './services/chatDb'
+import type { RestoreRejectionReason } from './services/chatDb/restoreStaging'
 import { runAsyncFunction } from './utils'
 import { installStdioBrokenPipeGuard } from './utils/stdioErrorGuard'
 import { extractRtkBinaries } from './utils/rtk'
@@ -156,21 +157,28 @@ if (!app.requestSingleInstanceLock()) {
     // Check for backup restore marker and complete restoration (highest priority, before window creation)
     const { BackupManager } = await import('./services/BackupManager')
 
+    // A rejected staging is a normal outcome: the staged backup could not be
+    // prepared, so it was discarded and the app continues on the existing live
+    // data. Only a failure after the live Data directory was replaced
+    // propagates, and only that skips chat DB initialisation.
     let restoreSucceeded = true
+    let rejectedRestoreReason: RestoreRejectionReason | null = null
     try {
-      await BackupManager.handleStartupRestore()
+      const outcome = await BackupManager.handleStartupRestore()
+      if (outcome.status === 'rejected') {
+        rejectedRestoreReason = outcome.reason
+      }
     } catch (error) {
       restoreSucceeded = false
       logger.error(
-        'Startup restore failed — staged restore directories retained for retry on next startup. ' +
+        'Startup restore failed after the live data directory was replaced — ' +
           'Chat DB will not be initialised this session to prevent unchecked use.',
         error as Error
       )
     }
 
-    // LOCK-6013: Clean up orphaned extraction directories from crashed restores.
-    // Must run AFTER handleStartupRestore (which may leave .restore dirs for retry)
-    // and BEFORE chatDbService.init().
+    // LOCK-6013: Clean up stale extraction workspaces from crashed restores.
+    // Must run AFTER handleStartupRestore and BEFORE chatDbService.init().
     try {
       await BackupManager.cleanupOrphanedExtractions()
     } catch {
@@ -192,6 +200,13 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     const mainWindow = windowService.createMainWindow()
+
+    // Surface a rejected restore once a window exists: the restore did not
+    // happen, the current data is unchanged, and retrying means restoring the
+    // same backup file again.
+    if (rejectedRestoreReason !== null) {
+      BackupManager.presentRestoreRejection(rejectedRestoreReason)
+    }
 
     new TrayService()
 

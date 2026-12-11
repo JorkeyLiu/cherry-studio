@@ -3,6 +3,7 @@ import { normalizeSearchText } from '@shared/searchTextNormalization'
 import type Database from 'better-sqlite3'
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 
+import { runFtsRank1IntegrityCheck } from './ftsIntegrity'
 import { migrationState } from './schema'
 
 const logger = loggerService.withContext('ChatDbMigration')
@@ -63,20 +64,35 @@ export interface MigrationEntry {
    * before touching the derived projection (LOCK-001/003).
    */
   preflight?: (rawSqlite: Database.Database) => void
+  /**
+   * Optional postflight hook executed INSIDE the migration transaction, AFTER
+   * every `sql` statement has run and BEFORE the migration is recorded. It
+   * receives the raw better-sqlite3 handle sharing the open transaction. A
+   * throw rolls the whole migration back and leaves it unrecorded (fail
+   * closed). Used by migration 022 to re-verify the rebuilt external-content
+   * FTS index against its content before committing.
+   */
+  postflight?: (rawSqlite: Database.Database) => void
 }
 
 // ===========================================================================
 // Derived search projection — single source of truth (LOCK-FTS-2)
 // ===========================================================================
 //
-// Migration 004 (`004_fts_rowid_identity`) is the CURRENT schema for the
-// derived projection. Its DDL/backfill/trigger statements are assembled from
-// the named constants below. The candidate-only deferred rebuild helper
-// (chatDbImport/ftsProjection.ts) executes DERIVED_PROJECTION_DROP_SQL /
-// DERIVED_PROJECTION_REBUILD_SQL from the SAME constants — no duplicated
-// strings, no reliance on the migration array index. A migration-004-applied
-// schema must remain byte/semantic equivalent to the candidate rebuild
-// (LOCK-FTS-6, migration-004 generation).
+// Two generations exist here. Migration 004 (`004_fts_rowid_identity`)
+// established the rowid-identity schema with a CONTENT-BEARING FTS table; the
+// constants in this section are that generation's DDL and stay byte-identical
+// because migration 004 is frozen. Migration 022
+// (`022_fts_external_content`) is the CURRENT generation: it rebuilds the FTS
+// object as external content over `message_blocks_normalized` (see the
+// MIGRATION_022 / `*_EXTERNAL_CONTENT_SQL` constants).
+//
+// The two `DERIVED_PROJECTION_*` arrays below are the full drop+rebuild
+// sequence for the derived projection. They are currently UNREFERENCED: no
+// migration, service, or test executes them, and the candidate-local helper
+// that used to own them belongs to the retired external-app import pipeline.
+// They are kept only as the reference sequence for recreating the projection
+// from scratch, and are NOT a migration path.
 //
 // Migration 003 was frozen byte-identically into the MIGRATION_003_* legacy
 // constants below: 003 created the ORIGINAL schema (block_id TEXT PRIMARY
@@ -200,7 +216,7 @@ export const MIGRATION_003_CREATE_MESSAGE_BLOCKS_NORMALIZED_DELETE_TRIGGER_SQL =
        END`
 
 // ---------------------------------------------------------------------------
-// Migration 004 (current) schema constants — LOCK-FTS-2 single source
+// Migration 004 (frozen generation) schema constants
 //
 // rowid identity design (LOCK-003/004): `message_blocks_normalized` gains a
 // stable integer PRIMARY KEY (`rowid INTEGER PRIMARY KEY AUTOINCREMENT`) that
@@ -209,6 +225,9 @@ export const MIGRATION_003_CREATE_MESSAGE_BLOCKS_NORMALIZED_DELETE_TRIGGER_SQL =
 // FROM message_blocks_normalized WHERE block_id = ...)` — an indexed lookup
 // on the unique block_id plus a direct FTS5 rowid delete — never a scan of
 // the UNINDEXED block_id column. FTS content/search semantics are unchanged.
+//
+// Frozen with migration 004: the CURRENT FTS definition is
+// `CREATE_MESSAGE_BLOCKS_FTS_EXTERNAL_CONTENT_SQL` (migration 022).
 // ---------------------------------------------------------------------------
 
 /**
@@ -229,9 +248,13 @@ export const CREATE_MESSAGE_BLOCKS_NORMALIZED_SQL = `CREATE TABLE IF NOT EXISTS 
 export const CREATE_MESSAGE_BLOCKS_NORMALIZED_MESSAGE_ID_INDEX_SQL = `CREATE INDEX IF NOT EXISTS message_blocks_normalized_message_id_idx ON message_blocks_normalized(message_id)`
 
 /**
- * CREATE VIRTUAL TABLE for the FTS5 trigram index (LOCK-FTS-2 single source).
- * `block_id UNINDEXED` is retained: it is carried as a projection column for
- * search results, never scanned — FTS rows are addressed by rowid.
+ * CREATE VIRTUAL TABLE for the FTS5 trigram index — the migration 004
+ * generation (content-bearing, duplicated `_content` shadow). Migration 022
+ * replaces it with `CREATE_MESSAGE_BLOCKS_FTS_EXTERNAL_CONTENT_SQL`, so no
+ * migration or service references this constant any more; it is kept to
+ * document the frozen generation. `block_id UNINDEXED` is retained in both
+ * generations: it is carried as a projection column for search results, never
+ * scanned — FTS rows are addressed by rowid.
  */
 export const CREATE_MESSAGE_BLOCKS_FTS_SQL = `CREATE VIRTUAL TABLE IF NOT EXISTS message_blocks_fts USING fts5(
         block_id UNINDEXED,
@@ -256,6 +279,10 @@ export const BACKFILL_MESSAGE_BLOCKS_NORMALIZED_SQL = `INSERT INTO message_block
  * normalized table (LOCK-FTS-2 single source; LOCK-003 rowid identity).
  * Reading rowid from message_blocks_normalized guarantees FTS rowid ===
  * normalized rowid regardless of insertion order — no scan-order reliance.
+ *
+ * Like `CREATE_MESSAGE_BLOCKS_FTS_SQL` above, this is the 004 generation and is
+ * no longer referenced: migration 004 leaves the 003-built FTS table intact,
+ * and migration 022 rebuilds the index from external content instead.
  */
 export const BACKFILL_MESSAGE_BLOCKS_FTS_SQL = `INSERT INTO message_blocks_fts (rowid, block_id, normalized_content)
        SELECT
@@ -321,6 +348,103 @@ export const CREATE_MESSAGE_BLOCKS_NORMALIZED_DELETE_TRIGGER_SQL = `CREATE TRIGG
          DELETE FROM message_blocks_normalized WHERE block_id = OLD.id;
        END`
 
+// ===========================================================================
+// Migration 022 (current derived-projection generation) — FTS5
+// external-content over message_blocks_normalized
+// ===========================================================================
+//
+// Migration 004 left the FTS5 trigram table as a normal content-bearing table:
+// FTS5 duplicated every normalized document into its private `_content` shadow
+// table. Migration 022 rebuilds it as an external-content table whose content
+// is `message_blocks_normalized` (content_rowid = its INTEGER PRIMARY KEY
+// rowid), removing the duplicate `_content` shadow while preserving the exact
+// (rowid, block_id, normalized_content) projection and every search semantic.
+//
+// External-content synchronization differs from a content-bearing table: FTS5
+// no longer owns the content rows, so a delete must remove the index postings
+// using the OLD indexed values BEFORE the content row disappears:
+//
+//   INSERT INTO message_blocks_fts(message_blocks_fts, rowid, block_id,
+//                                 normalized_content)
+//     SELECT 'delete', rowid, block_id, normalized_content
+//     FROM message_blocks_normalized WHERE block_id = ...;
+//
+// A plain `DELETE FROM message_blocks_fts WHERE rowid = ...` cannot work in
+// external-content mode. Trigger order therefore matters: INSERT/UPDATE are
+// AFTER triggers that issue the FTS 'delete' before deleting/reinserting the
+// normalized row, and DELETE is a BEFORE trigger because the
+// message_blocks_normalized FK CASCADE would otherwise remove the content row
+// before the old values could be read.
+
+/** Migration 022 version key. */
+export const MIGRATION_022_KEY = '022_fts_external_content'
+
+/**
+ * External-content FTS5 table over the normalized projection. `block_id` stays
+ * UNINDEXED and is projected from the content table at query time; rowids are
+ * the normalized INTEGER PRIMARY KEY rowids.
+ */
+export const CREATE_MESSAGE_BLOCKS_FTS_EXTERNAL_CONTENT_SQL = `CREATE VIRTUAL TABLE message_blocks_fts USING fts5(
+        block_id UNINDEXED,
+        normalized_content,
+        content='message_blocks_normalized',
+        content_rowid='rowid',
+        tokenize='trigram'
+      )`
+
+/** FTS5 'rebuild' command: reconstruct the index from the external content. */
+export const REBUILD_MESSAGE_BLOCKS_FTS_EXTERNAL_CONTENT_SQL = `INSERT INTO message_blocks_fts(message_blocks_fts) VALUES('rebuild')`
+
+/**
+ * INSERT sync trigger for external content. The FTS 'delete' uses the old
+ * indexed values while the normalized row is still present; the FTS insert
+ * reuses the rowid of the just-inserted normalized row.
+ */
+export const CREATE_MESSAGE_BLOCKS_NORMALIZED_INSERT_TRIGGER_EXTERNAL_CONTENT_SQL = `CREATE TRIGGER IF NOT EXISTS message_blocks_normalized_insert
+      AFTER INSERT ON message_blocks
+      BEGIN
+        INSERT INTO message_blocks_fts(message_blocks_fts, rowid, block_id, normalized_content)
+        SELECT 'delete', rowid, block_id, normalized_content
+        FROM message_blocks_normalized WHERE block_id = NEW.id;
+        DELETE FROM message_blocks_normalized WHERE block_id = NEW.id;
+        INSERT INTO message_blocks_normalized (block_id, message_id, normalized_content)
+        SELECT NEW.id, NEW.message_id, chatdb_normalize(NEW.content)
+        WHERE NEW.type = 'main_text' AND NEW.content IS NOT NULL;
+        INSERT INTO message_blocks_fts (rowid, block_id, normalized_content)
+        SELECT rowid, block_id, normalized_content
+        FROM message_blocks_normalized WHERE block_id = NEW.id;
+      END`
+
+/** UPDATE sync trigger for content/type/message_id (external content). */
+export const CREATE_MESSAGE_BLOCKS_NORMALIZED_UPDATE_TRIGGER_EXTERNAL_CONTENT_SQL = `CREATE TRIGGER IF NOT EXISTS message_blocks_normalized_update
+      AFTER UPDATE OF content, type, message_id ON message_blocks
+      BEGIN
+        INSERT INTO message_blocks_fts(message_blocks_fts, rowid, block_id, normalized_content)
+        SELECT 'delete', rowid, block_id, normalized_content
+        FROM message_blocks_normalized WHERE block_id = OLD.id;
+        DELETE FROM message_blocks_normalized WHERE block_id = OLD.id;
+        INSERT INTO message_blocks_normalized (block_id, message_id, normalized_content)
+        SELECT NEW.id, NEW.message_id, chatdb_normalize(NEW.content)
+        WHERE NEW.type = 'main_text' AND NEW.content IS NOT NULL;
+        INSERT INTO message_blocks_fts (rowid, block_id, normalized_content)
+        SELECT rowid, block_id, normalized_content
+        FROM message_blocks_normalized WHERE block_id = NEW.id;
+      END`
+
+/**
+ * DELETE sync trigger (external content). BEFORE DELETE: the FK CASCADE on
+ * message_blocks_normalized would remove the content row first, so the old
+ * indexed values must be read and removed from the index while they exist.
+ */
+export const CREATE_MESSAGE_BLOCKS_NORMALIZED_DELETE_TRIGGER_EXTERNAL_CONTENT_SQL = `CREATE TRIGGER IF NOT EXISTS message_blocks_normalized_delete
+      BEFORE DELETE ON message_blocks
+      BEGIN
+        INSERT INTO message_blocks_fts(message_blocks_fts, rowid, block_id, normalized_content)
+        SELECT 'delete', rowid, block_id, normalized_content
+        FROM message_blocks_normalized WHERE block_id = OLD.id;
+        DELETE FROM message_blocks_normalized WHERE block_id = OLD.id;
+      END`
+
 /**
  * Derived-object drops in the mandatory safe order (LOCK-FTS-3/4): triggers
  * first (they reference the tables), then the FTS virtual table, then the
@@ -336,31 +460,32 @@ export const DERIVED_PROJECTION_DROP_SQL: readonly string[] = [
 ]
 
 /**
- * Complete candidate rebuild sequence (LOCK-FTS-4): drop-if-exists in safe
- * order → recreate normalized table/index/FTS → backfill normalized and FTS
- * → recreate the three sync triggers. Executed atomically and exactly once
- * by the candidate-local helper (chatDbImport/ftsProjection.ts) AFTER the
- * data plane finalizes and BEFORE any seal path. This is the single source
- * of truth for the rebuild — identical bytes to a trigger-maintained
- * (migration-004-applied) schema (LOCK-FTS-6, migration-004 generation).
+ * Complete candidate rebuild sequence: drop-if-exists in safe order →
+ * recreate the normalized table/index → create the external-content FTS table
+ * and rebuild its index from the content table → recreate the three sync
+ * triggers in external-content order.
+ *
+ * Currently UNREFERENCED (see the section header): the candidate-local helper
+ * from the retired external-app import pipeline is gone, so nothing executes
+ * this array. It describes the current-generation projection produced by
+ * migration 022 — not a byte-for-byte copy of an existing database file.
  */
 export const DERIVED_PROJECTION_REBUILD_SQL: readonly string[] = [
   ...DERIVED_PROJECTION_DROP_SQL,
   CREATE_MESSAGE_BLOCKS_NORMALIZED_SQL,
   CREATE_MESSAGE_BLOCKS_NORMALIZED_MESSAGE_ID_INDEX_SQL,
-  CREATE_MESSAGE_BLOCKS_FTS_SQL,
   BACKFILL_MESSAGE_BLOCKS_NORMALIZED_SQL,
-  BACKFILL_MESSAGE_BLOCKS_FTS_SQL,
-  CREATE_MESSAGE_BLOCKS_NORMALIZED_INSERT_TRIGGER_SQL,
-  CREATE_MESSAGE_BLOCKS_NORMALIZED_UPDATE_TRIGGER_SQL,
-  CREATE_MESSAGE_BLOCKS_NORMALIZED_DELETE_TRIGGER_SQL
+  CREATE_MESSAGE_BLOCKS_FTS_EXTERNAL_CONTENT_SQL,
+  REBUILD_MESSAGE_BLOCKS_FTS_EXTERNAL_CONTENT_SQL,
+  CREATE_MESSAGE_BLOCKS_NORMALIZED_INSERT_TRIGGER_EXTERNAL_CONTENT_SQL,
+  CREATE_MESSAGE_BLOCKS_NORMALIZED_UPDATE_TRIGGER_EXTERNAL_CONTENT_SQL,
+  CREATE_MESSAGE_BLOCKS_NORMALIZED_DELETE_TRIGGER_EXTERNAL_CONTENT_SQL
 ]
-
 // ===========================================================================
 // Migration 004 preflight — FTS/normalized rowid parity (LOCK-001/002/003)
 // ===========================================================================
 //
-// Migration 004 (current schema) no longer rebuilds the FTS trigram index for
+// Migration 004 (frozen generation) no longer rebuilds the FTS trigram index for
 // existing 003 databases: it verifies that the frozen 003 projections are
 // mutually consistent FIRST, then rebuilds only `message_blocks_normalized`
 // (preserving explicit rowids) and installs the rowid-addressable triggers,
@@ -603,6 +728,99 @@ export function verifySegmentSingleMembership(rawSqlite: Database.Database): Seg
     )
   }
   return { multiFiledCount: 0 }
+}
+
+/**
+ * Migration 022 postflight projection-drift probe: normalized rows whose
+ * `block_id` has no canonical block, or whose `message_id` disagrees with the
+ * canonical block's. `block_id`/`message_id` are projected from the content
+ * table in external-content mode, so agreement must be read against the
+ * canonical row. Count only — never block IDs or content.
+ *
+ * The three count probes this verifier uses are the migration-004 parity
+ * constants ({@link MIGRATION_004_PARITY_CANONICAL_COUNT_SQL},
+ * {@link MIGRATION_004_PARITY_NORMALIZED_COUNT_SQL},
+ * {@link MIGRATION_004_PARITY_FTS_COUNT_SQL}); this is the one probe 022 adds.
+ */
+export const MIGRATION_022_POSTFLIGHT_PROJECTION_DRIFT_SQL = `SELECT COUNT(*) AS n FROM message_blocks_normalized n
+         LEFT JOIN message_blocks mb ON mb.id = n.block_id
+         WHERE mb.id IS NULL OR n.message_id != mb.message_id`
+/**
+ * Typed failure raised by migration 022's preflight/postflight. The message is
+ * a fixed, count-only classification — never block IDs or content. Throwing
+ * inside the migration transaction rolls the whole migration back atomically
+ * (022 stays unrecorded) and leaves the migration-004 projection intact.
+ */
+export class MigrationFtsExternalContentError extends Error {
+  constructor(detail: string, cause?: unknown) {
+    super(
+      `Migration 022 FTS external-content check failed: ${detail}. ` +
+        'The migration was rolled back; the existing search projection was not changed.'
+    )
+    this.name = 'MigrationFtsExternalContentError'
+    if (cause !== undefined) {
+      this.cause = cause
+    }
+  }
+}
+
+/**
+ * Verify that the external-content FTS index agrees with its content table and
+ * with the canonical MAIN_TEXT rows. Pure read except for the FTS5
+ * integrity-check special command, which mutates nothing.
+ *
+ * Fails closed with {@link MigrationFtsExternalContentError} on count drift,
+ * on block_id/message_id projection drift, or when FTS5 reports index drift
+ * (rank-1 integrity-check) / an unreadable index.
+ *
+ * @param rawSqlite  Raw better-sqlite3 handle inside the migration transaction.
+ */
+export function verifyFtsExternalContentIntegrity(rawSqlite: Database.Database): void {
+  let canonicalCount: { n: number }
+  let normalizedCount: { n: number }
+  let ftsCount: { n: number }
+  let projectionDrift: { n: number }
+  try {
+    canonicalCount = rawSqlite.prepare(MIGRATION_004_PARITY_CANONICAL_COUNT_SQL).get() as { n: number }
+    normalizedCount = rawSqlite.prepare(MIGRATION_004_PARITY_NORMALIZED_COUNT_SQL).get() as { n: number }
+    ftsCount = rawSqlite.prepare(MIGRATION_004_PARITY_FTS_COUNT_SQL).get() as { n: number }
+    // block_id / message_id are projected from the content table in
+    // external-content mode, so an agreement check must read them back through
+    // the canonical row.
+    projectionDrift = rawSqlite.prepare(MIGRATION_022_POSTFLIGHT_PROJECTION_DRIFT_SQL).get() as { n: number }
+  } catch (cause) {
+    throw new MigrationFtsExternalContentError(
+      'the projection tables are missing or unreadable (malformed pre-state)',
+      cause
+    )
+  }
+
+  const drift: string[] = []
+  if (canonicalCount.n !== normalizedCount.n) {
+    drift.push(`${canonicalCount.n} canonical MAIN_TEXT row(s) vs ${normalizedCount.n} normalized row(s)`)
+  }
+  if (canonicalCount.n !== ftsCount.n) {
+    drift.push(`${canonicalCount.n} canonical MAIN_TEXT row(s) vs ${ftsCount.n} FTS document(s)`)
+  }
+  if (projectionDrift.n > 0) {
+    drift.push(`${projectionDrift.n} normalized row(s) without a canonical block or with a different message_id`)
+  }
+
+  // rank-1 integrity-check additionally cross-checks every index posting
+  // against the content table — the only probe that sees external-content
+  // index drift (COUNT(*)/rank-0/PRAGMA integrity_check are all blind to it).
+  try {
+    runFtsRank1IntegrityCheck(rawSqlite, MESSAGE_BLOCKS_FTS_TABLE)
+  } catch (cause) {
+    throw new MigrationFtsExternalContentError(
+      'the FTS index does not agree with its content table (index drift or malformed index)',
+      cause
+    )
+  }
+
+  if (drift.length > 0) {
+    throw new MigrationFtsExternalContentError(drift.join('; '))
+  }
 }
 
 /**
@@ -931,9 +1149,9 @@ export const MIGRATIONS: MigrationEntry[] = [
   // FROZEN (LOCK-FTS-2/-6 historical): this entry is assembled from the
   // MIGRATION_003_* legacy constants and is byte-identical to the released
   // migration. NEVER edit it. Migration 004 upgrades the schema it creates
-  // (stable FTS rowid identity); the CURRENT schema constants
-  // (CREATE_MESSAGE_BLOCKS_*_SQL etc.) belong to migration 004 and the
-  // candidate rebuild helper (chatDbImport/ftsProjection.ts).
+  // (stable FTS rowid identity) and migration 022 replaces its FTS object with
+  // external content; the CREATE_MESSAGE_BLOCKS_*_SQL constants belong to the
+  // frozen 004 generation.
   // =========================================================================
 
   {
@@ -1005,12 +1223,10 @@ export const MIGRATIONS: MigrationEntry[] = [
   //   message_blocks_fts is NOT touched: verified parity guarantees its
   //   (rowid, block_id) content already matches the rebuilt normalized table.
   //
-  // Fresh databases and import candidates (LOCK-004): the fresh 001→002→003
-  // path lands in the same verified state (003 backfills both tables in
-  // lockstep, so parity holds and 004 takes the no-rebuild path); the
-  // candidate-only deferred rebuild (chatDbImport/ftsProjection.ts) keeps
-  // building the CURRENT normalized+FTS schema from scratch via
-  // DERIVED_PROJECTION_REBUILD_SQL — never made a no-op.
+  // Fresh databases (LOCK-004): the fresh 001→002→003 path lands in the same
+  // verified state (003 backfills both tables in lockstep, so parity holds and
+  // 004 takes the no-rebuild path). Migration 022 later replaces the FTS object
+  // with external content; that is a separate migration, not a 004 branch.
   //
   // Idempotence: recorded in migration_state exactly once; every statement
   // is IF EXISTS/IF NOT EXISTS safe; a mid-migration failure (including the
@@ -1194,6 +1410,85 @@ export const MIGRATIONS: MigrationEntry[] = [
     sql: [
       `CREATE UNIQUE INDEX IF NOT EXISTS ${TOPIC_SEGMENT_MESSAGES_MESSAGE_ID_UNIQ_INDEX} ON topic_segment_messages(message_id)`
     ]
+  },
+
+  // =========================================================================
+  // 022 — FTS5 external content (current derived-projection generation)
+  // =========================================================================
+  //
+  // Upgrades the migration-004 FTS generation from a content-bearing FTS5
+  // table (private `_content` shadow duplicating every normalized document) to
+  // an external-content table over `message_blocks_normalized`.
+  //
+  // Safety:
+  //   [preflight] Re-verify the migration-004 invariants (FTS/normalized rowid
+  //               bijection, block_id/content agreement, canonical count
+  //               parity, FTS MATCH smoke) — fail closed on any drift/malformed
+  //               pre-state BEFORE any DDL.
+  //   1. Drop the three sync triggers.
+  //   2. Drop the content-bearing FTS virtual table (its `_content` shadow goes
+  //      with it; `message_blocks_normalized` — the single stored copy — is
+  //      never dropped or rewritten, so rowids and their meaning are preserved).
+  //   3. Create the external-content FTS virtual table and rebuild the index
+  //      from the content table.
+  //   4. Recreate the three sync triggers in external-content order
+  //      ('delete' with the OLD indexed values before the content row changes).
+  //   [postflight] Cross-check the rebuilt index against its content: canonical
+  //               count parity, projection agreement, and the FTS5 rank-1
+  //               integrity-check. A throw rolls everything back.
+  //
+  // Rollback: every step runs in the migration transaction, so a failure at any
+  // point (including the postflight) restores the untouched migration-004
+  // schema and leaves 022 unrecorded; a re-run resumes from that state.
+  //
+  // Search semantics are unchanged: block_id is still projected for results,
+  // MATCH still runs over normalized_content with the trigram tokenizer, and
+  // SearchRepository's LIKE fallback and exact regex filter are untouched.
+  // =========================================================================
+  {
+    key: MIGRATION_022_KEY,
+    description:
+      'FTS5 external content: rebuild message_blocks_fts over message_blocks_normalized (content=message_blocks_normalized, content_rowid=rowid) to remove the duplicated FTS _content shadow, with external-content sync triggers (delete by old indexed values before the content row changes) and a rank-1 integrity-check postflight',
+    preflight: (rawSqlite) => {
+      const parity = verifyFtsRowidParity(rawSqlite)
+      const drift: string[] = []
+      if (parity.ftsRowsWithoutNormalized > 0) {
+        drift.push(`${parity.ftsRowsWithoutNormalized} FTS document(s) with no normalized rowid`)
+      }
+      if (parity.normalizedRowCount !== parity.ftsRowCount) {
+        drift.push(
+          `${parity.normalizedRowCount} normalized row(s) vs ${parity.ftsRowCount} FTS document(s) — row counts differ`
+        )
+      }
+      if (parity.canonicalMainTextRowCount !== parity.normalizedRowCount) {
+        drift.push(
+          `${parity.canonicalMainTextRowCount} canonical MAIN_TEXT row(s) vs ${parity.normalizedRowCount} normalized row(s)`
+        )
+      }
+      if (parity.blockIdMismatches > 0) {
+        drift.push(`${parity.blockIdMismatches} rowid-matched row(s) with a different block_id`)
+      }
+      if (parity.normalizedContentMismatches > 0) {
+        drift.push(`${parity.normalizedContentMismatches} rowid-matched row(s) with different normalized content`)
+      }
+      if (drift.length > 0) {
+        throw new MigrationFtsExternalContentError(drift.join('; '))
+      }
+    },
+    postflight: (rawSqlite) => {
+      verifyFtsExternalContentIntegrity(rawSqlite)
+    },
+    sql: [
+      `DROP TRIGGER IF EXISTS ${MESSAGE_BLOCKS_NORMALIZED_INSERT_TRIGGER}`,
+      `DROP TRIGGER IF EXISTS ${MESSAGE_BLOCKS_NORMALIZED_UPDATE_TRIGGER}`,
+      `DROP TRIGGER IF EXISTS ${MESSAGE_BLOCKS_NORMALIZED_DELETE_TRIGGER}`,
+      `DROP TABLE IF EXISTS ${MESSAGE_BLOCKS_FTS_TABLE}`,
+      CREATE_MESSAGE_BLOCKS_FTS_EXTERNAL_CONTENT_SQL,
+      REBUILD_MESSAGE_BLOCKS_FTS_EXTERNAL_CONTENT_SQL,
+      CREATE_MESSAGE_BLOCKS_NORMALIZED_INSERT_TRIGGER_EXTERNAL_CONTENT_SQL,
+      CREATE_MESSAGE_BLOCKS_NORMALIZED_UPDATE_TRIGGER_EXTERNAL_CONTENT_SQL,
+      CREATE_MESSAGE_BLOCKS_NORMALIZED_DELETE_TRIGGER_EXTERNAL_CONTENT_SQL
+    ]
   }
 ]
 
@@ -1273,6 +1568,11 @@ export function runMigrations(db: BetterSQLite3Database<any>, rawSqlite: Databas
         for (const stmt of migration.sql) {
           tx.run(stmt)
         }
+
+        // Postflight runs INSIDE the same transaction, after all SQL/DDL and
+        // before the migration is recorded. A throw (e.g. the rebuilt FTS index
+        // disagreeing with its content) rolls everything back — fail closed.
+        migration.postflight?.(rawSqlite)
 
         tx.insert(migrationState)
           .values({

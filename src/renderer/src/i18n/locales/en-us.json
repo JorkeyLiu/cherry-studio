@@ -3227,6 +3227,18 @@
       "title": "Restore Progress",
       "validating": "Validating backup..."
     },
+    "rejected": {
+      "message": "The backup could not be applied, so it was discarded and your current data is unchanged. You can try restoring the same backup file again.",
+      "reason": {
+        "chat-db-index-drift": "The backup's search index is inconsistent with its content.",
+        "chat-db-migration-failed": "The backup's chat database could not be upgraded to the current version.",
+        "chat-db-missing": "The backup does not contain a chat database.",
+        "chat-db-unreadable": "The backup's chat database could not be opened.",
+        "chat-db-validation-failed": "The upgraded backup chat database did not pass validation.",
+        "restore-marker-failed": "The restore could not be prepared for activation."
+      },
+      "title": "Backup restore not applied"
+    },
     "title": "Data Restore"
   },
   "richEditor": {

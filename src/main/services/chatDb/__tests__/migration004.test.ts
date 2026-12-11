@@ -2,9 +2,11 @@
  * Migration 004 — FTS rowid identity tests (LOCK-003/004)
  *
  * Covers:
- * - Fresh DB applies 001 + 002 + 003 + 004; lands directly in the
- *   rowid-identity schema (normalized rowid INTEGER PRIMARY KEY
- *   AUTOINCREMENT, block_id UNIQUE).
+ * - Fresh DB applies the FULL migration registry: 001 + 002 + 003 + 004 here,
+ *   then 022 converts the FTS object to external content over
+ *   `message_blocks_normalized`. The 004 rowid-identity schema this file pins
+ *   (normalized rowid INTEGER PRIMARY KEY AUTOINCREMENT, block_id UNIQUE) is
+ *   unchanged by that later migration.
  * - Pre-change DB (001+002+003 applied, ORIGINAL schema) upgrades through
  *   004 with existing data preserved.
  * - FTS rowid === normalized rowid for EVERY block after upgrade (explicit
@@ -19,7 +21,7 @@
  * - Rollback: a forced mid-migration failure rolls back the whole upgrade,
  *   migration_state 004 is NOT recorded, and the pre-004 schema/data are
  *   intact; re-running after the failure source is removed succeeds.
- * - Idempotence: runMigrations after 004 applies zero migrations.
+ * - Idempotence: re-running the full registry applies zero migrations.
  * - Query-plan regression (LOCK-003): the trigger-shaped FTS delete binds
  *   the rowid (`INDEX 0:=`) with an indexed SEARCH on message_blocks_normalized
  *   — it does NOT full-scan the FTS virtual table like the old
@@ -327,14 +329,14 @@ describe('Migration 004 — FTS rowid identity', () => {
     rmrf(tempDir)
   })
 
-  it('fresh DB applies 001-004 and lands directly in the rowid-identity schema', () => {
+  it('fresh DB applies the full registry and lands in the rowid-identity schema', () => {
     const dbPath = realPath.join(tempDir, 'chat.db')
     const sqlite = openTestDb(dbPath)
     registerNormalizeFunction(sqlite)
     const db = wrapDrizzle(sqlite)
 
     const applied = runMigrations(db, sqlite)
-    expect(applied).toBe(11)
+    expect(applied).toBe(MIGRATIONS.length)
 
     // New normalized schema: INTEGER PRIMARY KEY rowid + UNIQUE block_id.
     const normalizedCols = getColumnInfo(sqlite, 'message_blocks_normalized')
@@ -614,29 +616,19 @@ describe('Migration 004 — FTS rowid identity', () => {
     sqlite.close()
   })
 
-  it('idempotence: runMigrations after 004 applies zero migrations', () => {
+  it('idempotence: re-running the full registry applies zero migrations', () => {
     const dbPath = realPath.join(tempDir, 'chat.db')
     const sqlite = openTestDb(dbPath)
     registerNormalizeFunction(sqlite)
     const db = wrapDrizzle(sqlite)
 
-    expect(runMigrations(db, sqlite)).toBe(11)
+    expect(runMigrations(db, sqlite)).toBe(MIGRATIONS.length)
     expect(runMigrations(db, sqlite)).toBe(0)
 
     const states = sqlite.prepare('SELECT * FROM migration_state ORDER BY key').all() as Array<{ key: string }>
-    expect(states.map((s) => s.key)).toEqual([
-      '001_initial_schema',
-      '002_corrective_schema',
-      '003_fts5_normalized_search',
-      '004_fts_rowid_identity',
-      '015_thinking_block_order_repair',
-      '016_topic_branches',
-      '017_cleanup_route_message_overlay',
-      '018_topic_references',
-      '019_retire_segment_fold',
-      '020_topic_segment_header_identity',
-      '021_topic_segment_single_membership'
-    ])
+    // Every registered key is recorded, in key order — the registry order itself
+    // is pinned by the migration-registry tests.
+    expect(states.map((s) => s.key)).toEqual(MIGRATIONS.map((m) => m.key).sort())
 
     sqlite.close()
   })

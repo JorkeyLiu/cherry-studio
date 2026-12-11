@@ -3227,6 +3227,18 @@
       "title": "恢复进度",
       "validating": "验证备份..."
     },
+    "rejected": {
+      "message": "备份未能应用，已丢弃该备份的恢复文件，当前数据保持不变。你可以再次选择同一备份文件重试恢复。",
+      "reason": {
+        "chat-db-index-drift": "备份中的搜索索引与其内容不一致。",
+        "chat-db-migration-failed": "备份中的聊天数据库无法升级到当前版本。",
+        "chat-db-missing": "备份中不包含聊天数据库。",
+        "chat-db-unreadable": "备份中的聊天数据库无法打开。",
+        "chat-db-validation-failed": "升级后的备份聊天数据库未通过校验。",
+        "restore-marker-failed": "无法为恢复操作准备激活标记。"
+      },
+      "title": "备份恢复未应用"
+    },
     "title": "数据恢复"
   },
   "richEditor": {
