@@ -82,7 +82,7 @@ const ToolName = styled(Flex)`
   flex-shrink: 0;
 
   .tool-icon {
-    color: var(--color-primary);
+    color: var(--color-text-2);
   }
 
   .name {

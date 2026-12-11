@@ -170,7 +170,7 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
                         }}
                         aria-label={t('common.copy')}>
                         {!copied && <i className="iconfont icon-copy"></i>}
-                        {copied && <CheckOutlined style={{ color: 'var(--color-primary)' }} />}
+                        {copied && <CheckOutlined style={{ color: 'var(--color-text-1)' }} />}
                       </ActionButton>
                     </Tooltip>
                   )}
@@ -291,7 +291,7 @@ const CollapseContainer = styled.div<{ $thinking: boolean }>`
     width: 1.5px;
     border-radius: 1px;
     background: ${(props) =>
-      props.$thinking ? 'var(--color-primary)' : 'color-mix(in srgb, var(--color-text-3) 38%, transparent)'};
+      props.$thinking ? 'var(--color-text-2)' : 'color-mix(in srgb, var(--color-text-3) 38%, transparent)'};
     transition: background-color 0.16s ease;
   }
 `

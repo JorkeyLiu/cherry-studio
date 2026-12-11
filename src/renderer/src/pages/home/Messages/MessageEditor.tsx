@@ -2517,7 +2517,7 @@ const ExpandedFooter = styled.div`
 
   .primary-action {
     .lucide {
-      color: var(--color-primary);
+      color: var(--color-text-1);
     }
   }
 `
@@ -2558,7 +2558,7 @@ const ActionBarRight = styled.div`
 
   .primary-action {
     .lucide {
-      color: var(--color-primary);
+      color: var(--color-text-1);
     }
   }
 `

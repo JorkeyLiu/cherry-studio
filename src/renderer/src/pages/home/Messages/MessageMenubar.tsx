@@ -623,7 +623,7 @@ const MessageMenubarInner: FC<Omit<Props, 'assistant'> & { assistant: MessageAss
               ),
               key: 'useful',
               icon: message.useful ? (
-                <ThumbsUp size={15} fill="var(--color-primary)" strokeWidth={0} />
+                <ThumbsUp size={15} fill="var(--color-text-1)" strokeWidth={0} />
               ) : (
                 <ThumbsUp size={15} />
               ),
@@ -1028,7 +1028,7 @@ const buttonRenderers: Record<MessageMenubarButtonId, MessageMenubarButtonRender
         onClick={onCopy}
         $softHoverBg={softHoverBg}>
         {!copied && <CopyIcon size={15} />}
-        {copied && <Check size={15} color="var(--color-primary)" />}
+        {copied && <Check size={15} color="var(--color-text-1)" />}
       </ActionButton>
     </Tooltip>
   ),
@@ -1436,7 +1436,7 @@ const buttonRenderers: Record<MessageMenubarButtonId, MessageMenubarButtonRender
           data-context-anchor-active={isContextAnchor ? 'true' : 'false'}
           onClick={handleSetContextAnchor}
           $softHoverBg={softHoverBg}>
-          <Anchor size={15} style={isContextAnchor ? { color: 'var(--color-primary)' } : undefined} />
+          <Anchor size={15} style={isContextAnchor ? { color: 'var(--color-text-1)' } : undefined} />
         </ActionButton>
       </Tooltip>
     )

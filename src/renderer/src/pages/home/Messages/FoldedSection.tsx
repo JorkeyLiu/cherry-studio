@@ -1104,7 +1104,7 @@ export const FoldedSection: React.FC<FoldedSectionProps> = memo(
             <InteractionRailLine
               $color="var(--color-border)"
               $active={railActive}
-              $activeColor="var(--color-primary)"
+              $activeColor="var(--color-text-2)"
               data-testid="folded-section-rail-line"
             />
           </FoldRailTrack>

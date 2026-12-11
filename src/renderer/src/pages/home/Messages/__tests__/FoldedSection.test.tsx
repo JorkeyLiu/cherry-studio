@@ -902,7 +902,7 @@ describe('FoldedSection', () => {
       // active color instead of the group's brightness lift.
       fireEvent.mouseEnter(screen.getByTestId('folded-section-expand-label'))
       expect(screen.getByTestId('folded-section-collapsed')).toHaveAttribute('data-fold-region-active', 'true')
-      expect(styleText()).toContain('background-color:var(--color-primary)')
+      expect(styleText()).toContain('background-color:var(--color-text-2)')
       fireEvent.mouseLeave(screen.getByTestId('folded-section-expand-label'))
       expect(screen.getByTestId('folded-section-collapsed')).toHaveAttribute('data-fold-region-active', 'false')
       view.unmount()

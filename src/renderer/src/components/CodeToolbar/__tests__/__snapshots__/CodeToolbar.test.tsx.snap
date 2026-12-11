@@ -23,11 +23,11 @@ exports[`CodeToolbar > basic rendering > should match snapshot with mixed tools 
 }
 
 .c2.active {
-  color: var(--color-primary);
+  color: var(--color-text-1);
 }
 
 .c2.active .tool-icon {
-  color: var(--color-primary);
+  color: var(--color-text-1);
 }
 
 .c2 .tool-icon {

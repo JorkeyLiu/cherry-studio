@@ -83,7 +83,7 @@ export const ArgsTable = styled.table`
 `
 
 export const ArgKey = styled.td`
-  color: var(--color-primary);
+  color: var(--color-text-2);
   padding: 4px 8px 4px 0;
   white-space: nowrap;
   vertical-align: top;

@@ -90,8 +90,9 @@ export type StatusColor = 'primary' | 'success' | 'warning' | 'error'
 function getStatusColor(color: StatusColor): string {
   switch (color) {
     case 'primary':
+      return 'var(--color-text-2)'
     case 'success':
-      return 'var(--color-primary)'
+      return 'var(--color-text-1)'
     case 'warning':
       return 'var(--color-status-warning, #faad14)'
     case 'error':

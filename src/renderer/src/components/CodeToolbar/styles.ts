@@ -20,9 +20,9 @@ export const ToolWrapper = styled.div`
   }
 
   &.active {
-    color: var(--color-primary);
+    color: var(--color-text-1);
     .tool-icon {
-      color: var(--color-primary);
+      color: var(--color-text-1);
     }
   }
 
