@@ -139,22 +139,52 @@ vi.mock('@renderer/services/FileAction', () => ({
   handleRename: vi.fn()
 }))
 
-vi.mock('@renderer/components/VirtualList', () => ({
-  DynamicVirtualList: ({
+vi.mock('@renderer/components/VirtualList', async () => {
+  const React = await import('react')
+  const MockVirtualList = function MockVirtualList({
+    ref,
     list,
     children
-  }: {
-    list: unknown[]
-    children: (item: unknown, index: number) => ReactNode
-  }) => <div>{list.map((item, index) => children(item, index))}</div>
-}))
+  }: { list: unknown[]; children: (item: unknown, index: number) => ReactNode } & {
+    ref?: React.RefObject<{ scrollElement: () => HTMLDivElement | null } | null>
+  }) {
+    const scrollerRef = React.useRef<HTMLDivElement>(null)
+    React.useImperativeHandle(ref, () => ({ scrollElement: () => scrollerRef.current }))
+    // Give the test a real, controllable scroll surface: jsdom has no layout,
+    // so the internal scroll interface is what session memory is tested against.
+    React.useLayoutEffect(() => {
+      const node = scrollerRef.current
+      if (!node) return
+      const scrollHeight = 1000
+      const clientHeight = 300
+      let scrollTop = 0
+      Object.defineProperty(node, 'scrollHeight', { configurable: true, value: scrollHeight })
+      Object.defineProperty(node, 'clientHeight', { configurable: true, value: clientHeight })
+      Object.defineProperty(node, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = Math.max(0, Math.min(value, scrollHeight - clientHeight))
+        }
+      })
+    }, [])
+    return (
+      <div data-testid="virtual-list-scroller" ref={scrollerRef}>
+        {list.map((item, index) => children(item, index))}
+      </div>
+    )
+  }
+  return { DynamicVirtualList: MockVirtualList }
+})
 
 import FilesPage from '../FilesPage'
+import { getFilesSessionSnapshot, rememberFilesTabScroll, resetFilesSessionMemory } from '../filesSessionMemory'
 
 const originalApi = (window as unknown as { api?: unknown }).api
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetFilesSessionMemory()
   ;(window as unknown as { api: unknown }).api = { file: { openPath: mocks.openPathMock } }
   // antd responsive observer (image preview) requires matchMedia in jsdom.
   window.matchMedia =
@@ -177,6 +207,14 @@ afterEach(() => {
 })
 
 const rowOf = (name: string) => screen.getByText(name).closest('[data-testid="file-row"]') as HTMLElement | null
+const scroller = () => screen.getByTestId('virtual-list-scroller') as HTMLDivElement
+const scrollTo = (top: number) => {
+  const element = scroller()
+  element.scrollTop = top
+  fireEvent.scroll(element)
+}
+const sortButton = (field: string) => screen.getByText(field).closest('button') as HTMLButtonElement
+const categoryButton = (key: string) => screen.getByText(key).closest('button') as HTMLButtonElement
 
 describe('FilesPage — nullable imported rows (LOCK-BROWSE-1/2/3)', () => {
   it('typed tab (document, default) excludes null-type and source-string-type rows', async () => {
@@ -338,5 +376,137 @@ describe('FilesPage — bounded dialog selection transitions', () => {
     expect(screen.queryByTestId('files-batch-delete')).not.toBeInTheDocument()
     expect(screen.queryByTestId('file-row-select')).not.toBeInTheDocument()
     expect(screen.queryByText('files.batch_operation')).not.toBeInTheDocument()
+  })
+})
+
+describe('FilesPage — in-memory session restore', () => {
+  it('restores tab, search, sort and scroll after unmount and reopen', async () => {
+    const { unmount } = render(<FilesPage />)
+    await screen.findByText('doc.txt')
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('files.all'))
+    })
+    await screen.findByText('imported.bin')
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('common.search'), { target: { value: 'imported' } })
+    })
+    await act(async () => {
+      fireEvent.click(sortButton('size'))
+    })
+    await act(async () => {
+      fireEvent.click(sortButton('size'))
+    })
+    scrollTo(420)
+
+    expect(getFilesSessionSnapshot()).toEqual({
+      fileType: 'all',
+      search: 'imported',
+      sortField: 'size',
+      sortOrder: 'asc'
+    })
+    unmount()
+
+    render(<FilesPage />)
+    await screen.findByText('imported.bin')
+    expect(screen.getByPlaceholderText('common.search')).toHaveValue('imported')
+    expect(categoryButton('files.all')).toHaveAttribute('aria-pressed', 'true')
+    expect(sortButton('size')).toHaveAttribute('aria-pressed', 'true')
+    expect(scroller().scrollTop).toBe(420)
+  })
+
+  it('keeps the scroll offset separate per tab', async () => {
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    scrollTo(120)
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('files.all'))
+    })
+    await screen.findByText('imported.bin')
+    expect(scroller().scrollTop).toBe(0)
+    scrollTo(500)
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('files.document'))
+    })
+    await screen.findByText('doc.txt')
+    expect(scroller().scrollTop).toBe(120)
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('files.all'))
+    })
+    await screen.findByText('imported.bin')
+    expect(scroller().scrollTop).toBe(500)
+  })
+
+  it('does not restore the row selection', async () => {
+    const { unmount } = render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    await act(async () => {
+      fireEvent.click(screen.getByText('files.all'))
+    })
+    await screen.findByText('imported.bin')
+    await act(async () => {
+      fireEvent.click(screen.getAllByTestId('file-row-select')[0])
+    })
+    expect(screen.getByTestId('files-batch-delete')).not.toBeDisabled()
+    unmount()
+
+    render(<FilesPage />)
+    await screen.findByText('imported.bin')
+    expect(screen.getByTestId('files-batch-delete')).toBeDisabled()
+    screen.getAllByTestId('file-row-select').forEach((box) => expect(box).not.toBeChecked())
+  })
+
+  it('starts from defaults when there is no history', async () => {
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    expect(screen.getByPlaceholderText('common.search')).toHaveValue('')
+    expect(categoryButton('files.document')).toHaveAttribute('aria-pressed', 'true')
+    expect(sortButton('created_at')).toHaveAttribute('aria-pressed', 'true')
+    expect(scroller().scrollTop).toBe(0)
+  })
+
+  it('keeps the tab offset when the filtered result is empty', async () => {
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    scrollTo(300)
+
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('common.search'), { target: { value: 'zzz-no-match' } })
+    })
+    expect(await screen.findByTestId('files-empty')).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('common.search'), { target: { value: '' } })
+    })
+    await screen.findByText('doc.txt')
+    expect(scroller().scrollTop).toBe(300)
+  })
+
+  it('does not re-apply the restored offset when the list changes', async () => {
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    scrollTo(250)
+
+    await act(async () => {
+      fireEvent.click(sortButton('size'))
+    })
+    scrollTo(50)
+    // A remembered value that differs from the live offset: a restore effect
+    // that wrongly re-runs on the list change would jump to 400, not stay at 50.
+    rememberFilesTabScroll('document', 400)
+    await act(async () => {
+      fireEvent.click(sortButton('name'))
+    })
+    expect(scroller().scrollTop).toBe(50)
+  })
+
+  it('clamps a restored offset to the scrollable range', async () => {
+    rememberFilesTabScroll('document', 9999)
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    expect(scroller().scrollTop).toBe(700)
   })
 })

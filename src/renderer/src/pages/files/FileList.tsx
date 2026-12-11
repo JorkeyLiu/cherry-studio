@@ -1,15 +1,17 @@
 import { ExclamationCircleOutlined } from '@ant-design/icons'
 import { DeleteIcon } from '@renderer/components/Icons'
-import { DynamicVirtualList } from '@renderer/components/VirtualList'
+import { DynamicVirtualList, type DynamicVirtualListRef } from '@renderer/components/VirtualList'
 import { handleDelete } from '@renderer/services/FileAction'
 import FileManager from '@renderer/services/FileManager'
-import type { FileMetadata, FileType } from '@renderer/types'
+import type { FileMetadata } from '@renderer/types'
 import { FILE_TYPE } from '@renderer/types'
 import { formatFileSize } from '@renderer/utils'
 import { Checkbox, Image, Spin } from 'antd'
-import React, { memo, useCallback } from 'react'
+import React, { memo, useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
+
+import { type FilesTabKey, getFilesTabScroll, rememberFilesTabScroll } from './filesSessionMemory'
 
 export interface FileRow {
   key: string
@@ -23,19 +25,88 @@ export interface FileRow {
 }
 
 interface FileListProps {
-  id: FileType | 'all' | string
+  id: FilesTabKey
   list: FileRow[]
   files?: FileMetadata[]
   selectable?: boolean
+  /** The rows belong to `id`; a stale list from the previous tab must not restore into it. */
+  ready?: boolean
 }
 
-const FileList: React.FC<FileListProps> = ({ id, list, files, selectable = true }) => {
+const RESTORE_MAX_FRAMES = 60
+
+/**
+ * Restores and captures one tab's scroll offset.
+ *
+ * Restore applies once per ready target tab and never depends on the list
+ * contents, so a search/sort/row change cannot force the viewport back. Capture
+ * is continuous through scroll events and commits the last observed offset on
+ * unmount, so an emptied result can never zero the remembered tab offset.
+ */
+const useFilesScrollMemory = (id: FilesTabKey, ready: boolean, getScrollElement: () => HTMLDivElement | null): void => {
+  const lastScrollTopRef = useRef(0)
+
+  useEffect(() => {
+    if (!ready) return
+    const element = getScrollElement()
+    if (!element) return
+    lastScrollTopRef.current = element.scrollTop
+    const handleScroll = () => {
+      const scrollTop = element.scrollTop
+      lastScrollTopRef.current = scrollTop
+      // A collapsed (empty) list clamps to 0; keep the previous offset then.
+      if (element.scrollHeight > element.clientHeight || scrollTop > 0) {
+        rememberFilesTabScroll(id, scrollTop)
+      }
+    }
+    element.addEventListener('scroll', handleScroll, { passive: true })
+    return () => {
+      element.removeEventListener('scroll', handleScroll)
+      rememberFilesTabScroll(id, lastScrollTopRef.current)
+    }
+  }, [id, ready, getScrollElement])
+
+  useEffect(() => {
+    if (!ready) return
+    const element = getScrollElement()
+    if (!element) return
+    const saved = getFilesTabScroll(id)
+    let frame = 0
+    let raf = 0
+    const apply = () => {
+      const max = Math.max(0, element.scrollHeight - element.clientHeight)
+      // Async content (e.g. images) may not be laid out yet: retry briefly, then clamp.
+      if (max <= 0 && saved > 0 && frame < RESTORE_MAX_FRAMES) {
+        frame += 1
+        raf = requestAnimationFrame(apply)
+        return
+      }
+      const target = Math.min(saved, max)
+      element.scrollTop = target
+      lastScrollTopRef.current = target
+    }
+    apply()
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+    }
+  }, [id, ready, getScrollElement])
+}
+
+const FileList: React.FC<FileListProps> = ({ id, list, files, selectable = true, ready = true }) => {
   const { t } = useTranslation()
   const estimateSize = useCallback(() => 48, [])
+  const isImageGrid = id === FILE_TYPE.IMAGE && !!files?.length
+  const virtualListRef = useRef<DynamicVirtualListRef | null>(null)
+  const imageGridRef = useRef<HTMLDivElement | null>(null)
+  const getScrollElement = useCallback((): HTMLDivElement | null => {
+    if (isImageGrid) return imageGridRef.current
+    return virtualListRef.current?.scrollElement() ?? null
+  }, [isImageGrid])
+  useFilesScrollMemory(id, ready, getScrollElement)
 
   if (id === FILE_TYPE.IMAGE && files?.length && files?.length > 0) {
     return (
-      <ImageGrid>
+      <ImageGrid ref={imageGridRef}>
         <Image.PreviewGroup>
           <GridRow>
             {files.map((file) => (
@@ -92,6 +163,7 @@ const FileList: React.FC<FileListProps> = ({ id, list, files, selectable = true 
         <HeaderCell>{t('files.actions')}</HeaderCell>
       </HeaderRow>
       <DynamicVirtualList
+        ref={virtualListRef}
         list={list}
         estimateSize={estimateSize}
         overscan={4}

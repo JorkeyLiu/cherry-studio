@@ -131,9 +131,11 @@ vi.mock('antd', async (importOriginal) => {
 
 import AddKnowledgeBasePopup from '../components/AddKnowledgeBasePopup'
 import KnowledgePage from '../KnowledgePage'
+import { rememberKnowledgeBase, resetKnowledgeSessionMemory } from '../knowledgeSessionMemory'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetKnowledgeSessionMemory()
   mocks.bases = [
     { id: 'b1', name: 'Base One' },
     { id: 'b2', name: 'Base Two' }
@@ -212,6 +214,20 @@ describe('KnowledgePage — compact base selector', () => {
       { id: 'b1', name: 'Base One' }
     ])
     // Reordering never touches the selection.
+    expect(screen.getByTestId('mock-content').getAttribute('data-base-id')).toBe('b1')
+    expect(screen.getByTestId('knowledge-base-select')).toHaveValue('b1')
+  })
+
+  it('restores the remembered base over the first base', () => {
+    rememberKnowledgeBase('b2')
+    render(<KnowledgePage />)
+    expect(screen.getByTestId('mock-content').getAttribute('data-base-id')).toBe('b2')
+    expect(screen.getByTestId('knowledge-base-select')).toHaveValue('b2')
+  })
+
+  it('falls back to the first base when the remembered base no longer exists', () => {
+    rememberKnowledgeBase('deleted-base')
+    render(<KnowledgePage />)
     expect(screen.getByTestId('mock-content').getAttribute('data-base-id')).toBe('b1')
     expect(screen.getByTestId('knowledge-base-select')).toHaveValue('b1')
   })

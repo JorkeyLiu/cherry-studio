@@ -8,7 +8,7 @@ import type { KnowledgeBase } from '@renderer/types'
 import { Button, Segmented, Tag, Tooltip } from 'antd'
 import { Book, Folder, Globe, Link, Notebook, Search, Settings, Video } from 'lucide-react'
 import type { FC } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
@@ -22,6 +22,7 @@ import KnowledgeNotes from './items/KnowledgeNotes'
 import KnowledgeSitemaps from './items/KnowledgeSitemaps'
 import KnowledgeUrls from './items/KnowledgeUrls'
 import KnowledgeVideos from './items/KnowledgeVideos'
+import { getKnowledgeSource, rememberKnowledgeSource, useKnowledgeSourceScrollMemory } from './knowledgeSessionMemory'
 
 // Re-exported so source-tab items keep their existing import site.
 export { KnowledgeEmptyView }
@@ -36,7 +37,8 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
   const { base, urlItems, fileItems, directoryItems, noteItems, sitemapItems, videoItems } = useKnowledge(
     selectedBase.id || ''
   )
-  const [activeKey, setActiveKey] = useState('files')
+  const [activeKey, setActiveKey] = useState(() => getKnowledgeSource(selectedBase.id) ?? 'files')
+  const sourceBodyRef = useRef<HTMLDivElement>(null)
   const [progressMap, setProgressMap] = useState<Map<string, number>>(new Map())
 
   const providerName = getProviderName(base?.model)
@@ -106,12 +108,23 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
     }
   ]
 
+  const visibleItems = knowledgeItems.filter((item) => item.show)
+  const activeItem = visibleItems.find((item) => item.key === activeKey) ?? visibleItems[0]
+
+  useKnowledgeSourceScrollMemory({
+    containerRef: sourceBodyRef,
+    baseId: selectedBase.id,
+    sourceKey: activeItem.key,
+    itemCount: activeItem.items.length
+  })
+
+  useEffect(() => {
+    rememberKnowledgeSource(selectedBase.id, activeItem.key)
+  }, [selectedBase.id, activeItem.key])
+
   if (!base) {
     return null
   }
-
-  const visibleItems = knowledgeItems.filter((item) => item.show)
-  const activeItem = visibleItems.find((item) => item.key === activeKey) ?? visibleItems[0]
 
   return (
     <MainContainer data-testid="knowledge-content">
@@ -163,7 +176,9 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
           }))}
         />
       </SourceBar>
-      <SourceBody key={activeItem.key}>{activeItem.content ?? <KnowledgeEmptyView />}</SourceBody>
+      <SourceBody ref={sourceBodyRef} key={activeItem.key}>
+        {activeItem.content ?? <KnowledgeEmptyView />}
+      </SourceBody>
     </MainContainer>
   )
 }

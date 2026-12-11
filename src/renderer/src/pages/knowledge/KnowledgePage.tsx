@@ -17,11 +17,15 @@ import AddKnowledgeBasePopup from './components/AddKnowledgeBasePopup'
 import EditKnowledgeBasePopup from './components/EditKnowledgeBasePopup'
 import KnowledgeSearchPopup from './components/KnowledgeSearchPopup'
 import KnowledgeContent from './KnowledgeContent'
+import { forgetKnowledgeBase, getLastKnowledgeBaseId, rememberKnowledgeBase } from './knowledgeSessionMemory'
 
 const KnowledgePage: FC = () => {
   const { t } = useTranslation()
   const { bases, renameKnowledgeBase, deleteKnowledgeBase, updateKnowledgeBases } = useKnowledgeBases()
-  const [selectedBase, setSelectedBase] = useState<KnowledgeBase | undefined>(bases[0])
+  const [selectedBase, setSelectedBase] = useState<KnowledgeBase | undefined>(() => {
+    const rememberedBaseId = getLastKnowledgeBaseId()
+    return bases.find((base) => base.id === rememberedBaseId) ?? bases[0]
+  })
   const [reorderOpen, setReorderOpen] = useState(false)
 
   const handleAddKnowledge = useCallback(async () => {
@@ -44,9 +48,14 @@ const KnowledgePage: FC = () => {
   useEffect(() => {
     const hasSelectedBase = bases.find((base) => base.id === selectedBase?.id)
     if (!hasSelectedBase) {
-      setSelectedBase(bases[0])
+      const rememberedBase = bases.find((base) => base.id === getLastKnowledgeBaseId())
+      setSelectedBase(rememberedBase ?? bases[0])
     }
   }, [bases, selectedBase])
+
+  useEffect(() => {
+    if (selectedBase) rememberKnowledgeBase(selectedBase.id)
+  }, [selectedBase])
 
   const getMenuItems = useCallback(
     (base: KnowledgeBase) => {
@@ -90,6 +99,7 @@ const KnowledgePage: FC = () => {
               title: t('knowledge.delete_confirm'),
               centered: true,
               onOk: () => {
+                forgetKnowledgeBase(base.id)
                 setSelectedBase(undefined)
                 deleteKnowledgeBase(base.id)
               }

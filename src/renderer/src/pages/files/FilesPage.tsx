@@ -3,9 +3,10 @@ import { loggerService } from '@logger'
 import { DeleteIcon, EditIcon } from '@renderer/components/Icons'
 import db from '@renderer/databases'
 import { getFileFieldLabel } from '@renderer/i18n/label'
+import type { SortField, SortOrder } from '@renderer/services/FileAction'
 import { handleDelete, handleRename, sortFiles, tempFilesSort } from '@renderer/services/FileAction'
 import FileManager from '@renderer/services/FileManager'
-import type { FileMetadata, FileType } from '@renderer/types'
+import type { FileMetadata } from '@renderer/types'
 import { FILE_TYPE } from '@renderer/types'
 import { formatFileSize } from '@renderer/utils'
 import { Button, Checkbox, Empty, Flex, Input, Popconfirm, Spin } from 'antd'
@@ -26,18 +27,16 @@ import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 import FileList from './FileList'
-
-type SortField = 'created_at' | 'size' | 'name'
-type SortOrder = 'asc' | 'desc'
+import { type FilesTabKey, getFilesSessionSnapshot, rememberFilesSession } from './filesSessionMemory'
 
 const logger = loggerService.withContext('FilesPage')
 
 const FilesPage: FC = () => {
   const { t } = useTranslation()
-  const [fileType, setFileType] = useState<FileType | 'all'>('document')
-  const [sortField, setSortField] = useState<SortField>('created_at')
-  const [sortOrder, setSortOrder] = useState<SortOrder>('desc')
-  const [search, setSearch] = useState('')
+  const [fileType, setFileType] = useState<FilesTabKey>(() => getFilesSessionSnapshot()?.fileType ?? 'document')
+  const [sortField, setSortField] = useState<SortField>(() => getFilesSessionSnapshot()?.sortField ?? 'created_at')
+  const [sortOrder, setSortOrder] = useState<SortOrder>(() => getFilesSessionSnapshot()?.sortOrder ?? 'desc')
+  const [search, setSearch] = useState(() => getFilesSessionSnapshot()?.search ?? '')
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([])
 
   // Selection never outlives the rows it was made on: switching the category
@@ -46,12 +45,25 @@ const FilesPage: FC = () => {
     setSelectedFileIds([])
   }, [fileType, search])
 
-  const files = useLiveQuery<FileMetadata[]>(async () => {
+  // The files page is a dialog that unmounts on close: remember the browsing
+  // context so a reopen in this app session resumes where the user left off.
+  useEffect(() => {
+    rememberFilesSession({ fileType, search, sortField, sortOrder })
+  }, [fileType, search, sortField, sortOrder])
+
+  // Tag the query result with the tab it belongs to: on a tab switch Dexie may
+  // keep the previous result until the new query resolves, and a stale list
+  // must never receive the target tab's restored scroll offset.
+  const filesResult = useLiveQuery<{ tab: FilesTabKey; rows: FileMetadata[] }>(async () => {
     if (fileType === 'all') {
-      return db.files.orderBy('count').toArray().then(tempFilesSort)
+      const rows = await db.files.orderBy('count').toArray().then(tempFilesSort)
+      return { tab: 'all' as const, rows }
     }
-    return db.files.where('type').equals(fileType).sortBy('count').then(tempFilesSort)
+    const rows = await db.files.where('type').equals(fileType).sortBy('count').then(tempFilesSort)
+    return { tab: fileType, rows }
   }, [fileType])
+  const files = filesResult?.rows
+  const filesReady = filesResult?.tab === fileType
 
   const sortedFiles = useMemo(
     () => (files ? sortFiles(files, sortField, sortOrder) : []),
@@ -181,6 +193,7 @@ const FilesPage: FC = () => {
                 key={field}
                 size="small"
                 active={sortField === field}
+                aria-pressed={sortField === field}
                 onClick={() => {
                   if (sortField === field) {
                     setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
@@ -226,7 +239,7 @@ const FilesPage: FC = () => {
         </Flex>
       </Toolbar>
       <ListArea>
-        {files === undefined ? (
+        {filesResult === undefined ? (
           <StateWrapper data-testid="files-loading">
             <Spin />
           </StateWrapper>
@@ -235,7 +248,7 @@ const FilesPage: FC = () => {
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common.no_results')} />
           </StateWrapper>
         ) : (
-          <FileList id={fileType} list={rows} files={visibleFiles} selectable={selectable} />
+          <FileList id={fileType} list={rows} files={visibleFiles} selectable={selectable} ready={filesReady} />
         )}
       </ListArea>
     </Container>
