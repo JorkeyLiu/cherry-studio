@@ -145,7 +145,11 @@ export function addImageFileToContents(messages: Message[]) {
 }
 
 export function formatQuotedText(text: string) {
+  // A selection that ends on a paragraph boundary yields a trailing newline.
+  // Drop that trailing run so it does not become an empty `> ` quote line;
+  // blank lines inside the selection are preserved.
   return text
+    .replace(/\n+$/, '')
     .split('\n')
     .map((line) => `> ${line}`)
     .join('\n')

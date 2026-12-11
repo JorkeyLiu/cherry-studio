@@ -953,6 +953,16 @@ describe('InputbarCore quoted selection insertion', () => {
     emitQuote('引用内容')
     expect(composerTextarea().value).toBe(expected)
   })
+  it.each([
+    ['an empty composer', '', '引用内容\n', '> 引用内容\n\n'],
+    ['an existing draft', '正文', '引用内容\n', '正文\n\n> 引用内容\n\n'],
+    ['multiple trailing newlines in the payload', '', '引用内容\n\n\n', '> 引用内容\n\n'],
+    ['an internal blank line in the payload', '', '第一行\n\n第二行\n', '> 第一行\n> \n> 第二行\n\n']
+  ])('does not turn trailing payload newlines into empty quote lines (%s)', (_, initialText, payload, expected) => {
+    render(<StatefulIslandHarness initialText={initialText} />)
+    emitQuote(payload)
+    expect(composerTextarea().value).toBe(expected)
+  })
 
   it('prefixes every selected line and keeps consecutive quotes as separate blocks', () => {
     render(<StatefulIslandHarness initialText="" />)

@@ -410,6 +410,9 @@ describe('formats', () => {
         '> already quoted\n\n**bold** text',
         '> > already quoted\n> \n> **bold** text'
       ],
+      ['a single trailing newline', 'hello\n', '> hello'],
+      ['multiple trailing newlines', 'hello\n\n\n', '> hello'],
+      ['internal blank line with a trailing newline', 'first\n\nsecond\n', '> first\n> \n> second'],
       ['empty text', '', '> ']
     ])('should quote %s', (_, input, expected) => {
       expect(formatQuotedText(input)).toBe(expected)
