@@ -87,7 +87,7 @@ afterEach(() => {
 
 describe('015_thinking_block_order_repair', () => {
   it('is registered as 15th migration with correct repair DDL and history preserved', () => {
-    expect(MIGRATIONS.length).toBe(11)
+    expect(MIGRATIONS.length).toBe(12)
     expect(MIGRATIONS[4].key).toBe('015_thinking_block_order_repair')
     expect(MIGRATIONS[5].key).toBe('016_topic_branches')
     expect(MIGRATIONS[6].key).toBe('017_cleanup_route_message_overlay')
@@ -106,10 +106,10 @@ describe('015_thinking_block_order_repair', () => {
     // History not rewritten
   })
 
-  it('fresh database applies 11 migrations and empty DB is no-op', () => {
+  it('fresh database applies every registered migration and empty DB is no-op', () => {
     const db = drizzle(sqlite, { schema })
     const applied = runMigrations(db as never, sqlite)
-    expect(applied).toBe(11)
+    expect(applied).toBe(MIGRATIONS.length)
     // No blocks, no change, second run is no-op
     const second = runMigrations(db as never, sqlite)
     expect(second).toBe(0)

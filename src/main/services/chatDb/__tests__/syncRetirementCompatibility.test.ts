@@ -198,7 +198,7 @@ it('readonly validation still refuses a missing core migration key', () => {
   const db = drizzle(s, { schema })
   runMigrations(db, s)
   seedChatRows(s)
-  s.prepare('DELETE FROM migration_state WHERE key = ?').run(MIGRATIONS[MIGRATIONS.length - 1].key)
+  s.prepare('DELETE FROM migration_state WHERE key = ?').run(MIGRATIONS[0].key)
   s.pragma('wal_checkpoint(TRUNCATE)')
 
   expect(validateReadonlyChatDb(dbPath(), 5)).toEqual({ gate: 'migration', safeCode: 'MIGRATION_KEY_MISSING' })

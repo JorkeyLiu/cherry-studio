@@ -59,7 +59,7 @@ afterEach(() => {
 
 describe('017_cleanup_route_message_overlay', () => {
   it('is registered as 17th migration with cleanup DDL and burns the 017 number', () => {
-    expect(MIGRATIONS.length).toBe(11)
+    expect(MIGRATIONS.length).toBe(12)
     expect(MIGRATIONS[5].key).toBe('016_topic_branches')
     expect(MIGRATIONS[6].key).toBe('017_cleanup_route_message_overlay')
     const joined = MIGRATIONS[6].sql.join(' ')
@@ -72,9 +72,9 @@ describe('017_cleanup_route_message_overlay', () => {
     expect(MIGRATIONS[4].key).toBe('015_thinking_block_order_repair')
   })
 
-  it('fresh database applies 11 migrations; rerun is idempotent; sqlite_master has no overlay', () => {
+  it('fresh database applies every registered migration; rerun is idempotent; sqlite_master has no overlay', () => {
     const db = drizzle(sqlite, { schema })
-    expect(runMigrations(db as never, sqlite)).toBe(11)
+    expect(runMigrations(db as never, sqlite)).toBe(MIGRATIONS.length)
     const ghost = sqlite
       .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='message_route_overlays'`)
       .get()

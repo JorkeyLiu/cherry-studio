@@ -19,12 +19,13 @@ import { createWriteStream } from 'node:fs'
 import { finished } from 'node:stream/promises'
 
 import { loggerService } from '@logger'
+import { t } from '@main/utils/locales'
 import { appIdentity } from '@shared/config/identity'
 import { IpcChannel } from '@shared/IpcChannel'
 import type { WebDavConfig } from '@types'
 import type { S3Config } from '@types'
 import archiver from 'archiver'
-import { app } from 'electron'
+import { app, dialog } from 'electron'
 import * as fs from 'fs-extra'
 import StreamZip from 'node-stream-zip'
 import * as path from 'path'
@@ -49,12 +50,41 @@ import {
 import { createL3ArchiveMetadata, type L3ArchiveMetadata, validateL3ArchiveMetadata } from './chatDb/l3ArchiveMetadata'
 import { getSharedMaintenanceCoordinator, withMaintenanceLease } from './chatDb/maintenanceCoordination'
 import { validateReadonlyChatDb } from './chatDb/readonlyDbValidation'
+import { prepareStagedRestoreChatDb, type RestoreRejectionReason } from './chatDb/restoreStaging'
 import S3Storage from './S3Storage'
 import WebDav from './WebDav'
 import { windowService } from './WindowService'
 import { sanitizeProviderFilename, validateRestoreZipEntries } from './zipSecurityValidation'
 
 const logger = loggerService.withContext('BackupManager')
+
+/**
+ * Outcome of applying a staged restore at startup.
+ *
+ * `rejected` is a normal outcome, not an error: the staged copy was unusable,
+ * so it was discarded and the app continues on the existing live data.
+ * `handleStartupRestore` therefore never throws for a rejected staging; it only
+ * propagates failures that happen after the live Data directory has already
+ * been replaced (where continuing would be unsafe).
+ */
+export type StartupRestoreOutcome =
+  | { readonly status: 'none' }
+  | { readonly status: 'applied' }
+  | { readonly status: 'rejected'; readonly reason: RestoreRejectionReason }
+
+/**
+ * Static translation keys per rejection reason. A literal map (not a template
+ * built from the reason) keeps every key visible to the i18n checker and makes
+ * the set exhaustive at compile time.
+ */
+const RESTORE_REJECTION_DETAIL_KEYS: Record<RestoreRejectionReason, string> = {
+  'chat-db-missing': 'restore.rejected.reason.chat-db-missing',
+  'chat-db-unreadable': 'restore.rejected.reason.chat-db-unreadable',
+  'chat-db-migration-failed': 'restore.rejected.reason.chat-db-migration-failed',
+  'chat-db-index-drift': 'restore.rejected.reason.chat-db-index-drift',
+  'chat-db-validation-failed': 'restore.rejected.reason.chat-db-validation-failed',
+  'restore-marker-failed': 'restore.rejected.reason.restore-marker-failed'
+}
 
 // ---------------------------------------------------------------------------
 // LOCK-6012: Local backup fileName validation
@@ -479,12 +509,13 @@ class BackupManager {
   } | null = null
 
   // ---------------------------------------------------------------------------
-  // Finding 1: Restore marker staging
+  // Staged restore activation
   //
-  // handleStartupRestore inspects Data.restore/chat.db before replacing live
-  // Data. If chat.db exists, a restore marker is created INSIDE Data.restore
-  // BEFORE any live Data replacement. Marker creation failure aborts before
-  // touching live Data and is NOT swallowed as a successful restore.
+  // handleStartupRestore inspects Data.restore/chat.db, prepares that staged
+  // database (migrate + validate) and only then creates the restore marker
+  // inside Data.restore, before any live Data replacement. A failure in that
+  // phase discards the staged directories and keeps the live data; only a
+  // failure after the live Data directory has been replaced propagates.
   // ---------------------------------------------------------------------------
 
   /**
@@ -492,25 +523,27 @@ class BackupManager {
    *
    * Called after window is created but before renderer is loaded.
    *
-   * Finding 1 — marker staging:
-   *   When Data.restore exists and contains chat.db, the restore marker
-   *   (chat.db.restore) is created INSIDE Data.restore BEFORE the
-   *   Data.restore → Data rename. This ensures the marker is atomically
-   *   in place when the live Data directory is replaced.
+   * Two-phase design:
    *
-   *   If marker creation fails, the operation aborts BEFORE touching
-   *   live Data. The failure is propagated (not swallowed).
+   * Phase 1 — preconditions and candidate preparation. Nothing destructive has
+   *   run yet. Two staging shapes are supported:
+   *   - a chat-db backup: the staged chat.db is migrated and validated first
+   *     (see `prepareStagedRestoreChatDb`), and only then is the restore marker
+   *     (chat.db.restore) created INSIDE Data.restore;
+   *   - a data reset (`resetData`): Data.restore is intentionally EMPTY, so
+   *     there is no candidate to prepare and no marker to write.
+   *   A failure in this phase is a *rejection*: the staged directories
+   *   (app-generated artifacts) are discarded, the live Data directory is
+   *   untouched, the user's original backup file is never modified, and the app
+   *   continues on its existing data. The user can retry by restoring the same
+   *   backup again.
    *
-   *   If Data.restore has no chat.db, no marker is created — the
-   *   restore only covers non-DB files.
-   *
-   * Finding 2 — no silent usable DB:
-   *   If the rename succeeds but chatDbService.init() later fails
-   *   (e.g., integrity check), ChatDbService persists chat.db.repair
-   *   and refuses all operations. No uninitialized/unchecked DB is
-   *   silently usable.
+   * Phase 2 — consume staging. Only reached once the staged database is proven
+   *   to migrate and validate. A failure here happens after the live Data
+   *   directory has been removed, so it propagates and startup skips chat DB
+   *   initialisation (repair-required flow) rather than silently continuing.
    */
-  static async handleStartupRestore(): Promise<void> {
+  static async handleStartupRestore(): Promise<StartupRestoreOutcome> {
     // Phase 4.4.1 (LOCK-4416): restore activation holds the shared chat DB
     // maintenance lease ('restore') so the live-Data swap can never overlap
     // backup, promotion, or live ChatDbService init/close.
@@ -519,7 +552,7 @@ class BackupManager {
     )
   }
 
-  private static async doHandleStartupRestore(): Promise<void> {
+  private static async doHandleStartupRestore(): Promise<StartupRestoreOutcome> {
     const userDataPath = app.getPath('userData')
 
     // Define restore paths
@@ -536,61 +569,73 @@ class BackupManager {
     const DB_FILENAME = 'chat.db'
     const RESTORE_MARKER_FILENAME = 'chat.db.restore'
 
-    try {
-      // Check if any restore markers exist
-      const hasIndexedDBRestore = await fs.pathExists(indexedDBRestore)
-      const hasLocalStorageRestore = await fs.pathExists(localStorageRestore)
-      const hasDataRestore = await fs.pathExists(dataRestore)
+    // Check if any restore markers exist
+    const hasIndexedDBRestore = await fs.pathExists(indexedDBRestore)
+    const hasLocalStorageRestore = await fs.pathExists(localStorageRestore)
+    const hasDataRestore = await fs.pathExists(dataRestore)
 
-      if (!hasIndexedDBRestore && !hasLocalStorageRestore && !hasDataRestore) {
-        return
+    if (!hasIndexedDBRestore && !hasLocalStorageRestore && !hasDataRestore) {
+      return { status: 'none' }
+    }
+
+    // --- Phase 1: preconditions + candidate preparation (non-destructive) ---
+    if (hasDataRestore) {
+      const restoredChatDbPath = path.join(dataRestore, DB_FILENAME)
+      const hasChatDb = await fs.pathExists(restoredChatDbPath)
+
+      // `resetData()` stages an intentionally EMPTY Data.restore: that is the
+      // data-reset intent, not a chat-db backup. It carries nothing to migrate
+      // or validate, so requiring chat.db here would reject every reset. The
+      // distinction is bounded by emptiness alone — a NON-empty staging without
+      // chat.db is still an invalid backup (`chat-db-missing`). A staging
+      // directory that cannot be listed counts as non-empty, so it fails closed.
+      const isResetIntent = !hasChatDb && (await BackupManager.isEmptyDirectory(dataRestore))
+
+      if (!hasChatDb && !isResetIntent) {
+        // Data.restore exists but has no chat.db — the staged restore is invalid
+        // and can never be applied, so it is discarded instead of retried forever.
+        logger.error(
+          '[handleStartupRestore] Data.restore exists but chat.db is missing — rejecting the staged restore. ' +
+            'Leveraging existing live data; no staging directories retained.'
+        )
+        return BackupManager.rejectStartupRestore('chat-db-missing')
       }
 
-      // --- LOCK-6010: Phase 1 — Validate Data.chat.db preconditions BEFORE ---
-      // --- consuming any IndexedDB/Local Storage staging.                   ---
-      // If Data.restore exists but has no chat.db, the entire restore is
-      // aborted before any staging directory is consumed. This prevents
-      // stale .restore dirs from being accidentally consumed on a rejected
-      // restore and ensures retriable startup failures leave a safe state.
-      if (hasDataRestore) {
-        const restoredChatDbPath = path.join(dataRestore, DB_FILENAME)
-        const hasChatDb = await fs.pathExists(restoredChatDbPath)
-
-        if (!hasChatDb) {
-          // Data.restore exists but has no chat.db — abort before consuming any staging.
+      if (isResetIntent) {
+        // No database to prepare and no marker to write: the swap installs the
+        // empty directory, so a marker written here would become stray content
+        // inside the reset Data directory.
+        logger.info('[handleStartupRestore] Staged Data.restore is empty — applying the data reset intent')
+      } else {
+        // Migrate + validate the staged copy BEFORE the live Data directory is
+        // replaced. A failure here is recoverable: the live database is intact.
+        logger.info('[handleStartupRestore] Preparing staged chat.db (migrate + validate) before swap')
+        const preparation = prepareStagedRestoreChatDb(restoredChatDbPath)
+        if (!preparation.ok) {
           logger.error(
-            '[handleStartupRestore] Data.restore exists but chat.db is missing — aborting restore. ' +
-              'No staging directories consumed.'
+            `[handleStartupRestore] Staged chat.db rejected during preparation (${preparation.reason}) — ` +
+              'discarding staging and continuing on live data.'
           )
-          throw new Error(
-            '[handleStartupRestore] Data.restore exists but does not contain chat.db. ' +
-              'LOCK-6008 requires every restore to include authoritative Data/chat.db. ' +
-              'No staging directories consumed — all .restore dirs retained for retry.'
-          )
+          return BackupManager.rejectStartupRestore(preparation.reason)
         }
 
         // Create restore marker INSIDE Data.restore BEFORE replacing live Data.
         // This ensures the marker is atomically present when the rename completes.
-        logger.info('[handleStartupRestore] Restored chat.db found — creating restore marker inside Data.restore')
         const markerPath = path.join(dataRestore, RESTORE_MARKER_FILENAME)
         try {
           await fs.writeFile(markerPath, new Date().toISOString(), 'utf-8')
         } catch (error) {
-          // Marker creation failure — abort before touching live Data.
-          // Do NOT swallow as a successful restore.
+          // Marker creation failure — still before any destructive step.
           logger.error('[handleStartupRestore] Failed to create restore marker inside Data.restore:', error as Error)
-          throw new Error(
-            `Failed to create restore marker in Data.restore: ${error instanceof Error ? error.message : String(error)}. ` +
-              'Aborting restore — no staging directories consumed.'
-          )
+          return BackupManager.rejectStartupRestore('restore-marker-failed')
         }
         logger.info('[handleStartupRestore] Restore marker created inside Data.restore')
       }
+    }
 
-      // --- LOCK-6010: Phase 2 — Consume staging (only after Data.chat.db ---
-      // --- preconditions succeed). If Data.restore was absent, no Data     ---
-      // --- marker preconditions applied and staging can proceed.           ---
-
+    // --- Phase 2: consume staging (destructive) ---
+    // Reached only after the staged database is proven to migrate and validate.
+    try {
       // Restore IndexedDB
       if (hasIndexedDBRestore) {
         logger.info('[handleStartupRestore] Found IndexedDB.restore directories, completing restoration...')
@@ -605,7 +650,7 @@ class BackupManager {
         await fs.rename(localStorageRestore, localStorageDest)
       }
 
-      // Restore Data — marker already created inside Data.restore (Phase 1) if needed
+      // Restore Data — marker already created inside Data.restore (Phase 1)
       if (hasDataRestore) {
         logger.info('[handleStartupRestore] Found Data.restore directory, completing restoration...')
         await fs.remove(dataDest).catch(() => {})
@@ -613,11 +658,91 @@ class BackupManager {
       }
 
       logger.info('[handleStartupRestore] Restoration completed successfully')
+      return { status: 'applied' }
     } catch (error) {
+      // Post-swap failure: live data may already be gone, so this is NOT a
+      // rejection. Propagate so startup skips chat DB initialisation.
       logger.error('[handleStartupRestore] Failed to complete restoration:', error as Error)
-      // Do NOT delete staged restore directories on failure.
-      // All .restore dirs are retained for retry/diagnosis on next startup.
       throw error
+    }
+  }
+
+  /**
+   * True only when `directory` exists, is a directory, and holds no entries.
+   * Any listing failure is reported as NOT empty so every caller fails closed.
+   */
+  private static async isEmptyDirectory(directory: string): Promise<boolean> {
+    try {
+      return (await fs.readdir(directory)).length === 0
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Discard a rejected staged restore and keep the live data.
+   *
+   * Every directory removed here is an app-generated artifact: the staged
+   * restore copies (`*.restore`) and the restore extraction workspaces under
+   * the app temp root. The user's backup file itself is never touched — it is
+   * not referenced by this path at all, and the restore pipeline only reads
+   * from it. Retrying is a fresh restore of the same backup, which re-extracts.
+   */
+  private static async rejectStartupRestore(reason: RestoreRejectionReason): Promise<StartupRestoreOutcome> {
+    await BackupManager.discardStagedRestoreArtifacts()
+    return { status: 'rejected', reason }
+  }
+
+  private static async discardStagedRestoreArtifacts(): Promise<void> {
+    const userDataPath = app.getPath('userData')
+    const stagedDirectories = [
+      path.join(userDataPath, 'IndexedDB.restore'),
+      path.join(userDataPath, 'Local Storage.restore'),
+      getDataPath() + '.restore'
+    ]
+
+    for (const stagedDirectory of stagedDirectories) {
+      try {
+        await fs.remove(stagedDirectory)
+      } catch (error) {
+        logger.warn('[handleStartupRestore] Failed to remove rejected staging directory', {
+          name: path.basename(stagedDirectory),
+          error
+        })
+      }
+    }
+
+    // App-generated extraction workspaces are internal temp artifacts: remove
+    // them now (age 0) so no hidden staging survives a rejected restore.
+    await BackupManager.cleanupOrphanedExtractions(0)
+    logger.info('[handleStartupRestore] Rejected staged restore discarded; live data preserved')
+  }
+
+  /**
+   * Show a clear, bounded restore-failure message. Called after the main window
+   * exists so the failure the user cannot otherwise see is explained: the
+   * backup was not applied, the current data is unchanged, and retrying means
+   * restoring the same backup file again.
+   */
+  static presentRestoreRejection(reason: RestoreRejectionReason): void {
+    const title = t('restore.rejected.title')
+    const message = t('restore.rejected.message')
+    const detail = t(RESTORE_REJECTION_DETAIL_KEYS[reason])
+    try {
+      void dialog
+        .showMessageBox({
+          type: 'warning',
+          title,
+          message,
+          detail,
+          buttons: [t('common.close')],
+          noLink: true
+        })
+        .catch((error) => {
+          logger.warn('[presentRestoreRejection] Failed to show restore rejection dialog', { error })
+        })
+    } catch (error) {
+      logger.warn('[presentRestoreRejection] Failed to show restore rejection dialog', { error })
     }
   }
 
@@ -2030,7 +2155,10 @@ class BackupManager {
   }
 
   /**
-   * Stage an empty Data directory; handleStartupRestore swaps it in on next launch.
+   * Stage an intentionally empty Data directory; handleStartupRestore swaps it in
+   * on next launch. The empty staging IS the reset intent: an empty Data.restore
+   * is applied as a data reset instead of being rejected as a backup without a
+   * chat.db — see handleStartupRestore.
    * Avoids races with libsql / KnowledgeService recreating files
    * before relaunch.
    */

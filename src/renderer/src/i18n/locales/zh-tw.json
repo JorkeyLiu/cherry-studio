@@ -3227,6 +3227,18 @@
       "title": "復原進度",
       "validating": "驗證備份..."
     },
+    "rejected": {
+      "message": "備份未能套用，已丟棄該備份的還原檔案，目前資料保持不變。你可以再次選擇同一個備份檔案重試還原。",
+      "reason": {
+        "chat-db-index-drift": "備份中的搜尋索引與其內容不一致。",
+        "chat-db-migration-failed": "備份中的聊天資料庫無法升級到目前版本。",
+        "chat-db-missing": "備份中不包含聊天資料庫。",
+        "chat-db-unreadable": "備份中的聊天資料庫無法開啟。",
+        "chat-db-validation-failed": "升級後的備份聊天資料庫未通過驗證。",
+        "restore-marker-failed": "無法為還原操作準備啟用標記。"
+      },
+      "title": "備份還原未套用"
+    },
     "title": "資料復原"
   },
   "richEditor": {

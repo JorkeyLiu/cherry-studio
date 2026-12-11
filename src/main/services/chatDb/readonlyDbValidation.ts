@@ -1,11 +1,16 @@
 /**
  * Shared readonly chat-DB validation gate for same-app backup restore.
  *
- * Opens a candidate database strictly readonly and runs one fixed gate
- * sequence: open, integrity, foreign keys, migration-state compatibility,
- * derived search-projection presence/parity, and minimum application-layer
- * sample reads. Failures resolve to a bounded gate name plus a safe machine
- * sub-code — never raw messages, paths, or stack traces.
+ * Runs one fixed gate sequence on a candidate database: open, integrity,
+ * foreign keys, migration-state compatibility, derived search-projection
+ * presence/parity, and minimum application-layer sample reads.
+ * Failures resolve to a bounded gate name plus a safe machine sub-code — never
+ * raw messages, paths, or stack traces.
+ *
+ * Read-only contract: every gate runs on a strictly readonly connection, and
+ * the candidate file is never opened writable. A check that SQLite classifies
+ * as a write (the FTS5 rank-1 integrity check) is therefore not part of this
+ * gate; it belongs to a stage that owns a writable disposable copy.
  *
  * Main-only module. Not exposed over IPC/preload/renderer.
  */
@@ -19,6 +24,8 @@ import {
   MESSAGE_BLOCKS_NORMALIZED_MESSAGE_ID_INDEX,
   MESSAGE_BLOCKS_NORMALIZED_TABLE,
   MESSAGE_BLOCKS_NORMALIZED_UPDATE_TRIGGER,
+  MIGRATION_004_PARITY_FTS_OUTER_SQL,
+  MIGRATION_022_KEY,
   MIGRATIONS
 } from '@main/services/chatDb/migration'
 import { createRepositories } from '@main/services/chatDb/repository/factory'
@@ -85,16 +92,33 @@ const RETIRED_SYNC_MIGRATION_STATE_KEYS: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * Exact allowlist of registered migration keys whose absence from a backup's
+ * `migration_state` is still restorable, because the running app applies them
+ * at next startup and their own fail-closed preflight re-verifies every
+ * precondition before touching data.
+ *
+ * This is a set of individual keys, not a prefix or version-range rule: an
+ * older core version that is missing any other registered key still fails.
+ * Absence is additionally bounded by *shape*: the derived search object must
+ * still be in the generation that key upgrades from (see
+ * {@link checkUpgradeShapeCoherence}), so "accepted" means "this build can
+ * actually apply the pending key", not merely "the key happens to be missing".
+ */
+const UPGRADEABLE_PENDING_MIGRATION_KEYS: ReadonlySet<string> = new Set([MIGRATION_022_KEY])
+
+/**
  * Exact migration compatibility: the applied `migration_state` keys must
  * equal the registered MIGRATIONS keys as a set. A missing key means the file
  * is behind the running schema; an unknown key means it is ahead of it.
  *
- * Two operational exceptions tolerate pre-existing local state by exact match
+ * Operational exceptions tolerate pre-existing local state by exact match
  * only: the retired import handoff used a versioned one-shot key in existing
- * local databases, and the retired multi-device sync migrations (005–014) are
- * no longer registered. Both allow older same-app backups to remain
- * restorable; no prefix/pattern allowance is granted, so older core versions
- * (missing a current key) still fail, and their values are never inspected.
+ * local databases, the retired multi-device sync migrations (005–014) are no
+ * longer registered, and the current generation keys in
+ * {@link UPGRADEABLE_PENDING_MIGRATION_KEYS} may be pending (an older backup is
+ * upgraded at startup). None of these is a prefix/pattern allowance, so an
+ * older core version (missing any other current key) still fails, and their
+ * values are never inspected.
  */
 function checkMigrationCompatibility(sqlite: Database.Database): ReadonlyChatDbValidationFailure | null {
   const table = sqlite
@@ -113,9 +137,14 @@ function checkMigrationCompatibility(sqlite: Database.Database): ReadonlyChatDbV
     applied.add(row.key)
   }
 
+  const pendingUpgradeKeys = new Set<string>()
   for (const migration of MIGRATIONS) {
     if (!applied.has(migration.key)) {
-      return { gate: 'migration', safeCode: 'MIGRATION_KEY_MISSING' }
+      if (!UPGRADEABLE_PENDING_MIGRATION_KEYS.has(migration.key)) {
+        return { gate: 'migration', safeCode: 'MIGRATION_KEY_MISSING' }
+      }
+      pendingUpgradeKeys.add(migration.key)
+      continue
     }
     applied.delete(migration.key)
   }
@@ -124,12 +153,44 @@ function checkMigrationCompatibility(sqlite: Database.Database): ReadonlyChatDbV
   if (applied.size > 0) {
     return { gate: 'migration', safeCode: 'MIGRATION_KEY_UNKNOWN' }
   }
-  return null
+
+  return checkUpgradeShapeCoherence(sqlite, pendingUpgradeKeys)
 }
 
 /**
- * Lightweight derived search-projection gate. Bounded cost (six fixed
- * statements) and not a full content recompute. Checks, in order:
+ * Key/shape coherence for the current derived-search generation.
+ *
+ * A pending upgradeable key is restorable only when the database is in the
+ * exact pre-upgrade shape that key was written for, and a fully keyed database
+ * must not still be in that pre-upgrade shape: the recorded keys and the
+ * objects would disagree, and because the migration will never run again the
+ * mismatch would persist and silently degrade search.
+ *
+ * Migration 022 upgrades the migration-004 content-bearing FTS object
+ * (private `_content` shadow) to an external-content object over
+ * `message_blocks_normalized`. The generation is therefore read from the
+ * schema, never from `migration_state`.
+ */
+function checkUpgradeShapeCoherence(
+  sqlite: Database.Database,
+  pendingUpgradeKeys: ReadonlySet<string>
+): ReadonlyChatDbValidationFailure | null {
+  const contentBearing = isContentBearingFtsGeneration(sqlite)
+
+  if (pendingUpgradeKeys.size === 0) {
+    return contentBearing ? { gate: 'migration', safeCode: 'MIGRATION_SHAPE_MISMATCH' } : null
+  }
+
+  const onlyPendingKeyIsCurrentGeneration = pendingUpgradeKeys.size === 1 && pendingUpgradeKeys.has(MIGRATION_022_KEY)
+  if (onlyPendingKeyIsCurrentGeneration && contentBearing) {
+    return null
+  }
+  return { gate: 'migration', safeCode: 'MIGRATION_SHAPE_MISMATCH' }
+}
+
+/**
+ * Derived search-projection gate. Bounded cost and not a full content
+ * recompute. Checks, in order:
  *
  *   1. required objects: the derived normalized table, its message_id index,
  *      the FTS5 table, and the three sync triggers exist with the exact
@@ -138,7 +199,15 @@ function checkMigrationCompatibility(sqlite: Database.Database): ReadonlyChatDbV
  *      content) vs normalized table vs FTS table;
  *   3. messageId parity: one indexed LEFT JOIN counting normalized rows
  *      without a canonical block or with a differing message_id;
- *   4. fixed synthetic MATCH smoke — MATCH must execute.
+ *   4. fixed synthetic MATCH smoke — MATCH must execute;
+ *   5. upgrade precondition: when the FTS object is still the migration-004
+ *      content-bearing generation (a pre-022 backup that will be upgraded at
+ *      next startup), the rowid/block_id/content bijection that migration 022's
+ *      preflight requires is verified here too — so an accepted backup is
+ *      guaranteed to be upgradeable rather than failing the app at launch.
+ *      Index-internal drift is invisible to these checks (PRAGMA
+ *      integrity_check and COUNT(*) are blind to it) and needs a writable
+ *      connection, so it is not part of this readonly gate.
  *
  * Safe sub-codes are fixed constants (optionally with the missing object
  * name appended) — never content, paths, or SQL.
@@ -199,7 +268,41 @@ function checkSearchProjection(sqlite: Database.Database): ReadonlyChatDbValidat
     return { gate: 'search-projection', safeCode: 'MATCH_EXECUTION_FAILED' }
   }
 
+  // Pre-upgrade generation: the same bijection migration 022's preflight
+  // requires. Only run when the content-bearing `_content` shadow is present,
+  // i.e. the backup has not been upgraded yet.
+  if (isContentBearingFtsGeneration(sqlite)) {
+    try {
+      const parity = sqlite.prepare(MIGRATION_004_PARITY_FTS_OUTER_SQL).get() as {
+        fts_without_normalized: number
+        block_id_mismatch: number
+        content_mismatch: number
+      }
+      if (parity.fts_without_normalized > 0 || parity.block_id_mismatch > 0) {
+        return { gate: 'search-projection', safeCode: 'FTS_ROWID_MISMATCH' }
+      }
+      if (parity.content_mismatch > 0) {
+        return { gate: 'search-projection', safeCode: 'FTS_CONTENT_MISMATCH' }
+      }
+    } catch {
+      return { gate: 'search-projection', safeCode: 'FTS_PARITY_UNREADABLE' }
+    }
+  }
+
   return null
+}
+
+/**
+ * True when the FTS object is the migration-004 content-bearing generation.
+ * FTS5 creates a `_content` shadow table only for content-bearing tables; an
+ * external-content table never has one. Detected from the schema, never from
+ * migration_state, so it also classifies a database whose keys are missing.
+ */
+function isContentBearingFtsGeneration(sqlite: Database.Database): boolean {
+  const row = sqlite
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(`${MESSAGE_BLOCKS_FTS_TABLE}_content`) as { name: string } | undefined
+  return row !== undefined
 }
 
 /**
@@ -247,9 +350,9 @@ function runSampleReads(sqlite: Database.Database, sampleCount: number): Readonl
 // ---------------------------------------------------------------------------
 
 /**
- * Full readonly validation gate. Opens `dbPath` strictly readonly; the handle
- * closes on every outcome. Returns the first failed gate or null when every
- * gate passes. Never mutates the file.
+ * Full readonly validation gate. Opens `dbPath` strictly readonly for every
+ * gate and never writes to the candidate file. Returns the first failed gate
+ * or null when every gate passes.
  */
 export function validateReadonlyChatDb(dbPath: string, sampleCount: number): ReadonlyChatDbValidationFailure | null {
   let sqlite: Database.Database | null = null

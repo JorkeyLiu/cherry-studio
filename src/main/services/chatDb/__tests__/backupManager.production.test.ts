@@ -402,7 +402,7 @@ describe('BackupManager Production-Path Integration', () => {
       expect(realFs.readFileSync(realPath.join(dataDir, 'sentinel.txt'), 'utf-8')).toBe('hello')
     })
 
-    it('should propagate marker-write failure and NOT delete staged Data.restore', async () => {
+    it('should reject and discard staging when the restore marker cannot be written', async () => {
       const dataDir = realPath.join(tempDir, 'Data')
       const dataRestoreDir = realPath.join(tempDir, 'Data.restore')
       realFs.mkdirSync(dataDir, { recursive: true })
@@ -413,28 +413,27 @@ describe('BackupManager Production-Path Integration', () => {
       runMigrations(drizzle(restoreSqlite, { schema }), restoreSqlite)
       restoreSqlite.close()
 
-      // Make Data.restore read-only → marker write will fail with EACCES
-      realFs.chmodSync(dataRestoreDir, 0o555)
+      // A directory at the marker path makes the marker write fail after the
+      // candidate was prepared — still before any destructive step.
+      realFs.mkdirSync(realPath.join(dataRestoreDir, 'chat.db.restore'), { recursive: true })
 
-      try {
-        // handleStartupRestore should propagate the error
-        await expect(BackupManager.handleStartupRestore()).rejects.toThrow(/Failed to create restore marker/)
+      // A pre-swap failure is a rejection, not a thrown error.
+      await expect(BackupManager.handleStartupRestore()).resolves.toEqual({
+        status: 'rejected',
+        reason: 'restore-marker-failed'
+      })
 
-        // Data.restore must NOT be deleted — retained for retry/diagnosis
-        expect(realFs.existsSync(dataRestoreDir)).toBe(true)
+      // Staging is an app-generated artifact: discarded, never retained hidden.
+      expect(realFs.existsSync(dataRestoreDir)).toBe(false)
 
-        // Data must NOT have been replaced (marker write failed before rename)
-        expect(realFs.existsSync(dataDir)).toBe(true)
+      // Data must NOT have been replaced (marker write failed before rename)
+      expect(realFs.existsSync(dataDir)).toBe(true)
 
-        // chat.db.restore marker must NOT exist in Data
-        expect(realFs.existsSync(realPath.join(dataDir, 'chat.db.restore'))).toBe(false)
-      } finally {
-        // Restore permissions so afterEach cleanup can delete the directory
-        realFs.chmodSync(dataRestoreDir, 0o755)
-      }
+      // chat.db.restore marker must NOT exist in Data
+      expect(realFs.existsSync(realPath.join(dataDir, 'chat.db.restore'))).toBe(false)
     })
 
-    it('should reject Data.restore without chat.db and NOT consume any staging', async () => {
+    it('should reject Data.restore without chat.db and discard staged directories', async () => {
       const dataDir = realPath.join(tempDir, 'Data')
       const indexedDBRestore = realPath.join(tempDir, 'IndexedDB.restore')
       const dataRestoreDir = realPath.join(tempDir, 'Data.restore')
@@ -446,24 +445,23 @@ describe('BackupManager Production-Path Integration', () => {
       // No chat.db — just some other file
       realFs.writeFileSync(realPath.join(dataRestoreDir, 'notes.txt'), 'user data')
 
-      // handleStartupRestore should reject — Data.restore has no chat.db
-      await expect(BackupManager.handleStartupRestore()).rejects.toThrow(/does not contain chat.db/)
+      // A staging that can never be applied is rejected and discarded; the live
+      // Data directory is untouched and the app keeps running on it.
+      await expect(BackupManager.handleStartupRestore()).resolves.toEqual({
+        status: 'rejected',
+        reason: 'chat-db-missing'
+      })
 
-      // Data.restore must NOT be consumed — retained for retry
-      expect(realFs.existsSync(dataRestoreDir)).toBe(true)
-      expect(realFs.existsSync(realPath.join(dataRestoreDir, 'notes.txt'))).toBe(true)
-
-      // IndexedDB.restore must NOT be consumed — LOCK-6010: no staging consumed
-      expect(realFs.existsSync(indexedDBRestore)).toBe(true)
-      expect(realFs.existsSync(realPath.join(indexedDBRestore, 'idb-file'))).toBe(true)
+      expect(realFs.existsSync(dataRestoreDir)).toBe(false)
+      expect(realFs.existsSync(indexedDBRestore)).toBe(false)
 
       // No marker created (Data.restore has no chat.db)
       expect(realFs.existsSync(realPath.join(dataDir, 'chat.db.restore'))).toBe(false)
     })
 
     it('should reject Data.restore with chat.db absent even when only IndexedDB.restore exists', async () => {
-      // LOCK-6010: IndexedDB.restore present + Data.restore without chat.db
-      // must abort before consuming IndexedDB.restore.
+      // IndexedDB.restore present + Data.restore without chat.db: the restore is
+      // rejected before anything is consumed, then the staging is discarded.
       const dataDir = realPath.join(tempDir, 'Data')
       const indexedDBRestore = realPath.join(tempDir, 'IndexedDB.restore')
       const dataRestoreDir = realPath.join(tempDir, 'Data.restore')
@@ -473,22 +471,31 @@ describe('BackupManager Production-Path Integration', () => {
       realFs.mkdirSync(dataRestoreDir, { recursive: true })
       realFs.writeFileSync(realPath.join(dataRestoreDir, 'notes.txt'), 'user data')
 
-      await expect(BackupManager.handleStartupRestore()).rejects.toThrow(/does not contain chat.db/)
+      await expect(BackupManager.handleStartupRestore()).resolves.toEqual({
+        status: 'rejected',
+        reason: 'chat-db-missing'
+      })
 
-      // Neither IndexedDB.restore nor Data.restore consumed
-      expect(realFs.existsSync(indexedDBRestore)).toBe(true)
-      expect(realFs.existsSync(dataRestoreDir)).toBe(true)
+      // Nothing was swapped in: no IndexedDB and no Data.restore remain staged.
+      expect(realFs.existsSync(indexedDBRestore)).toBe(false)
+      expect(realFs.existsSync(dataRestoreDir)).toBe(false)
     })
 
-    it('should reject Data.restore with empty directory (no chat.db)', async () => {
+    it('should apply an empty Data.restore as the data reset intent', async () => {
       const dataDir = realPath.join(tempDir, 'Data')
       const dataRestoreDir = realPath.join(tempDir, 'Data.restore')
       realFs.mkdirSync(dataDir, { recursive: true })
+      realFs.writeFileSync(realPath.join(dataDir, 'chat.db'), 'live database placeholder')
+      // Empty Data.restore: this is what `resetData()` stages, so it is a reset
+      // intent and not a backup without a chat.db.
       realFs.mkdirSync(dataRestoreDir, { recursive: true })
-      // Empty Data.restore — no chat.db
 
-      await expect(BackupManager.handleStartupRestore()).rejects.toThrow(/does not contain chat.db/)
-      expect(realFs.existsSync(dataRestoreDir)).toBe(true)
+      await expect(BackupManager.handleStartupRestore()).resolves.toEqual({ status: 'applied' })
+
+      // The swap installed an empty Data directory; no marker leaked into it.
+      expect(realFs.existsSync(dataDir)).toBe(true)
+      expect(realFs.readdirSync(dataDir)).toEqual([])
+      expect(realFs.existsSync(dataRestoreDir)).toBe(false)
     })
 
     it('should handle IndexedDB + Data.restore together', async () => {

@@ -4,6 +4,9 @@ import * as path from 'node:path'
 import { loggerService } from '@logger'
 import type BetterSqlite3 from 'better-sqlite3'
 
+import { ftsTableExists, runFtsRank1IntegrityCheck } from './ftsIntegrity'
+import { MESSAGE_BLOCKS_FTS_TABLE } from './migration'
+
 const logger = loggerService.withContext('ChatDbBackup')
 
 // ---------------------------------------------------------------------------
@@ -52,6 +55,16 @@ export class BetterSqlite3BackupAdapter implements ChatDbBackupAdapter {
     return metadata.totalPages
   }
 
+  /**
+   * Validate that the snapshot at `dbPath` is a valid, internally consistent
+   * SQLite database AND that its FTS search index still agrees with its
+   * content. Returns 'ok' or an error description string.
+   *
+   * PRAGMA integrity_check does not inspect FTS5 postings, so the FTS5 rank-1
+   * integrity-check is run as a second probe. The statement is write-classified
+   * by SQLite but mutates no data, so a narrow writable handle is opened on the
+   * disposable snapshot and a passing probe leaves the file byte-identical.
+   */
   async validateSnapshot(dbPath: string): Promise<'ok' | string> {
     // Use a separate read-only connection to avoid interfering with the main DB
     const Database = (await import('better-sqlite3')).default
@@ -60,6 +73,10 @@ export class BetterSqlite3BackupAdapter implements ChatDbBackupAdapter {
       tempDb = new Database(dbPath, { readonly: true })
       const result = tempDb.pragma('integrity_check', { simple: true }) as string
       if (result === 'ok') {
+        const ftsFailure = await validateSnapshotFtsIndex(dbPath)
+        if (ftsFailure !== null) {
+          return ftsFailure
+        }
         return 'ok'
       }
       return result
@@ -71,6 +88,35 @@ export class BetterSqlite3BackupAdapter implements ChatDbBackupAdapter {
       } catch {
         // Ignore close errors on validation connection
       }
+    }
+  }
+}
+
+/**
+ * FTS5 rank-1 integrity-check on a snapshot file, or null when the snapshot has
+ * no FTS index to verify.
+ *
+ * The statement is write-classified by SQLite but changes no data; the handle
+ * is short-lived and opened writable only for this probe. Failure text is
+ * bounded to the FTS gate (never content).
+ */
+async function validateSnapshotFtsIndex(dbPath: string): Promise<string | null> {
+  const Database = (await import('better-sqlite3')).default
+  let sqlite: BetterSqlite3.Database | null = null
+  try {
+    sqlite = new Database(dbPath, { fileMustExist: true })
+    if (!ftsTableExists(sqlite, MESSAGE_BLOCKS_FTS_TABLE)) {
+      return null
+    }
+    runFtsRank1IntegrityCheck(sqlite, MESSAGE_BLOCKS_FTS_TABLE)
+    return null
+  } catch {
+    return 'FTS index integrity check failed: the search index does not agree with its content'
+  } finally {
+    try {
+      sqlite?.close()
+    } catch {
+      // Ignore close errors on the probe handle
     }
   }
 }
