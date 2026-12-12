@@ -2,6 +2,7 @@ import { SettingOutlined } from '@ant-design/icons'
 import { showErrorDetailPopup } from '@renderer/components/ErrorDetailModal'
 import { useTimer } from '@renderer/hooks/useTimer'
 import { getHttpMessageLabel } from '@renderer/i18n/label'
+import { settingsEntryIntentState } from '@renderer/pages/settings/settingsSessionMemory'
 import NavigationService from '@renderer/services/NavigationService'
 import { getProviderById } from '@renderer/services/ProviderService'
 import { useAppDispatch } from '@renderer/store'
@@ -35,7 +36,9 @@ const ProviderLink: React.FC<{ providerId: string; children?: React.ReactNode }>
     (e: React.MouseEvent) => {
       e.preventDefault()
       e.stopPropagation()
-      NavigationService.navigate?.(`/settings/provider`, { state: { provider: getProviderById(providerId) } })
+      NavigationService.navigate?.(`/settings/provider`, {
+        state: { provider: getProviderById(providerId), ...settingsEntryIntentState('provider') }
+      })
     },
     [providerId]
   )
@@ -124,9 +127,13 @@ const MessageErrorInfo: React.FC<{ block: ErrorMessageBlock; message: Message }>
 
   const onNavigate = (e: React.MouseEvent) => {
     e.stopPropagation()
-    if (classification.navTarget) {
-      NavigationService.navigate?.(classification.navTarget)
+    const { navTarget } = classification
+    if (!navTarget) return
+    if (navTarget.startsWith('/settings/provider')) {
+      NavigationService.navigate?.(navTarget, { state: settingsEntryIntentState('provider') })
+      return
     }
+    NavigationService.navigate?.(navTarget)
   }
 
   return (

@@ -2,8 +2,9 @@ import Scrollbar from '@renderer/components/Scrollbar'
 import { Divider as AntDivider } from 'antd'
 import { Cloud, Command, HardDrive, Info, Package, Server, Settings2 } from 'lucide-react'
 import type { FC } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import styled from 'styled-components'
 
 import AboutSettings from './AboutSettings'
@@ -11,19 +12,80 @@ import DataSettings from './DataSettings/DataSettings'
 import GeneralSettings from './GeneralSettings'
 import ModelSettings from './ModelSettings/ModelSettings'
 import { ProviderList } from './ProviderSettings'
+import {
+  getLastSettingsCategoryRoute,
+  getSettingsCategoryScroll,
+  getSettingsEntryIntent,
+  rememberSettingsCategoryRoute,
+  rememberSettingsCategoryScroll,
+  toSettingsCategoryRoute
+} from './settingsSessionMemory'
 import ShortcutSettings from './ShortcutSettings'
 import { ApiServerSettings } from './ToolSettings/ApiServerSettings'
+
+const DEFAULT_SETTINGS_ROUTE = '/settings/provider'
 
 /**
  * Settings body for the task dialog: a compact category rail plus one content
  * area. The page owns no window chrome and no viewport-sized layout — it fills
  * the dialog body and every scroll region is bounded by that body.
+ *
+ * Closing the dialog unmounts this page, so the last category and each
+ * category's content offset live in renderer-session memory
+ * (`settingsSessionMemory`) and are restored when the dialog reopens.
  */
 const SettingsPage: FC = () => {
-  const { pathname } = useLocation()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const { pathname } = location
   const { t } = useTranslation()
+  const contentRef = useRef<HTMLDivElement>(null)
+  const categoryRoute = toSettingsCategoryRoute(pathname)
+  // Captured at mount, before this instance's own effects record a category:
+  // the value is what the previous dialog session left behind.
+  const openingRef = useRef({ entry: location, lastRoute: getLastSettingsCategoryRoute() })
+  const restoreHandledRef = useRef(false)
 
   const isRoute = (path: string): string => (pathname.startsWith(path) ? 'active' : '')
+
+  // Reopening on the generic entry returns to the last visited category. An
+  // explicit category path, a query deep link, or an intent marker from a
+  // deliberate provider request (Add model, provider repair) keeps its target,
+  // and this only runs for the instance mounted by reopening.
+  useEffect(() => {
+    if (restoreHandledRef.current) return
+    restoreHandledRef.current = true
+    const { entry, lastRoute } = openingRef.current
+    if (entry.pathname !== DEFAULT_SETTINGS_ROUTE || entry.search || getSettingsEntryIntent(entry.state)) return
+    if (lastRoute && lastRoute !== DEFAULT_SETTINGS_ROUTE) {
+      navigate(lastRoute, { replace: true })
+    }
+  }, [navigate])
+
+  useLayoutEffect(() => {
+    if (categoryRoute) rememberSettingsCategoryRoute(categoryRoute)
+  }, [categoryRoute])
+
+  // Restore the category's content offset after its route content mounts.
+  useLayoutEffect(() => {
+    if (!categoryRoute) return
+    const container = contentRef.current?.querySelector<HTMLElement>('[data-setting-container]')
+    if (container) container.scrollTop = getSettingsCategoryScroll(categoryRoute)
+  }, [categoryRoute])
+
+  // Record the main SettingContainer offset for the active category.
+  useEffect(() => {
+    const root = contentRef.current
+    if (!root || !categoryRoute) return
+    const onScroll = (event: Event) => {
+      const target = event.target
+      if (!(target instanceof HTMLElement)) return
+      if (target !== root.querySelector('[data-setting-container]')) return
+      rememberSettingsCategoryScroll(categoryRoute, target.scrollTop)
+    }
+    root.addEventListener('scroll', onScroll, true)
+    return () => root.removeEventListener('scroll', onScroll, true)
+  }, [categoryRoute])
 
   return (
     <Container data-testid="settings-page">
@@ -75,7 +137,7 @@ const SettingsPage: FC = () => {
             </MenuItem>
           </MenuItemLink>
         </SettingMenus>
-        <SettingContent>
+        <SettingContent ref={contentRef}>
           <Routes>
             <Route path="provider" element={<ProviderList />} />
             <Route path="model" element={<ModelSettings />} />

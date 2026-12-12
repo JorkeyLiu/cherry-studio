@@ -1,10 +1,11 @@
 import type { ThemeMode } from '@renderer/types'
 import { Divider } from 'antd'
 import Link from 'antd/es/typography/Link'
+import type { ComponentProps } from 'react'
 import type { CSSProp } from 'styled-components'
 import styled from 'styled-components'
 
-export const SettingContainer = styled.div<{ theme?: ThemeMode }>`
+const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -17,6 +18,14 @@ export const SettingContainer = styled.div<{ theme?: ThemeMode }>`
   scrollbar-gutter: stable;
   background: transparent;
 `
+
+// Marks the settings content scroll owner so the dialog's session memory can
+// save/restore its offset per category route. Harmless in popup usages.
+export const SettingContainer = ({ children, ...props }: ComponentProps<typeof SettingContainerRoot>) => (
+  <SettingContainerRoot data-setting-container="" {...props}>
+    {children}
+  </SettingContainerRoot>
+)
 
 export const SettingTitle = styled.div`
   display: flex;

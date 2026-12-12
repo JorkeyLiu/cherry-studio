@@ -228,7 +228,7 @@ describe('ErrorBlock without Router', () => {
     NavigationService.navigate = mockNavigate
 
     await userEvent.click(btn)
-    expect(mockNavigate).toHaveBeenCalledWith('/settings/provider')
+    expect(mockNavigate).toHaveBeenCalledWith('/settings/provider', { state: { settingsEntryIntent: 'provider' } })
   })
 
   it('renders the no-model classification header with a settings action', () => {
@@ -261,7 +261,7 @@ describe('ErrorBlock without Router', () => {
     await userEvent.click(btn)
 
     expect(mockNavigate).toHaveBeenCalledTimes(1)
-    expect(mockNavigate).toHaveBeenCalledWith('/settings/provider')
+    expect(mockNavigate).toHaveBeenCalledWith('/settings/provider', { state: { settingsEntryIntent: 'provider' } })
   })
 })
 
@@ -334,7 +334,7 @@ describe('ProviderLink through i18n provider branch', () => {
 
     expect(mockNavigate).toHaveBeenCalledTimes(1)
     expect(mockNavigate).toHaveBeenCalledWith('/settings/provider', {
-      state: { provider: mockProvider }
+      state: { provider: mockProvider, settingsEntryIntent: 'provider' }
     })
   })
 
@@ -352,7 +352,7 @@ describe('ProviderLink through i18n provider branch', () => {
 
     expect(mockNavigate).toHaveBeenCalledTimes(1)
     expect(mockNavigate).toHaveBeenCalledWith('/settings/provider', {
-      state: { provider: mockProvider }
+      state: { provider: mockProvider, settingsEntryIntent: 'provider' }
     })
   })
 

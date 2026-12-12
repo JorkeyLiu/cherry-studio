@@ -5,6 +5,7 @@ import ModelTagsWithLabel from '@renderer/components/ModelTagsWithLabel'
 import { TopView } from '@renderer/components/TopView'
 import { DynamicVirtualList, type DynamicVirtualListRef } from '@renderer/components/VirtualList'
 import { usePinnedModels } from '@renderer/hooks/usePinnedModels'
+import { settingsEntryIntentState } from '@renderer/pages/settings/settingsSessionMemory'
 import { getModelUniqId } from '@renderer/services/ModelService'
 import { getProviderById } from '@renderer/services/ProviderService'
 import type { Model, Provider } from '@renderer/types'
@@ -308,7 +309,7 @@ const SelectModelPopupView: React.FC<Props> = ({
   const handleAddModel = useCallback(() => {
     setOpen(false)
     resolve(undefined)
-    window.navigate('/settings/provider')
+    window.navigate('/settings/provider', { state: settingsEntryIntentState('provider') })
   }, [resolve])
 
   // Keyboard accessibility: Enter/Space on the action button must activate it.

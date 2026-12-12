@@ -3,6 +3,7 @@ import { isEmbeddingModel, isRerankModel } from '@renderer/config/models'
 import { useAssistant } from '@renderer/hooks/useAssistant'
 import { useProviders } from '@renderer/hooks/useProvider'
 import ToolPopover from '@renderer/pages/home/Inputbar/components/ToolPopover'
+import { settingsEntryIntentState } from '@renderer/pages/settings/settingsSessionMemory'
 import { getModelUniqId } from '@renderer/services/ModelService'
 import type { Assistant, Model } from '@renderer/types'
 import { getFancyProviderName } from '@renderer/utils'
@@ -103,7 +104,7 @@ const MentionModelsButton: FC<Props> = ({ assistant }) => {
           })}
           <ListItem
             onClick={() => {
-              navigate('/settings/provider')
+              navigate('/settings/provider', { state: settingsEntryIntentState('provider') })
               setOpen(false)
             }}
             data-testid="mention-add-model">

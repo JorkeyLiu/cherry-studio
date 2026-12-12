@@ -177,7 +177,7 @@ describe('SelectModelPopupView "Add Model" action', () => {
       const { resolve } = renderPopup([])
       fireEvent.click(screen.getByTestId('select-model-add-action'))
 
-      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider')
+      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider', { state: { settingsEntryIntent: 'provider' } })
       expect(resolve).toHaveBeenCalledWith(undefined)
     })
 
@@ -187,7 +187,7 @@ describe('SelectModelPopupView "Add Model" action', () => {
 
       fireEvent.keyDown(action, { key: 'Enter' })
 
-      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider')
+      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider', { state: { settingsEntryIntent: 'provider' } })
       expect(resolve).toHaveBeenCalledWith(undefined)
     })
 
@@ -197,7 +197,7 @@ describe('SelectModelPopupView "Add Model" action', () => {
 
       fireEvent.keyDown(action, { key: ' ' })
 
-      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider')
+      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider', { state: { settingsEntryIntent: 'provider' } })
       expect(resolve).toHaveBeenCalledWith(undefined)
     })
   })
@@ -216,7 +216,7 @@ describe('SelectModelPopupView "Add Model" action', () => {
       const { resolve } = renderPopup(providers)
       fireEvent.click(screen.getByTestId('select-model-add-action'))
 
-      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider')
+      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider', { state: { settingsEntryIntent: 'provider' } })
       expect(resolve).toHaveBeenCalledWith(undefined)
       expect(resolve).not.toHaveBeenCalledWith(model('gpt-4o'))
     })
@@ -229,7 +229,7 @@ describe('SelectModelPopupView "Add Model" action', () => {
       // the action must still fire its own navigation.
       fireEvent.keyDown(action, { key: 'Enter' })
 
-      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider')
+      expect(mocks.navigate).toHaveBeenCalledWith('/settings/provider', { state: { settingsEntryIntent: 'provider' } })
       expect(resolve).toHaveBeenCalledWith(undefined)
     })
 
