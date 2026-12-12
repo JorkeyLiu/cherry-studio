@@ -131,6 +131,34 @@ describe('ImageBlock attachment availability (LOCK-UI-1/2/4)', () => {
     expect(container.innerHTML).not.toContain('file://')
   })
 
+  it('shows the source extension badge for a re-encoded attachment instead of the stored .webp', () => {
+    const block = createImageBlock({
+      l2AttachmentUnavailable: true,
+      file: { ...baseFile, name: 'file-1.webp', origin_name: 'pasted_image_file-1.png', ext: '.webp' }
+    })
+
+    renderImageBlock(block)
+
+    expect(screen.getByTestId('unavailable-image')).toBeInTheDocument()
+    expect(screen.getByText('pasted_image_file-1.png')).toBeInTheDocument()
+    // The badge must agree with the name: the bytes are stored as WebP, but the
+    // attachment the user gave us is a PNG.
+    expect(screen.getByText('.png')).toBeInTheDocument()
+    expect(screen.queryByText('.webp')).not.toBeInTheDocument()
+  })
+
+  it('normalizes a legacy extension that lost its dot instead of printing it raw', () => {
+    const block = createImageBlock({
+      l2AttachmentUnavailable: true,
+      file: { ...baseFile, name: 'file-1.png', origin_name: 'file-1.png', ext: 'png' }
+    })
+
+    renderImageBlock(block)
+
+    expect(screen.getByText('.png')).toBeInTheDocument()
+    expect(screen.queryByText('png')).not.toBeInTheDocument()
+  })
+
   it('renders the unavailable placeholder even when file metadata is partial (only a url)', () => {
     const block = createImageBlock({
       l2AttachmentUnavailable: true,

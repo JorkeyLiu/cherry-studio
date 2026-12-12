@@ -4,6 +4,7 @@ import FileManager from '@renderer/services/FileManager'
 import { useAppSelector } from '@renderer/store'
 import { type ImageMessageBlock, MessageBlockStatus } from '@renderer/types/newMessage'
 import { isBlockAttachmentUnavailable } from '@renderer/utils/attachmentAvailability'
+import { displayAttachmentImageExt } from '@shared/attachmentImageSource'
 import { Skeleton } from 'antd'
 import React from 'react'
 import { useTranslation } from 'react-i18next'
@@ -67,7 +68,10 @@ const ImageUnavailablePlaceholder: React.FC<Props> = ({ block, isSingle }) => {
   const { t } = useTranslation()
   const file = block.file
   const displayName = file ? FileManager.formatFileName(file) || file.name || file.origin_name || '' : ''
-  const displayType = file ? file.ext || file.type || '' : ''
+  // The badge must agree with the name beside it: a re-encoded attachment keeps
+  // its source extension in `origin_name` while `ext` records the stored `.webp`
+  // bytes, so reading `ext` directly would print `.webp` next to `photo.png`.
+  const displayType = file ? displayAttachmentImageExt(file) || file.type || '' : ''
   const unavailableText = t('message.attachments.unavailable')
 
   return (

@@ -6,11 +6,12 @@
 import type OpenAI from '@cherrystudio/openai'
 import { loggerService } from '@logger'
 import { getProviderByModel } from '@renderer/services/AssistantService'
-import { readModelImagePayload } from '@renderer/services/attachmentImagePayload'
+import { base64DecodedByteLength, readModelImagePayload } from '@renderer/services/attachmentImagePayload'
 import type { FileMetadata, Message, Model } from '@renderer/types'
 import { FILE_TYPE } from '@renderer/types'
 import type { FileMessageBlock } from '@renderer/types/newMessage'
 import { findFileBlocks } from '@renderer/utils/messageUtils/find'
+import { storedAttachmentFileName } from '@shared/attachmentImageSource'
 import type { FilePart, TextPart } from 'ai'
 
 import { getAiSdkProviderId } from '../provider/factory'
@@ -318,13 +319,13 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
       if (!supportsImageInput(model)) {
         throw fail('the current endpoint/adapter cannot encode images')
       }
-      // 检查文件大小
+      // 检查文件大小（便宜的前置拒绝：stored size 已经是编码后的字节数）
       if (file.size > fileSizeLimit) {
         throw fail(`file size ${file.size} exceeds protocol limit ${fileSizeLimit}`)
       }
 
       try {
-        const base64Data = await readModelImagePayload(file, file.id + file.ext)
+        const base64Data = await readModelImagePayload(storedAttachmentFileName(file))
 
         // 处理MIME类型，特别是jpg->jpeg的转换（Anthropic要求）
         let mediaType = base64Data.mime
@@ -339,6 +340,13 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
         }
         if (!mediaType || !mediaType.startsWith('image/')) {
           throw fail(`unreliable image MIME "${mediaType}"`)
+        }
+
+        // 真正的准入判定用实际投递的编码payload字节数——协议上限约束的是请求里
+        // 真正携带的字节，而不是某个可能过期的元数据字段（重编码/替换存储后它们会分叉）。
+        const payloadBytes = base64DecodedByteLength(base64Data.base64)
+        if (payloadBytes > fileSizeLimit) {
+          throw fail(`image payload ${payloadBytes} bytes exceeds protocol limit ${fileSizeLimit}`)
         }
 
         return {

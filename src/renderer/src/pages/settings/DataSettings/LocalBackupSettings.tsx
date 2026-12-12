@@ -5,6 +5,7 @@ import { LocalBackupManager } from '@renderer/components/LocalBackupManager'
 import { LocalBackupModal, useLocalBackupModal } from '@renderer/components/LocalBackupModals'
 import Selector from '@renderer/components/Selector'
 import { useTheme } from '@renderer/context/ThemeProvider'
+import { useBackupProgress } from '@renderer/hooks/useBackupProgress'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { startAutoSync, stopAutoSync } from '@renderer/services/BackupService'
 import { useAppDispatch, useAppSelector } from '@renderer/store'
@@ -16,7 +17,7 @@ import {
   setLocalBackupSyncInterval as _setLocalBackupSyncInterval
 } from '@renderer/store/settings'
 import type { AppInfo } from '@renderer/types'
-import { Button, Input, Switch, Tooltip } from 'antd'
+import { Button, Input, Progress, Switch, Tooltip } from 'antd'
 import dayjs from 'dayjs'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -60,6 +61,7 @@ const LocalBackupSettings: React.FC = () => {
   const { t } = useTranslation()
 
   const { localBackupSync } = useAppSelector((state) => state.backup)
+  const backupProgress = useBackupProgress()
 
   const onSyncIntervalChange = (value: number) => {
     setSyncInterval(value)
@@ -225,14 +227,31 @@ const LocalBackupSettings: React.FC = () => {
       <SettingRow>
         <SettingRowTitle>{t('settings.general.backup.title')}</SettingRowTitle>
         <HStack gap="5px" justifyContent="space-between">
-          <Button onClick={showBackupModal} icon={<SaveOutlined />} loading={backuping} disabled={!localBackupDir}>
-            {t('settings.data.local.backup.button')}
+          <Button
+            onClick={showBackupModal}
+            icon={backuping ? <SyncOutlined spin /> : <SaveOutlined />}
+            disabled={!localBackupDir}>
+            {backuping ? t('settings.data.local.backup.view_progress') : t('settings.data.local.backup.button')}
           </Button>
           <Button onClick={showBackupManager} icon={<FolderOpenOutlined />} disabled={!localBackupDir}>
             {t('settings.data.local.restore.button')}
           </Button>
         </HStack>
       </SettingRow>
+      {backuping && (
+        <>
+          <SettingDivider />
+          <SettingRow>
+            <SettingRowTitle>{t('settings.data.local.backup.progress')}</SettingRowTitle>
+            <HStack gap="8px" alignItems="center">
+              <Progress percent={Math.floor(backupProgress.data?.progress ?? 0)} size="small" style={{ width: 160 }} />
+              <Button size="small" onClick={showBackupModal}>
+                {t('settings.data.local.backup.view_progress')}
+              </Button>
+            </HStack>
+          </SettingRow>
+        </>
+      )}
       <SettingDivider />
       <SettingRow>
         <SettingRowTitle>{t('settings.data.local.autoSync.label')}</SettingRowTitle>

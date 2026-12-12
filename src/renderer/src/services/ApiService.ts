@@ -28,6 +28,7 @@ import {
 } from '@renderer/utils/messageUtils/snapshotBlocks'
 import { assertProviderMatchesModel, createNoModelError, isNoModelError } from '@renderer/utils/noModelError'
 import { containsSupportedVariables, replacePromptVariables } from '@renderer/utils/prompt'
+import { storedAttachmentFileName } from '@shared/attachmentImageSource'
 import { isEmpty, takeRight } from 'lodash'
 
 import type { AiProviderConfig } from '../aiCore'
@@ -281,13 +282,14 @@ export async function collectImagesFromMessages(
   const images: string[] = []
 
   // 收集用户消息中的图像
-  // NOTE: Use `block.file.name` (always the on-disk filename) rather than
-  // `block.file.id + block.file.ext` — some save paths (saveBase64Image,
-  // savePastedImage) store `ext` without the leading dot, so concatenation
-  // produces broken paths like `<uuid>jpg` → ENOENT.
+  // NOTE: stored file names are resolved through `storedAttachmentFileName`,
+  // which rebuilds the physical dotted name (`<id>.png` / `<id>.webp`) every
+  // write path created. Rows written by older save paths recorded `ext` without
+  // the dot (`png`) while the file on disk was still `<id>.png`, so a verbatim
+  // `id + ext` concatenation would resolve to `<id>png` and fail with ENOENT.
   // Also note: `block.file.type` is a FileType enum (e.g. "image"), NOT a MIME
-  // type. `base64Image` derives the real MIME from the extension internally
-  // (and normalizes jpg → image/jpeg).
+  // type. `base64Image` derives the real MIME from the stored extension
+  // internally (and normalizes jpg → image/jpeg).
   const userImageBlocks = findImageBlocks(userMessage)
   for (const block of userImageBlocks) {
     // LOCK-UI-2: degraded imported image — omit from generation input and
@@ -300,7 +302,7 @@ export async function collectImagesFromMessages(
       continue
     }
     if (block.file) {
-      const { data } = await readModelImagePayload(block.file, block.file.name)
+      const { data } = await readModelImagePayload(storedAttachmentFileName(block.file))
       images.push(data)
     }
   }
@@ -321,7 +323,7 @@ export async function collectImagesFromMessages(
       }
       if (block.file) {
         try {
-          const { data } = await readModelImagePayload(block.file, block.file.name)
+          const { data } = await readModelImagePayload(storedAttachmentFileName(block.file))
           images.push(data)
         } catch (error) {
           logger.error('Failed to load assistant image file, image will be excluded:', {

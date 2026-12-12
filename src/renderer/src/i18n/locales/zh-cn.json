@@ -921,13 +921,16 @@
     },
     "content": "备份全部数据，包括聊天记录、设置、知识库等所有数据。请注意，备份过程可能需要一些时间，感谢您的耐心等待",
     "progress": {
+      "background_hint": "备份将在后台继续进行，你可以从备份状态重新打开此窗口。",
       "completed": "备份完成",
       "compressing": "压缩文件...",
       "copying_database": "复制数据库...",
       "copying_files": "复制文件... {{progress}}%",
+      "hide": "隐藏",
       "preparing": "准备备份...",
       "preparing_compression": "准备压缩...",
       "title": "备份进度",
+      "view": "查看进度",
       "writing_data": "写入数据..."
     },
     "title": "数据备份"
@@ -3909,11 +3912,14 @@
             "title": "备份文件管理"
           },
           "modal": {
+            "background_hint": "备份将在后台继续进行，你可以从备份状态重新打开。",
             "filename": {
               "placeholder": "请输入备份文件名"
             },
             "title": "本地备份"
-          }
+          },
+          "progress": "备份进度",
+          "view_progress": "查看进度"
         },
         "directory": {
           "label": "备份目录",

@@ -62,12 +62,21 @@ async function deleteWebdavFileWithRetry(fileName: string, webdavConfig: WebDavC
 }
 
 export async function backup(skipBackupFile: boolean) {
-  const filename = `cherry-chat.${dayjs().format('YYYYMMDDHHmm')}.zip`
-  const selectFolder = await window.api.file.selectFolder()
-  if (selectFolder) {
-    // Use direct backup method - copy IndexedDB/LocalStorage directories directly
-    await window.api.backup.backup(filename, selectFolder, skipBackupFile)
-    window.toast.success(i18n.t('message.backup.success'))
+  if (isManualBackupRunning) {
+    logger.verbose('Manual backup already in progress')
+    return
+  }
+  isManualBackupRunning = true
+  try {
+    const filename = `cherry-chat.${dayjs().format('YYYYMMDDHHmm')}.zip`
+    const selectFolder = await window.api.file.selectFolder()
+    if (selectFolder) {
+      // Use direct backup method - copy IndexedDB/LocalStorage directories directly
+      await window.api.backup.backup(filename, selectFolder, skipBackupFile)
+      window.toast.success(i18n.t('message.backup.success'))
+    }
+  } finally {
+    isManualBackupRunning = false
   }
 }
 

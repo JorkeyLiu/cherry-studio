@@ -179,8 +179,10 @@ describe('collectImagesFromMessages — degraded imported images (LOCK-UI-2)', (
     // Only the healthy block reached the base64Image IPC — the marked block
     // was skipped before any IPC attempt.
     expect(base64ImageMock).toHaveBeenCalledTimes(1)
-    expect(base64ImageMock).toHaveBeenCalledWith('ok.png')
-    expect(base64ImageMock).not.toHaveBeenCalledWith('missing.png')
+    // The collector resolves the stored on-disk name (`id + ext`), which is the
+    // name Main's storage directory actually holds.
+    expect(base64ImageMock).toHaveBeenCalledWith('healthy.png')
+    expect(base64ImageMock).not.toHaveBeenCalledWith('degraded.png')
   })
 
   it('omits marked assistant image blocks (file-backed AND url-backed) without IPC or url reuse', async () => {
@@ -203,8 +205,8 @@ describe('collectImagesFromMessages — degraded imported images (LOCK-UI-2)', (
     // The healthy file data + the healthy url; the two marked blocks are gone.
     expect(images).toEqual(['data:image/png;base64,HEALTHY', 'https://example.com/generated.png'])
     expect(base64ImageMock).toHaveBeenCalledTimes(1)
-    expect(base64ImageMock).toHaveBeenCalledWith('ok.png')
-    expect(base64ImageMock).not.toHaveBeenCalledWith('missing.png')
+    expect(base64ImageMock).toHaveBeenCalledWith('healthy.png')
+    expect(base64ImageMock).not.toHaveBeenCalledWith('degraded.png')
   })
 
   it('keeps the healthy path unchanged when no marker is present', async () => {
@@ -219,8 +221,8 @@ describe('collectImagesFromMessages — degraded imported images (LOCK-UI-2)', (
 
     expect(images).toEqual(['data:image/png;base64,HEALTHY', 'data:image/png;base64,HEALTHY'])
     expect(base64ImageMock).toHaveBeenCalledTimes(2)
-    expect(base64ImageMock).toHaveBeenNthCalledWith(1, 'one.png')
-    expect(base64ImageMock).toHaveBeenNthCalledWith(2, 'two.png')
+    expect(base64ImageMock).toHaveBeenNthCalledWith(1, 'f1.png')
+    expect(base64ImageMock).toHaveBeenNthCalledWith(2, 'f2.png')
   })
 
   it('keeps the healthy path unchanged when the marker is explicitly false', async () => {
@@ -233,7 +235,7 @@ describe('collectImagesFromMessages — degraded imported images (LOCK-UI-2)', (
 
     expect(images).toEqual(['data:image/png;base64,HEALTHY'])
     expect(base64ImageMock).toHaveBeenCalledTimes(1)
-    expect(base64ImageMock).toHaveBeenCalledWith('ok.png')
+    expect(base64ImageMock).toHaveBeenCalledWith('healthy.png')
   })
 
   it('returns an empty collection when every image block is marked (no IPC at all)', async () => {
@@ -246,5 +248,44 @@ describe('collectImagesFromMessages — degraded imported images (LOCK-UI-2)', (
 
     expect(images).toEqual([])
     expect(base64ImageMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('collectImagesFromMessages — stored file name resolution', () => {
+  it('resolves a legacy row whose ext lost its dot to the dotted file on disk', async () => {
+    // Older pasted/base64 save paths persisted `ext: 'png'` for a file written as
+    // `<id>.png`; a verbatim `id + ext` concatenation would request `<id>png`,
+    // which no write path ever created, and the resend would fail with ENOENT.
+    const legacyFile = createFile({ id: 'legacy', name: 'legacy.png', origin_name: 'legacy.png', ext: 'png' })
+    const userMessage = makeMessage('m-user', [makeImageBlock({ id: 'b-legacy', file: legacyFile })])
+
+    const images = await collectImagesFromMessages(userMessage)
+
+    expect(images).toEqual(['data:image/png;base64,HEALTHY'])
+    expect(base64ImageMock).toHaveBeenCalledWith('legacy.png')
+    expect(base64ImageMock).not.toHaveBeenCalledWith('legacypng')
+  })
+
+  it('resolves a re-encoded row to the stored WebP file while the display name keeps its source extension', async () => {
+    const optimizedFile = createFile({
+      id: 'optimized',
+      name: 'optimized.webp',
+      origin_name: 'pasted_image_optimized.png',
+      ext: '.webp'
+    })
+    const userMessage = makeMessage('m-user', [makeImageBlock({ id: 'b-optimized', file: optimizedFile })])
+
+    await collectImagesFromMessages(userMessage)
+
+    expect(base64ImageMock).toHaveBeenCalledWith('optimized.webp')
+  })
+
+  it('resolves a native WebP upload to its own dotted file', async () => {
+    const webpFile = createFile({ id: 'native', name: 'native.webp', origin_name: 'holiday.webp', ext: '.webp' })
+    const userMessage = makeMessage('m-user', [makeImageBlock({ id: 'b-native', file: webpFile })])
+
+    await collectImagesFromMessages(userMessage)
+
+    expect(base64ImageMock).toHaveBeenCalledWith('native.webp')
   })
 })

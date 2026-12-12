@@ -6,6 +6,7 @@ import type { FileMessageBlock } from '@renderer/types/newMessage'
 import { parseFileTypes } from '@renderer/utils'
 import { isBlockAttachmentUnavailable } from '@renderer/utils/attachmentAvailability'
 import { getMediaKind, toMediaFileUrl } from '@renderer/utils/mediaAttachment'
+import { displayAttachmentImageExt } from '@shared/attachmentImageSource'
 import { Tooltip, Upload } from 'antd'
 import { t } from 'i18next'
 import type { FC } from 'react'
@@ -41,7 +42,12 @@ const MessageAttachments: FC<Props> = ({ block }) => {
   // IPC can be reached (no onPreview wiring).
   if (isBlockAttachmentUnavailable(block)) {
     const displayName = FileManager.formatFileName(block.file) || block.file.name || block.file.origin_name || ''
-    const displayType = block.file.ext || block.file.type || ''
+    // The badge must agree with the name beside it: a re-encoded attachment keeps
+    // its source extension in `origin_name` while `ext` records the stored `.webp`
+    // bytes, so reading `ext` directly would print `.webp` next to the display
+    // name. `displayAttachmentImageExt` reads the same provenance pair the name
+    // does and falls back to the stored extension for every other row.
+    const displayType = displayAttachmentImageExt(block.file) || block.file.type || ''
     const unavailableText = t('message.attachments.unavailable')
 
     return (
