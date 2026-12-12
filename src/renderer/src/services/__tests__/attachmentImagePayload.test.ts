@@ -1,51 +1,81 @@
 /**
  * Model-request payload for image attachments.
  *
- * The request path is the single place the endpoint-compatibility contract
- * lives: an attachment whose bytes were optimized from a PNG on import must
- * still reach providers as `image/png`, while every other attachment keeps the
- * native stored representation. The helper decides that from the provenance
- * pair alone (never from a channel or model list), so these cases pin the two
- * arguments it hands to `file:base64Image`.
+ * Stored bytes are request bytes: an attachment optimized on write is persisted
+ * as WebP, so the request carries exactly that file with `image/webp` — no
+ * request-time PNG/JPEG re-encode. These cases pin the stored name passthrough
+ * and the admission byte accounting that protocol limits are checked against.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { readModelImagePayload } from '../attachmentImagePayload'
+import { base64DecodedByteLength, readModelImagePayload } from '../attachmentImagePayload'
 
 const base64Image = vi.fn()
 
 beforeEach(() => {
   base64Image.mockReset()
-  base64Image.mockResolvedValue({ mime: 'image/png', base64: 'QUJD', data: 'data:image/png;base64,QUJD' })
+  base64Image.mockResolvedValue({ mime: 'image/webp', base64: 'QUJD', data: 'data:image/webp;base64,QUJD' })
   vi.stubGlobal('api', { file: { base64Image } })
 })
 
 describe('readModelImagePayload', () => {
-  it('asks Main for PNG bytes when the stored WebP came from a PNG', async () => {
-    const payload = await readModelImagePayload({ origin_name: 'screenshot.png', ext: '.webp' }, 'uuid.webp')
+  it('reads the stored WebP file and returns its own MIME type', async () => {
+    const payload = await readModelImagePayload('uuid.webp')
 
     expect(base64Image).toHaveBeenCalledTimes(1)
-    expect(base64Image).toHaveBeenCalledWith('uuid.webp', { sourceFormat: 'png' })
-    expect(payload).toEqual({ mime: 'image/png', base64: 'QUJD', data: 'data:image/png;base64,QUJD' })
+    expect(base64Image).toHaveBeenCalledWith('uuid.webp')
+    expect(payload).toEqual({ mime: 'image/webp', base64: 'QUJD', data: 'data:image/webp;base64,QUJD' })
+    expect(payload.mime).toBe('image/webp')
   })
 
-  it('asks for the native stored bytes for a natively uploaded WebP', async () => {
-    await readModelImagePayload({ origin_name: 'picture.webp', ext: '.webp' }, 'uuid.webp')
+  it('passes the caller-resolved stored name through unchanged', async () => {
+    await readModelImagePayload('stored-jpeg-name.jpg')
 
-    expect(base64Image).toHaveBeenCalledTimes(1)
-    expect(base64Image.mock.calls[0]).toEqual(['uuid.webp'])
+    expect(base64Image.mock.calls[0]).toEqual(['stored-jpeg-name.jpg'])
   })
 
-  it('asks for the native stored bytes for an ordinary (unoptimized) PNG', async () => {
-    await readModelImagePayload({ origin_name: 'picture.png', ext: '.png' }, 'uuid.png')
+  it('passes through a legacy PNG extension without rewriting the request', async () => {
+    base64Image.mockResolvedValue({ mime: 'image/png', base64: 'QUJD', data: 'data:image/png;base64,QUJD' })
 
-    expect(base64Image).toHaveBeenCalledTimes(1)
+    const payload = await readModelImagePayload('uuid.png')
+
     expect(base64Image.mock.calls[0]).toEqual(['uuid.png'])
+    expect(payload.mime).toBe('image/png')
   })
 
-  it('passes the caller-resolved stored file name through unchanged', async () => {
-    await readModelImagePayload({ origin_name: 'a.jpeg', ext: '.jpg' }, 'stored-jpeg-name')
+  it('takes no extra options — Main returns the stored bytes as-is', async () => {
+    await readModelImagePayload('uuid.webp')
 
-    expect(base64Image.mock.calls[0]).toEqual(['stored-jpeg-name'])
+    expect(base64Image).toHaveBeenCalledTimes(1)
+    expect(base64Image.mock.calls[0]).toHaveLength(1)
+  })
+})
+
+describe('base64DecodedByteLength', () => {
+  it('counts decoded bytes for unpadded base64', () => {
+    expect(base64DecodedByteLength('QUJD')).toBe(3)
+  })
+
+  it('counts decoded bytes for single-padded base64', () => {
+    expect(base64DecodedByteLength('QUJDRA==')).toBe(4)
+    expect(base64DecodedByteLength('QUJDRA')).toBe(4)
+  })
+
+  it('counts decoded bytes with two padding characters', () => {
+    expect(base64DecodedByteLength('QQ==')).toBe(1)
+  })
+
+  it('returns 0 for an empty payload', () => {
+    expect(base64DecodedByteLength('')).toBe(0)
+    expect(base64DecodedByteLength('   ')).toBe(0)
+  })
+
+  it('ignores surrounding whitespace', () => {
+    expect(base64DecodedByteLength('  QUJDRA==\n')).toBe(4)
+  })
+
+  it('returns 0 for a non-string payload', () => {
+    expect(base64DecodedByteLength(undefined as unknown as string)).toBe(0)
+    expect(base64DecodedByteLength(null as unknown as string)).toBe(0)
   })
 })

@@ -26,6 +26,7 @@ import {
   findThinkingBlocks,
   getMainTextContent
 } from '@renderer/utils/messageUtils/find'
+import { storedAttachmentFileName } from '@shared/attachmentImageSource'
 import { parseDataUrl } from '@shared/utils'
 import type {
   AssistantModelMessage,
@@ -138,8 +139,10 @@ async function convertImageBlockToImagePart(
     const file = attachmentFilter?.urlFallbackBlockIds.has(imageBlock.id) ? undefined : imageBlock.file
     if (file) {
       try {
-        const ext = file.ext.startsWith('.') ? file.ext : `.${file.ext}`
-        const image = await readModelImagePayload(file, file.id + ext)
+        // The shared helper rebuilds the physical dotted name every write path
+        // created; older rows recorded `ext` without the dot (`png`) for a file
+        // still named `<id>.png`, so `id + ext` would not resolve.
+        const image = await readModelImagePayload(storedAttachmentFileName(file))
         if (!image?.base64 || !image?.mime || !image.mime.startsWith('image/')) {
           throw new Error(`unreliable image payload (mime "${image?.mime}")`)
         }

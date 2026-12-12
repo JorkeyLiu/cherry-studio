@@ -10,6 +10,7 @@ import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockType } from '@renderer/types/newMessage'
 import { isBlockAttachmentUnavailable } from '@renderer/utils/attachmentAvailability'
 import { isMediaContextAttachmentBlock } from '@renderer/utils/mediaContext'
+import { storedAttachmentFileName } from '@shared/attachmentImageSource'
 
 const logger = loggerService.withContext('requestAttachmentAvailability')
 
@@ -26,8 +27,9 @@ const logger = loggerService.withContext('requestAttachmentAvailability')
  * Classification per attachment block:
  * - import availability marker (`l2AttachmentUnavailable === true`) → unavailable,
  *   decided from the block itself with no filesystem probe.
- * - managed stored payload (`id + ext` under the storage directory) probed with
- *   the narrow `file.exists` capability → unavailable when absent.
+ * - managed stored payload (the canonical stored file name under the storage
+ *   directory) probed with the narrow `file.exists` capability → unavailable
+ *   when absent.
  * - image whose local payload is absent but that still carries usable `url`
  *   content (data URL / remote) → keeps that content instead of being dropped.
  * - anything not provably missing (pre-upload draft path, no probe capability,
@@ -83,7 +85,7 @@ async function probeStoredPayload(file: FileMetadata | undefined): Promise<Paylo
   const exists = fileExistsCapability()
   if (!exists) return 'unknown'
   try {
-    return (await exists(`${file.id}${file.ext}`)) ? 'available' : 'unavailable'
+    return (await exists(storedAttachmentFileName(file))) ? 'available' : 'unavailable'
   } catch (error) {
     // A failed probe is not evidence of a missing payload: keep the attachment
     // and let the existing read/encode path decide (never silently drop).

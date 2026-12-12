@@ -3,6 +3,7 @@ import { HStack } from '@renderer/components/Layout'
 import BackupPopup from '@renderer/components/Popups/BackupPopup'
 import RestorePopup from '@renderer/components/Popups/RestorePopup'
 import { useTheme } from '@renderer/context/ThemeProvider'
+import { useBackupProgress } from '@renderer/hooks/useBackupProgress'
 import { useKnowledgeFiles } from '@renderer/hooks/useKnowledgeFiles'
 import { useTimer } from '@renderer/hooks/useTimer'
 import { reset } from '@renderer/services/BackupService'
@@ -31,6 +32,8 @@ const BasicDataSettings: React.FC = () => {
   const [skipBackupFile, setSkipBackupFile] = useState<boolean>(_skipBackupFile)
 
   const dispatch = useAppDispatch()
+  const backupProgress = useBackupProgress()
+  const popupBackupRunning = backupProgress.running && backupProgress.source === 'popup'
 
   useEffect(() => {
     void window.api.getAppInfo().then(setAppInfo)
@@ -460,14 +463,21 @@ const BasicDataSettings: React.FC = () => {
         <SettingRow>
           <SettingRowTitle>{t('settings.general.backup.title')}</SettingRowTitle>
           <HStack gap="5px" justifyContent="space-between">
-            <Button onClick={() => BackupPopup.show()} icon={<SaveIcon size={14} />}>
-              {t('settings.general.backup.button')}
+            <Button
+              onClick={() => BackupPopup.show()}
+              icon={popupBackupRunning ? <LoadingOutlined /> : <SaveIcon size={14} />}>
+              {popupBackupRunning ? t('backup.progress.view') : t('settings.general.backup.button')}
             </Button>
             <Button onClick={RestorePopup.show} icon={<FolderOpen size={14} />}>
               {t('settings.general.restore.button')}
             </Button>
           </HStack>
         </SettingRow>
+        {popupBackupRunning && (
+          <SettingRow>
+            <Progress percent={Math.floor(backupProgress.data?.progress ?? 0)} size="small" style={{ width: '100%' }} />
+          </SettingRow>
+        )}
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle>{t('settings.data.backup.skip_file_data_title')}</SettingRowTitle>

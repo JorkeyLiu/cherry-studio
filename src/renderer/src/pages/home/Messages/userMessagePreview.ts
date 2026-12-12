@@ -440,11 +440,11 @@ type AttachmentFileLike = {
 }
 
 /**
- * Extension normalizer for the public `file.ext` fallback. Production stores
- * the ext with a dot on upload/select paths but WITHOUT a dot on pasted-image
- * rows (`ext.slice(1)` in FileStorage), so both forms plus case variants
- * normalize to the dotted lowercase form the shared tables use. Never reads
- * paths/URLs/IDs.
+ * Extension normalizer for the public `file.ext` fallback. Both conventions
+ * exist in user data — the ext carries a dot on upload/select paths and on
+ * every current write, while rows written by older pasted-image/base64 save
+ * paths carry it WITHOUT a dot — so both forms plus case variants normalize to
+ * the dotted lowercase form the shared tables use. Never reads paths/URLs/IDs.
  */
 const normalizePreviewExt = (raw: unknown): string => {
   if (typeof raw !== 'string') return ''

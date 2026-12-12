@@ -27,6 +27,12 @@ import * as realOs from 'node:os'
 import * as realPath from 'node:path'
 import { crc32 } from 'node:zlib'
 
+import { optimizeImageToWebp } from '@main/utils/imageOptimization'
+import {
+  displayAttachmentImageExt,
+  isOptimizedImageStoredAsWebp,
+  OPTIMIZED_IMAGE_STORED_EXT
+} from '@shared/attachmentImageSource'
 import { appIdentity } from '@shared/config/identity'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -114,6 +120,7 @@ import archiver from 'archiver'
 import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import StreamZip from 'node-stream-zip'
+import sharp from 'sharp'
 
 import { BackupManager } from '../../BackupManager'
 import {
@@ -231,6 +238,39 @@ function openTestDb(dbPath: string): Database.Database {
   db.pragma('synchronous = NORMAL')
   db.pragma('busy_timeout = 5000')
   return db
+}
+
+/**
+ * Deterministic photo-like PNG source bytes: a smooth integer-gradient field plus
+ * dense pseudo-random noise. The noise keeps the PNG large while a lossy WebP
+ * still reproduces the image, so the image optimizer makes a material saving and
+ * actually adopts the re-encode. Integer-only arithmetic (no floating point, no
+ * timestamps) keeps the bytes identical across runs, so the case stays
+ * deterministic.
+ */
+async function syntheticPhotoPng(width: number, height: number): Promise<Buffer> {
+  let state = 20240601
+  const nextNoise = (): number => {
+    state = (state * 1103515245 + 12345) & 0x7fffffff
+    return (state % 61) - 30
+  }
+  const clampByte = (value: number): number => (value < 0 ? 0 : value > 255 ? 255 : value)
+
+  const raw = Buffer.allocUnsafe(width * height * 3)
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 3
+      const ramp = 96 + Math.floor((x * 128) / width)
+      const noise = nextNoise()
+      raw[offset] = clampByte(ramp + noise)
+      raw[offset + 1] = clampByte(Math.floor(ramp * 0.8) + noise)
+      raw[offset + 2] = clampByte(64 + Math.floor((y * 120) / height) + noise)
+    }
+  }
+
+  return sharp(raw, { raw: { width, height, channels: 3 } })
+    .png({ compressionLevel: 6 })
+    .toBuffer()
 }
 
 // ---------------------------------------------------------------------------
@@ -870,6 +910,175 @@ describe('BackupManager Production-Path Integration', () => {
           .readFileSync(realPath.join(tempDir, 'IndexedDB', 'file__0.indexeddb.leveldb', 'CURRENT'))
           .equals(catalogSentinel)
       ).toBe(true)
+    })
+  })
+
+  // =========================================================================
+  // 2d. Optimized WebP attachment round-trip — a stored WebP payload and the
+  //     chat-block file reference that names it survive a full local backup,
+  //     restore, and startup swap unchanged.
+  // =========================================================================
+
+  describe('backup/restore — optimized WebP attachment round-trip', () => {
+    // The block file reference is the main-owned `file_references` row carrying
+    // the full file metadata snapshot; the renderer projection of the same block
+    // is not a backup authority, so it is out of scope here.
+    const SOURCE_WIDTH = 192
+    const SOURCE_HEIGHT = 128
+    const SOURCE_ORIGIN_NAME = 'photo.png'
+
+    it('preserves the stored WebP bytes, their dimensions, and the block file metadata', async () => {
+      const bm = new BackupManager()
+      const destDir = realPath.join(tempDir, 'backups-webp-roundtrip')
+      realFs.mkdirSync(destDir, { recursive: true })
+      const dataDir = realPath.join(tempDir, 'Data')
+
+      // ---- Stored representation exactly as the image write path produces it ----
+      // The source bytes are a synthetic static PNG; the product optimizer
+      // produces the WebP that is actually persisted, and whose bytes are what a
+      // model request later carries.
+      const sourcePng = await syntheticPhotoPng(SOURCE_WIDTH, SOURCE_HEIGHT)
+      const optimized = await optimizeImageToWebp(sourcePng)
+      expect(optimized).not.toBeNull()
+      if (!optimized) return
+      expect(optimized.format).toBe('png')
+      // The write path keeps the source bytes unless the re-encode is a material
+      // win, so a source that was not adopted would make this case vacuous.
+      expect(optimized.bytes).toBeLessThan(sourcePng.length)
+
+      const storedId = 'webp-attachment-1'
+      const storedName = storedId + OPTIMIZED_IMAGE_STORED_EXT
+      const filesDir = realPath.join(dataDir, 'Files')
+      realFs.mkdirSync(filesDir, { recursive: true })
+      const storedPath = realPath.join(filesDir, storedName)
+      realFs.writeFileSync(storedPath, optimized.buffer)
+
+      // ---- The chat block that references the attachment ----
+      const now = new Date().toISOString()
+      sqlite
+        .prepare(`INSERT INTO messages (id, topic_id, role, created_at) VALUES (?, ?, ?, ?)`)
+        .run('m-webp', 't1', 'user', now)
+      sqlite
+        .prepare(
+          `INSERT INTO message_blocks (id, message_id, type, content, status, created_at, updated_at, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run('b-webp', 'm-webp', 'image', '[]', 'success', now, now, 0)
+
+      // The provenance pair the reference carries: the display name the user gave
+      // us (`.png`) together with the extension/name the WebP bytes are stored
+      // under (`.webp`).
+      const fileMetadata = {
+        id: storedId,
+        origin_name: SOURCE_ORIGIN_NAME,
+        name: storedName,
+        path: storedPath,
+        created_at: now,
+        size: optimized.bytes,
+        ext: OPTIMIZED_IMAGE_STORED_EXT,
+        type: 'image',
+        count: 1
+      }
+      sqlite
+        .prepare(
+          `INSERT INTO file_references (id, block_id, file_id, file_name, file_path, file_type, count, extra)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run('ref-webp', 'b-webp', storedId, storedName, storedPath, 'image', 1, JSON.stringify(fileMetadata))
+
+      // ---- Backup: the archive carries both the payload and the metadata ----
+      const archivePath = await bm.backup(null as any, 'webp-roundtrip.zip', destDir)
+      expect(realFs.existsSync(archivePath)).toBe(true)
+
+      const zip = new StreamZip.async({ file: archivePath })
+      const entries = Object.keys(await zip.entries())
+      expect(entries).toContain(`Data/Files/${storedName}`)
+      expect(Buffer.from(await zip.entryData(`Data/Files/${storedName}`)).equals(optimized.buffer)).toBe(true)
+
+      const extractDir = realPath.join(tempDir, 'webp-extracted')
+      realFs.mkdirSync(extractDir, { recursive: true })
+      await zip.extract(null, extractDir)
+      await zip.close()
+
+      const archivedDb = new Database(realPath.join(extractDir, 'Data', 'chat.db'), { readonly: true })
+      try {
+        const archivedRef = archivedDb
+          .prepare(`SELECT file_name, file_path, extra FROM file_references WHERE block_id = ?`)
+          .get('b-webp') as { file_name: string; file_path: string; extra: string } | undefined
+        expect(archivedRef).toBeDefined()
+        expect(archivedRef!.file_name).toBe(storedName)
+        expect(archivedRef!.file_path).toBe(storedPath)
+        const archivedMetadata = JSON.parse(archivedRef!.extra)
+        expect(archivedMetadata.origin_name).toBe(SOURCE_ORIGIN_NAME)
+        expect(archivedMetadata.ext).toBe(OPTIMIZED_IMAGE_STORED_EXT)
+        expect(archivedMetadata.name).toBe(storedName)
+      } finally {
+        archivedDb.close()
+      }
+
+      // ---- Restore + startup swap ----
+      // The live handle would dangle across the Data swap.
+      sqlite.close()
+      await bm.restore(null as any, archivePath)
+
+      // The staged restore carries the payload byte-identically.
+      const stagedPayload = realFs.readFileSync(realPath.join(tempDir, 'Data.restore', 'Files', storedName))
+      expect(stagedPayload.equals(optimized.buffer)).toBe(true)
+
+      await expect(BackupManager.handleStartupRestore()).resolves.toEqual({ status: 'applied' })
+      // The marker only exists inside the tree that was just swapped in, so its
+      // presence proves the assertions below read the restored Data, not the
+      // pre-restore copy.
+      expect(realFs.existsSync(realPath.join(dataDir, 'chat.db.restore'))).toBe(true)
+      expect(realFs.existsSync(realPath.join(tempDir, 'Data.restore'))).toBe(false)
+
+      // ---- Restored payload: same bytes, still decodable WebP, same dimensions ----
+      const restoredPath = realPath.join(dataDir, 'Files', storedName)
+      const restoredPayload = realFs.readFileSync(restoredPath)
+      expect(restoredPayload.equals(optimized.buffer)).toBe(true)
+
+      const restoredImage = await sharp(restoredPayload).metadata()
+      expect(restoredImage.format).toBe('webp')
+      // The source is deliberately non-square: a rescaled or transposed round-trip
+      // would not survive this pair.
+      expect(restoredImage.width).toBe(SOURCE_WIDTH)
+      expect(restoredImage.height).toBe(SOURCE_HEIGHT)
+
+      // ---- Restored block file metadata ----
+      const restoredDb = new Database(realPath.join(dataDir, 'chat.db'), { readonly: true })
+      try {
+        expect(restoredDb.pragma('integrity_check', { simple: true })).toBe('ok')
+
+        const block = restoredDb.prepare(`SELECT message_id, type FROM message_blocks WHERE id = ?`).get('b-webp') as
+          | { message_id: string; type: string }
+          | undefined
+        expect(block).toEqual({ message_id: 'm-webp', type: 'image' })
+
+        const restoredRef = restoredDb
+          .prepare(`SELECT file_id, file_name, file_path, file_type, extra FROM file_references WHERE block_id = ?`)
+          .get('b-webp') as
+          | { file_id: string; file_name: string; file_path: string; file_type: string; extra: string }
+          | undefined
+        expect(restoredRef).toBeDefined()
+        expect(restoredRef!.file_id).toBe(storedId)
+        expect(restoredRef!.file_name).toBe(storedName)
+        expect(restoredRef!.file_type).toBe('image')
+
+        // The metadata snapshot survives verbatim: the display name, the stored
+        // name, and the stored extension still describe the same attachment.
+        const restoredFile = JSON.parse(restoredRef!.extra)
+        expect(restoredFile).toEqual(fileMetadata)
+        expect(restoredFile.path).toBe(restoredPath)
+        // The restored row names a file that actually exists at the restored path.
+        expect(realFs.existsSync(restoredFile.path)).toBe(true)
+
+        // The provenance contract still reads the pair as "WebP bytes stored under
+        // the source's own display name" after the round-trip.
+        expect(isOptimizedImageStoredAsWebp(restoredFile)).toBe(true)
+        expect(displayAttachmentImageExt(restoredFile)).toBe('.png')
+      } finally {
+        restoredDb.close()
+      }
     })
   })
 

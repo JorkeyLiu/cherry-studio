@@ -921,13 +921,16 @@
     },
     "content": "Backup all data, including chat history, settings, and knowledge base. Please note that the backup process may take some time, thank you for your patience.",
     "progress": {
+      "background_hint": "Backup continues in the background. You can reopen this window from the backup status.",
       "completed": "Backup completed",
       "compressing": "Compressing files...",
       "copying_database": "Copying database...",
       "copying_files": "Copying files... {{progress}}%",
+      "hide": "Hide",
       "preparing": "Preparing backup...",
       "preparing_compression": "Preparing compression...",
       "title": "Backup Progress",
+      "view": "View Progress",
       "writing_data": "Writing data..."
     },
     "title": "Data Backup"
@@ -3909,11 +3912,14 @@
             "title": "Local Backup Manager"
           },
           "modal": {
+            "background_hint": "Backup continues in the background. You can reopen it from the backup status.",
             "filename": {
               "placeholder": "Please enter backup filename"
             },
             "title": "Backup to Local Directory"
-          }
+          },
+          "progress": "Backup Progress",
+          "view_progress": "View Progress"
         },
         "directory": {
           "label": "Local Backup Directory",

@@ -249,3 +249,23 @@ describe('resolveRequestAttachmentAvailability — media-context switch', () => 
     expect(result.filter.unavailableBlockIds.size).toBe(0)
   })
 })
+
+describe('resolveRequestAttachmentAvailability — stored name resolution', () => {
+  it('probes the dotted file name a legacy row was written as, not `id + ext`', async () => {
+    // Older pasted/base64 save paths recorded the extension without its dot
+    // (`ext: 'png'`) while the file on disk was `<id>.png`. The renderer's own
+    // managed-path view appends the metadata extension verbatim, so a probe built
+    // the same way asks for `<id>png`, finds nothing, and silently drops a
+    // perfectly readable attachment from the resend.
+    existsMock.mockImplementation(async (storedName: string) => storedName === 'legacy-image.png')
+    const legacyImage = imageBlock('u1', storedFile({ id: 'legacy-image', ext: 'png' }))
+    const u1 = message('u1', 'user', [legacyImage])
+
+    const result = await resolveRequestAttachmentAvailability([u1], buildBlockOverlay([legacyImage]), 'u1')
+
+    expect(existsMock).toHaveBeenCalledWith('legacy-image.png')
+    expect(existsMock).not.toHaveBeenCalledWith('legacy-imagepng')
+    expect(result.filter.unavailableBlockIds.has(legacyImage.id)).toBe(false)
+    expect(result.triggerHasSendableContent).toBe(true)
+  })
+})

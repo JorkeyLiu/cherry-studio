@@ -13,11 +13,12 @@ import {
 import { validateStoredFilePath } from '@main/utils/fileValidator'
 import {
   MAX_OPTIMIZABLE_SOURCE_BYTES,
-  optimizeStaticPngToWebp,
-  transcodeStoredWebpToPng
+  type OptimizableImageFormat,
+  type OptimizedImage,
+  optimizeImageToWebp
 } from '@main/utils/imageOptimization'
 import { t } from '@main/utils/locales'
-import { OPTIMIZED_IMAGE_STORED_EXT, PNG_SOURCE_EXT, type StoredImageReadOptions } from '@shared/attachmentImageSource'
+import { isOptimizableImageSourceExt, OPTIMIZED_IMAGE_STORED_EXT } from '@shared/attachmentImageSource'
 import { documentExts, imageExts, KB, MB } from '@shared/config/constant'
 import type { MediaAttachmentOpenRequest } from '@shared/mediaAttachment'
 import { isMediaAttachmentOpenRequest, isSupportedMediaAttachmentExt } from '@shared/mediaAttachment'
@@ -41,6 +42,104 @@ import { v4 as uuidv4 } from 'uuid'
 import WordExtractor from 'word-extractor'
 
 const logger = loggerService.withContext('FileStorage')
+
+/**
+ * Source format implied by an extension, or `null` when the write path never
+ * re-encodes that format. Used to keep the stored extension and the detected
+ * container in agreement: a `.png` name may only host PNG bytes.
+ */
+function expectedImageFormatForExt(ext: string): OptimizableImageFormat | null {
+  switch (ext.toLowerCase()) {
+    case '.png':
+      return 'png'
+    case '.jpg':
+    case '.jpeg':
+      return 'jpeg'
+    case '.bmp':
+      return 'bmp'
+    default:
+      return null
+  }
+}
+
+/**
+ * Normalizes a caller-supplied source extension into the dotted form the
+ * storage rows use (`png` → `.png`). A missing extension keeps the historical
+ * PNG default of the pasted-image path.
+ */
+function normalizeSourceExt(ext: string | undefined | null): string {
+  const trimmed = (ext ?? '').trim().toLowerCase()
+  if (trimmed.length === 0) {
+    return '.png'
+  }
+  return trimmed.startsWith('.') ? trimmed : `.${trimmed}`
+}
+
+/**
+ * Ownership scope of a stored file — who may reuse its bytes.
+ *
+ * `uploadFile` is the chat-attachment ingress: importing the same source twice
+ * is meant to collapse onto one stored file, and that sharing is sound there
+ * because every row pointing at the file belongs to the same reference-counted
+ * chat domain.
+ *
+ * The other ingresses own their file outright: `savePastedImage` (a note
+ * image), `saveBase64Image` (a generated image) and `downloadFile` (a
+ * downloaded file) each have exactly one owner. Reusing bytes across two such
+ * writes — or between one of them and a chat upload — would let one deletion
+ * take away a file the other still points at.
+ *
+ * No side table records the scope, so the stored file name carries it in the
+ * version digit of the naming UUID: `4` (random, and what every historical row
+ * already is) for the shared/dedupe scope, `8` (RFC 9562 custom, with the same
+ * random payload and RFC 4122 variant bits) for a file owned by a single
+ * write. The name shape `<id><ext>` is unchanged, so every consumer that
+ * treats the id as an opaque string (rebuilding `id + ext`, `path.extname`,
+ * backup/restore) is unaffected.
+ */
+type StoredFileScope = 'shared' | 'owned'
+
+/** Version digit of a shared (dedupe-eligible) stored-file id: UUIDv4. */
+const SHARED_STORED_FILE_VERSION = '4'
+
+/** Version digit of a single-owner stored-file id: UUIDv8 (custom). */
+const OWNED_STORED_FILE_VERSION = '8'
+
+/** Creates a fresh stored-file id for the given ownership scope. */
+function createStoredFileId(scope: StoredFileScope): string {
+  const uuid = uuidv4()
+  if (scope === 'shared') {
+    return uuid
+  }
+  return `${uuid.slice(0, 14)}${OWNED_STORED_FILE_VERSION}${uuid.slice(15)}`
+}
+
+/**
+ * Ownership scope encoded in a stored file name (`id + ext`), or `null` when
+ * the name is not uuid-shaped. Only an explicitly shared name is dedupe
+ * eligible, so a file whose owner cannot be attributed is never adopted.
+ */
+function storedFileScopeOf(fileName: string): StoredFileScope | null {
+  const ext = path.extname(fileName)
+  const id = ext.length > 0 ? fileName.slice(0, -ext.length) : fileName
+  // UUID layout: 8 hex, '-', 4 hex, '-', version digit.
+  if (id.length < 15 || id.charAt(8) !== '-' || id.charAt(13) !== '-') {
+    return null
+  }
+  switch (id.charAt(14).toLowerCase()) {
+    case SHARED_STORED_FILE_VERSION:
+      return 'shared'
+    case OWNED_STORED_FILE_VERSION:
+      return 'owned'
+    default:
+      return null
+  }
+}
+
+/** Whether a stored file belongs to the dedupe (chat-upload) scope. */
+function isSharedStoredFileName(fileName: string): boolean {
+  return storedFileScopeOf(fileName) === 'shared'
+}
 
 // Get ripgrep binary path
 const getRipgrepBinaryPath = (): string | null => {
@@ -210,6 +309,16 @@ class FileStorage {
     })
   }
 
+  /**
+   * Look up an already stored file whose bytes are exactly the given source
+   * file, so that a repeated import of the same bytes resolves to one stored
+   * file.
+   *
+   * Only shared-scope stored files are candidates: a file owned by a note,
+   * a generated image or a download is never adopted as a chat attachment,
+   * because deleting that owner's copy would then take the attachment's bytes
+   * with it. See {@link StoredFileScope}.
+   */
   private findDuplicateFile = async (filePath: string): Promise<FileMetadata | null> => {
     const stats = fs.statSync(filePath)
     logger.debug(`stats: ${stats}, filePath: ${filePath}`)
@@ -217,6 +326,10 @@ class FileStorage {
 
     const files = await fs.promises.readdir(this.storageDir)
     for (const file of files) {
+      if (!isSharedStoredFileName(file)) {
+        continue
+      }
+
       const storedFilePath = path.join(this.storageDir, file)
       const storedStats = fs.statSync(storedFilePath)
 
@@ -233,8 +346,12 @@ class FileStorage {
 
           return {
             id,
+            // The caller supplies the real display name: the stored file name is
+            // a uuid, never what the user attached.
             origin_name: file,
-            name: file + ext,
+            // `file` already contains its extension; appending `ext` again
+            // produced a name that never exists on disk.
+            name: file,
             path: storedFilePath,
             created_at: storedStats.birthtime.toISOString(),
             size: storedStats.size,
@@ -321,15 +438,20 @@ class FileStorage {
   }
 
   /**
-   * Look up an already stored file whose bytes are exactly the given optimized
-   * buffer, so a repeated import of the same PNG still resolves to one stored
-   * file (the same contract `findDuplicateFile` provides for verbatim copies).
+   * Look up an already stored shared-scope file whose bytes are exactly the
+   * given optimized buffer, so a repeated chat upload of the same image still
+   * resolves to one stored file (the same contract `findDuplicateFile`
+   * provides for verbatim copies).
+   *
+   * Like that lookup, only shared-scope stored files are candidates: reusing a
+   * note image, a generated image or a download would make the attachment and
+   * that other owner share one file, so deleting either would break the other.
    *
    * Matching is on stored size + MD5 of the *encoded* bytes, which is only
    * sound because the encoder is deterministic for a given input and encode
-   * profile (asserted by the image-optimization tests). Like the existing
-   * duplicate lookup this is a read-then-write check, not an atomic claim: two
-   * concurrent imports of the same new PNG can still each store a copy.
+   * profile (asserted by the image-optimization tests). This is a read-then-
+   * write check, not an atomic claim: two concurrent uploads of the same new
+   * image can still each store a copy.
    */
   private findOptimizedDuplicate = async (optimizedBuffer: Buffer): Promise<FileMetadata | null> => {
     const optimizedSize = optimizedBuffer.length
@@ -337,7 +459,7 @@ class FileStorage {
 
     const files = await fs.promises.readdir(this.storageDir)
     for (const file of files) {
-      if (path.extname(file).toLowerCase() !== OPTIMIZED_IMAGE_STORED_EXT) {
+      if (path.extname(file).toLowerCase() !== OPTIMIZED_IMAGE_STORED_EXT || !isSharedStoredFileName(file)) {
         continue
       }
       const storedFilePath = path.join(this.storageDir, file)
@@ -368,26 +490,65 @@ class FileStorage {
   }
 
   /**
-   * Persist a static standard PNG source as WebP, or return `null` so the
-   * caller keeps the existing verbatim-copy behavior.
+   * Re-encode a source image buffer as WebP when that is both safe and a
+   * material win, or return `null` so the caller keeps the existing
+   * verbatim-write behavior.
+   *
+   * `sourceExt` is the extension the caller is about to store the bytes under.
+   * Optimization requires the detected container to match it, so the persisted
+   * provenance never claims a format the bytes are not (e.g. a `.png` name on
+   * JPEG payload).
+   */
+  private optimizeBufferForStorage = async (
+    sourceBuffer: Buffer,
+    sourceExt: string
+  ): Promise<OptimizedImage | null> => {
+    const expectedFormat = expectedImageFormatForExt(sourceExt)
+    if (!expectedFormat) {
+      return null
+    }
+    const optimized = await optimizeImageToWebp(sourceBuffer)
+    if (!optimized || optimized.format !== expectedFormat) {
+      return null
+    }
+    return optimized
+  }
+
+  /**
+   * Persist an optimizable source image as WebP, or return `null` so the caller
+   * keeps the existing verbatim-write behavior.
    *
    * The stored file is `id + '.webp'` while `origin_name` keeps the source file
-   * name — the provenance pair the request encoder uses to keep sending PNG
-   * bytes for these attachments.
+   * name — the provenance pair `displayAttachmentImageExt` uses to keep showing
+   * the format the user actually gave us. `buildOriginName` receives the id the
+   * row is actually stored under (a reused duplicate keeps its own id), so the
+   * display name and the stored row never disagree for generated names.
+   *
+   * `scope` decides reuse: a `shared` write (chat upload) may resolve onto an
+   * existing shared file, while an `owned` write (note image, generated image,
+   * download) always creates a file of its own — exactly like its verbatim
+   * fallback, which writes a fresh uuid.
    */
-  private storeOptimizedPng = async (sourceBuffer: Buffer, originName: string): Promise<FileMetadata | null> => {
-    const optimized = await optimizeStaticPngToWebp(sourceBuffer)
+  private storeOptimizedImage = async (
+    sourceBuffer: Buffer,
+    sourceExt: string,
+    scope: StoredFileScope,
+    buildOriginName: (id: string) => string
+  ): Promise<FileMetadata | null> => {
+    const optimized = await this.optimizeBufferForStorage(sourceBuffer, sourceExt)
     if (!optimized) {
       return null
     }
 
-    const duplicate = await this.findOptimizedDuplicate(optimized.buffer)
-    if (duplicate) {
-      logger.debug(`[FileStorage] Reusing optimized image: ${duplicate.path}`)
-      return { ...duplicate, origin_name: originName }
+    if (scope === 'shared') {
+      const duplicate = await this.findOptimizedDuplicate(optimized.buffer)
+      if (duplicate) {
+        logger.debug(`[FileStorage] Reusing optimized image: ${duplicate.path}`)
+        return { ...duplicate, origin_name: buildOriginName(duplicate.id) }
+      }
     }
 
-    const uuid = uuidv4()
+    const uuid = createStoredFileId(scope)
     const storedName = uuid + OPTIMIZED_IMAGE_STORED_EXT
     const destPath = path.join(this.storageDir, storedName)
     await fs.promises.writeFile(destPath, optimized.buffer)
@@ -395,7 +556,7 @@ class FileStorage {
     const stats = await fs.promises.stat(destPath)
     return {
       id: uuid,
-      origin_name: originName,
+      origin_name: buildOriginName(uuid),
       name: storedName,
       path: destPath,
       created_at: stats.birthtime.toISOString(),
@@ -407,27 +568,34 @@ class FileStorage {
   }
 
   /**
-   * Optimize a PNG file on disk into its stored WebP form. Any failure —
-   * unreadable source, unsupported semantics, no significant saving — returns
-   * `null` and leaves the caller's original path untouched.
+   * Optimize an image file on disk into its stored WebP form. Any failure —
+   * unreadable source, unsupported or animated container, no material saving —
+   * returns `null` and leaves the caller's original path untouched.
    */
-  private tryOptimizePngFile = async (sourcePath: string, originName: string): Promise<FileMetadata | null> => {
+  private tryOptimizeImageFile = async (
+    sourcePath: string,
+    originName: string,
+    sourceExt: string
+  ): Promise<FileMetadata | null> => {
     let sourceBuffer: Buffer
     try {
       const sourceStats = await fs.promises.stat(sourcePath)
       if (sourceStats.size > MAX_OPTIMIZABLE_SOURCE_BYTES) {
-        logger.debug(`[FileStorage] Skipping PNG optimization: source too large (${sourceStats.size} bytes)`)
+        logger.debug(`[FileStorage] Skipping image optimization: source too large (${sourceStats.size} bytes)`)
         return null
       }
       sourceBuffer = await fs.promises.readFile(sourcePath)
     } catch (error) {
-      logger.warn('[FileStorage] Failed to read source for PNG optimization; keeping the original file', error as Error)
+      logger.warn(
+        '[FileStorage] Failed to read source for image optimization; keeping the original file',
+        error as Error
+      )
       return null
     }
     try {
-      return await this.storeOptimizedPng(sourceBuffer, originName)
+      return await this.storeOptimizedImage(sourceBuffer, sourceExt, 'shared', () => originName)
     } catch (error) {
-      logger.warn('[FileStorage] Failed to store optimized PNG; keeping the original file', error as Error)
+      logger.warn('[FileStorage] Failed to store optimized image; keeping the original file', error as Error)
       return null
     }
   }
@@ -437,7 +605,10 @@ class FileStorage {
     const duplicateFile = await this.findDuplicateFile(filePath)
 
     if (duplicateFile) {
-      return duplicateFile
+      // The stored bytes are reused, but the user-facing name belongs to the
+      // upload in hand: a verbatim duplicate must not inherit the stored uuid
+      // name, and an optimized source must keep its original extension.
+      return { ...duplicateFile, origin_name: path.basename(filePath) }
     }
 
     const origin_name = path.basename(file.path)
@@ -445,18 +616,20 @@ class FileStorage {
 
     logger.info(`[FileStorage] Uploading file: ${filePath}`)
 
-    // 静态标准 PNG 附件：按原始像素重新编码为 WebP 落盘。
-    // 无法保真语义（动画 / 高位深 / 非 sRGB / 超限 / 失败）或收益不足时返回 null，
-    // 继续走下面的原有路径（原样复制源文件）。
-    if (ext === PNG_SOURCE_EXT) {
-      const optimizedMetadata = await this.tryOptimizePngFile(filePath, origin_name)
+    // 静态 PNG / JPEG / BMP 图片：按原始像素尺寸重新编码为 WebP 落盘。
+    // EXIF 方向（1-8）烘焙进像素，不作为拒绝理由：落盘后的图片保持源文件的显示方向，
+    // 且不携带 EXIF 的其余字段（含位置信息）。动画 / 多图容器（GIF、APNG、MPO）、
+    // 无法随 WebP 携带的色彩声明（非标准 gAMA、无 ICC 的 cHRM）、超限或失败、
+    // 收益不足时返回 null，继续走下面的原有路径（原样复制源文件）。
+    if (isOptimizableImageSourceExt(ext)) {
+      const optimizedMetadata = await this.tryOptimizeImageFile(filePath, origin_name, ext)
       if (optimizedMetadata) {
         logger.debug(`File uploaded (optimized): ${optimizedMetadata}`)
         return optimizedMetadata
       }
     }
 
-    const uuid = uuidv4()
+    const uuid = createStoredFileId('shared')
     const destPath = path.join(this.storageDir, uuid + ext)
     // 根据文件类型选择处理方式
     if (imageExts.includes(ext)) {
@@ -914,31 +1087,15 @@ class FileStorage {
   /**
    * Base64/data-url form of a stored image.
    *
-   * `options.sourceFormat: 'png'` is the narrow endpoint-compatibility branch:
-   * an attachment whose bytes were optimized from a PNG on import must keep
-   * reaching model providers as `image/png`, so the stored WebP is re-encoded
-   * back to PNG here. Everything else (native WebP, historical rows, other
-   * formats, and any re-encode failure) keeps the existing extension-derived
-   * MIME and the stored bytes untouched.
+   * The MIME type is derived from the stored extension, which always describes
+   * the bytes actually on disk: an attachment optimized on write is served as
+   * `image/webp`, and its payload bytes are exactly the stored file's bytes —
+   * no request-time re-encode, so what a model request carries is what storage
+   * (and backup) holds.
    */
-  private base64ImageCore = async (
-    filePath: string,
-    options?: StoredImageReadOptions
-  ): Promise<{ mime: string; base64: string; data: string }> => {
+  private base64ImageCore = async (filePath: string): Promise<{ mime: string; base64: string; data: string }> => {
     const data = await fs.promises.readFile(filePath)
     const rawExt = path.extname(filePath).slice(1)
-
-    if (options?.sourceFormat === 'png' && rawExt.toLowerCase() === OPTIMIZED_IMAGE_STORED_EXT.slice(1)) {
-      const png = await transcodeStoredWebpToPng(data)
-      if (png) {
-        const pngBase64 = png.toString('base64')
-        return {
-          mime: 'image/png',
-          base64: pngBase64,
-          data: `data:image/png;base64,${pngBase64}`
-        }
-      }
-    }
 
     const base64 = data.toString('base64')
     const ext = rawExt === 'jpg' ? 'jpeg' : rawExt
@@ -952,10 +1109,9 @@ class FileStorage {
 
   public base64Image = async (
     _: Electron.IpcMainInvokeEvent,
-    id: string,
-    options?: StoredImageReadOptions
+    id: string
   ): Promise<{ mime: string; base64: string; data: string }> => {
-    return this.base64ImageCore(path.join(this.storageDir, id), options)
+    return this.base64ImageCore(path.join(this.storageDir, id))
   }
 
   /**
@@ -983,15 +1139,16 @@ class FileStorage {
 
       const parseResult = parseDataUrl(base64Data)
       const base64String = parseResult?.data ?? base64Data
-      const ext = parseResult?.mediaType ? this.getExtensionFromMimeType(parseResult.mediaType) : '.png'
+      const ext = normalizeSourceExt(
+        parseResult?.mediaType ? this.getExtensionFromMimeType(parseResult.mediaType) : '.png'
+      )
 
       const buffer = Buffer.from(base64String, 'base64')
-      const uuid = uuidv4()
-      const destPath = path.join(this.storageDir, uuid + ext)
+      const uuid = createStoredFileId('owned')
 
       logger.debug('Saving base64 image:', {
         storageDir: this.storageDir,
-        destPath,
+        ext,
         bufferSize: buffer.length
       })
 
@@ -1000,6 +1157,18 @@ class FileStorage {
         fs.mkdirSync(this.storageDir, { recursive: true })
       }
 
+      // 模型生成的图片走同一条写边界：静态 PNG / JPEG / BMP 按原始像素尺寸重新编码
+      // 为 WebP 落盘（EXIF 方向烘焙进像素，不作为拒绝理由）；动画 / 多图容器、
+      // 无法随 WebP 携带的色彩声明、超限或收益不足时保持原样写入。
+      if (isOptimizableImageSourceExt(ext)) {
+        const optimized = await this.storeOptimizedImage(buffer, ext, 'owned', (id) => `${id}${ext}`)
+        if (optimized) {
+          logger.debug('Base64 image stored as optimized WebP:', { path: optimized.path, size: optimized.size })
+          return optimized
+        }
+      }
+
+      const destPath = path.join(this.storageDir, uuid + ext)
       await fs.promises.writeFile(destPath, buffer)
 
       return {
@@ -1009,7 +1178,7 @@ class FileStorage {
         path: destPath,
         created_at: new Date().toISOString(),
         size: buffer.length,
-        ext: ext.slice(1),
+        ext,
         type: getFileTypeByExt(ext),
         count: 1
       }
@@ -1025,8 +1194,8 @@ class FileStorage {
     extension?: string
   ): Promise<FileMetadata> => {
     try {
-      const uuid = uuidv4()
-      const ext = extension || '.png'
+      const uuid = createStoredFileId('owned')
+      const ext = normalizeSourceExt(extension)
       const destPath = path.join(this.storageDir, uuid + ext)
 
       logger.debug('Saving pasted image:', {
@@ -1043,27 +1212,15 @@ class FileStorage {
       // 确保 imageData 是 Buffer
       const buffer = Buffer.isBuffer(imageData) ? imageData : Buffer.from(imageData)
 
-      // 静态标准 PNG：按原始像素重新编码为 WebP 落盘，origin_name 继续保留 `.png`
-      // ——请求侧据此仍以 PNG 形态投递该附件。无法保真语义（动画 / 高位深 / 非 sRGB /
-      // 超限 / 失败）或收益不足时返回 null，继续走下面的原有保存路径。
-      if (ext.toLowerCase() === PNG_SOURCE_EXT) {
-        const optimized = await optimizeStaticPngToWebp(buffer)
+      // 静态 PNG / JPEG / BMP：按原始像素尺寸重新编码为 WebP 落盘，origin_name 保留源
+      // 扩展名（显示名不变）；请求侧按实际存储字节以 image/webp 投递该附件。
+      // EXIF 方向（1-8）烘焙进像素，不作为拒绝理由；动画 / 多图容器、无法随 WebP 携带的
+      // 色彩声明（非标准 gAMA、无 ICC 的 cHRM）、超限、失败或收益不足时返回 null，
+      // 继续走下面对原样写入。
+      if (isOptimizableImageSourceExt(ext)) {
+        const optimized = await this.storeOptimizedImage(buffer, ext, 'owned', (id) => `pasted_image_${id}${ext}`)
         if (optimized) {
-          const optimizedPath = path.join(this.storageDir, uuid + OPTIMIZED_IMAGE_STORED_EXT)
-          await fs.promises.writeFile(optimizedPath, optimized.buffer)
-          const optimizedStats = await fs.promises.stat(optimizedPath)
-
-          return {
-            id: uuid,
-            origin_name: `pasted_image_${uuid}${PNG_SOURCE_EXT}`,
-            name: uuid + OPTIMIZED_IMAGE_STORED_EXT,
-            path: optimizedPath,
-            created_at: new Date().toISOString(),
-            size: optimizedStats.size,
-            ext: OPTIMIZED_IMAGE_STORED_EXT.slice(1),
-            type: getFileTypeByExt(OPTIMIZED_IMAGE_STORED_EXT),
-            count: 1
-          }
+          return optimized
         }
       }
 
@@ -1083,7 +1240,7 @@ class FileStorage {
         path: destPath,
         created_at: new Date().toISOString(),
         size: stats.size,
-        ext: ext.slice(1),
+        ext,
         type: getFileTypeByExt(ext),
         count: 1
       }
@@ -1950,12 +2107,22 @@ class FileStorage {
         filename += ext
       }
 
-      const uuid = uuidv4()
-      const ext = path.extname(filename)
-      const destPath = path.join(this.storageDir, uuid + ext)
+      const uuid = createStoredFileId('owned')
+      const ext = path.extname(filename).toLowerCase()
 
       // 将响应内容写入文件
       const buffer = Buffer.from(await response.arrayBuffer())
+
+      // 下载到本地的静态 PNG / JPEG / BMP 与上传走同一条写边界：按原始像素尺寸
+      // 重新编码为 WebP 落盘；其余类型与无法安全优化的来源保持原样写入。
+      if (isOptimizableImageSourceExt(ext)) {
+        const optimized = await this.storeOptimizedImage(buffer, ext, 'owned', () => filename)
+        if (optimized) {
+          return optimized
+        }
+      }
+
+      const destPath = path.join(this.storageDir, uuid + ext)
       await fs.promises.writeFile(destPath, buffer)
 
       const stats = await fs.promises.stat(destPath)
