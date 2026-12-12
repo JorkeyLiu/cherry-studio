@@ -12,8 +12,8 @@
  * The real Inputbar component renders here with real draft state
  * (useInputText + CacheService), the real in-flight guard, the real timer
  * hook under fake timers, and the real InputbarCore textarea. Only the
- * network/dispatch boundary is mocked (rate limit, upload, thunk), plus
- * heavy service/config seams no renderer test loads for real under jsdom.
+ * network/dispatch boundary is mocked (rate limit, attachment handover,
+ * thunk), plus heavy service/config seams no renderer test loads for real
  */
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,7 +25,8 @@ const mocks = vi.hoisted(() => {
   return {
     dispatch: vi.fn(),
     checkRateLimit: vi.fn(async (..._args: any[]) => false),
-    uploadFiles: vi.fn(async (..._args: any[]) => undefined),
+    takePreparedForSend: vi.fn(async (files: any[]) => ({ ready: files ?? [], failed: [] })),
+    uploadFiles: vi.fn(async (files: any[], _options?: any) => files ?? []),
     thunkSendMessage: vi.fn((...args: any[]) => ({ type: 'mock/sendMessage', message: args[0] })),
     selectActiveBranchId: vi.fn((): string | null => null),
     selectRouteGeneration: vi.fn((): number => 0),
@@ -41,6 +42,17 @@ const mocks = vi.hoisted(() => {
     // `assistant.knowledge_bases` into provider state in an effect, so a
     // fresh array per render would loop forever.
     stableAssistant,
+    // Mutable so one test can flip the attachment setting; the suite runs with
+    // preparation ON (the handover path) unless a test says otherwise.
+    settings: {
+      sendMessageShortcut: 'Enter',
+      includeHistoryMediaContext: true,
+      attachmentImagePreparation: true,
+      fontSize: 14,
+      pasteLongTextAsFile: false,
+      pasteLongTextThreshold: 1500,
+      enableSpellCheck: false
+    },
     stableModel
   }
 })
@@ -88,14 +100,7 @@ vi.mock('@renderer/hooks/useAssistant', () => ({
 }))
 
 vi.mock('@renderer/hooks/useSettings', () => ({
-  useSettings: () => ({
-    sendMessageShortcut: 'Enter',
-    includeHistoryMediaContext: true,
-    fontSize: 14,
-    pasteLongTextAsFile: false,
-    pasteLongTextThreshold: 1500,
-    enableSpellCheck: false
-  })
+  useSettings: () => mocks.settings
 }))
 
 vi.mock('@renderer/hooks/useShortcuts', () => ({
@@ -121,7 +126,7 @@ vi.mock('@renderer/pages/home/Inputbar/hooks/usePromptTokenEstimate', () => ({
 // Heavy service/config seams orthogonal to the draft-lifecycle claim. No
 // existing renderer test loads the real AssistantService graph (real store,
 // i18n, model registry) under jsdom; the send path under test never calls
-// these — upload/dispatch are mocked at the network boundary instead.
+// these — attachment handover/dispatch are mocked at the boundary instead.
 vi.mock('@renderer/config/models', () => ({
   isAutoEnableImageGenerationModel: () => false,
   isGenerateImageModel: () => false
@@ -172,10 +177,29 @@ vi.mock('@renderer/services/MessagesService', () => ({
   getUserMessage: (base: unknown) => mocks.getUserMessage(base as Record<string, unknown>)
 }))
 
-vi.mock('@renderer/services/FileManager', () => ({
-  default: { uploadFiles: (...args: any[]) => mocks.uploadFiles(...args) }
+// Attachments are prepared as soon as they enter the draft; the send only
+// collects the handover, so that handover is the send-time seam under test.
+vi.mock('@renderer/services/AttachmentPreparation', () => ({
+  default: {
+    takePreparedForSend: (files: any[]) => mocks.takePreparedForSend(files),
+    prepare: vi.fn(),
+    getStatus: () => undefined,
+    getStatuses: () => new Map(),
+    getVersion: () => 0,
+    subscribe: () => () => {},
+    release: vi.fn(async () => {}),
+    releaseAll: vi.fn(async () => {}),
+    isEnabled: () => mocks.settings.attachmentImagePreparation === true
+  }
 }))
 
+// The send path's other attachment handover: with preparation off the send
+// uploads the draft itself, so that boundary is the seam under test.
+vi.mock('@renderer/services/FileManager', () => ({
+  default: {
+    uploadFiles: (...args: any[]) => (mocks.uploadFiles as any)(...args)
+  }
+}))
 vi.mock('@renderer/services/SpanManagerService', () => ({
   spanManagerService: { startTrace: (...args: any[]) => mocks.startTrace(...args) }
 }))
@@ -285,8 +309,10 @@ beforeEach(() => {
   CacheService.clear()
   mocks.dispatch.mockClear()
   mocks.checkRateLimit.mockClear()
-  mocks.uploadFiles.mockClear()
+  mocks.takePreparedForSend.mockClear()
   mocks.thunkSendMessage.mockClear()
+  mocks.uploadFiles.mockClear()
+  mocks.settings.attachmentImagePreparation = true
   mocks.getUserMessage.mockClear()
   mocks.emit.mockClear()
   mocks.selectActiveBranchId.mockClear()
@@ -294,10 +320,11 @@ beforeEach(() => {
   mocks.storeGetState.mockClear()
   mocks.dispatch.mockResolvedValue({ accepted: true } as any)
   mocks.checkRateLimit.mockResolvedValue(false as any)
-  mocks.uploadFiles.mockResolvedValue(undefined as any)
+  mocks.takePreparedForSend.mockImplementation(async (files: any[]) => ({ ready: files ?? [], failed: [] }))
   mocks.selectActiveBranchId.mockReturnValue(null)
   mocks.selectRouteGeneration.mockReturnValue(0)
   ;(window as any).electron = { ipcRenderer: { on: vi.fn(() => vi.fn()) } }
+  mocks.uploadFiles.mockImplementation(async (files: any[]) => files ?? [])
 })
 
 afterEach(() => {
@@ -377,7 +404,7 @@ describe('Inputbar send-draft lifecycle', () => {
   })
 
   it('retains the draft when the send fails (existing failure policy)', async () => {
-    mocks.uploadFiles.mockRejectedValueOnce(new Error('upload boom'))
+    mocks.takePreparedForSend.mockRejectedValueOnce(new Error('handover boom'))
     const { container } = renderInputbar('topic-1')
     const textarea = getTextarea(container)
 
@@ -415,11 +442,11 @@ describe('Inputbar send-draft lifecycle', () => {
       expect(textarea).toHaveValue('')
     })
     it('(b) ABA edit during preparation is retained while the original snapshot is sent', async () => {
-      let resolveUpload: ((files: undefined) => void) | undefined
-      mocks.uploadFiles.mockImplementationOnce(
+      let resolveHandover: ((prepared: { ready: any[]; failed: any[] }) => void) | undefined
+      mocks.takePreparedForSend.mockImplementationOnce(
         () =>
           new Promise<any>((resolve) => {
-            resolveUpload = resolve
+            resolveHandover = resolve
           })
       )
       const { container } = renderInputbar('topic-1')
@@ -430,18 +457,18 @@ describe('Inputbar send-draft lifecycle', () => {
       // New composition during preparation, ending on text equal to the snapshot.
       fireEvent.change(textarea, { target: { value: 'hello world' } })
       fireEvent.change(textarea, { target: { value: 'hello' } })
-      resolveUpload!(undefined)
+      resolveHandover!({ ready: [], failed: [] })
       await act(async () => {})
       await act(async () => {})
       expect(mocks.getUserMessage.mock.calls[0][0]).toMatchObject({ content: 'hello' })
       expect(textarea).toHaveValue('hello')
     })
     it('(c) attachment added during preparation is retained while the original snapshot is sent', async () => {
-      let resolveUpload: ((files: undefined) => void) | undefined
-      mocks.uploadFiles.mockImplementationOnce(
+      let resolveHandover: ((prepared: { ready: any[]; failed: any[] }) => void) | undefined
+      mocks.takePreparedForSend.mockImplementationOnce(
         () =>
           new Promise<any>((resolve) => {
-            resolveUpload = resolve
+            resolveHandover = resolve
           })
       )
       const { container } = renderInputbar('topic-1')
@@ -450,7 +477,7 @@ describe('Inputbar send-draft lifecycle', () => {
       fireEvent.click(screen.getByTestId('send-message-button'))
       await act(async () => {})
       fireEvent.click(screen.getByTestId('probe-add-file'))
-      resolveUpload!(undefined)
+      resolveHandover!({ ready: [], failed: [] })
       await act(async () => {})
       await act(async () => {})
       expect(mocks.getUserMessage.mock.calls[0][0]).not.toHaveProperty('files')
@@ -598,7 +625,7 @@ describe('Inputbar send collapse (accepted handover only)', () => {
   })
 
   it('keeps the island expanded when the send fails', async () => {
-    mocks.uploadFiles.mockRejectedValueOnce(new Error('upload boom'))
+    mocks.takePreparedForSend.mockRejectedValueOnce(new Error('handover boom'))
     const { container } = renderInputbar('topic-1')
     const textarea = getTextarea(container)
     fireEvent.change(textarea, { target: { value: 'unsent draft' } })
@@ -635,5 +662,64 @@ describe('Inputbar send collapse (accepted handover only)', () => {
     // and exposed: a post-accept failure does not cost the user their target.
     expect(document.activeElement).toBe(textarea)
     expect(textarea.closest('[inert]')).toBeNull()
+  })
+})
+
+/**
+ * The attachment setting selects between the two handovers. Off is the original
+ * behavior and must stay byte-for-byte observable as such: nothing happens while
+ * the file is only attached, and the send uploads it once, unchanged. On runs
+ * the draft-time preparation instead, so the send must not upload again.
+ */
+describe('Inputbar attachment handover — decided by the preparation setting', () => {
+  it('does nothing until the send, then uploads the original bytes once (off)', async () => {
+    mocks.settings.attachmentImagePreparation = false
+    const stored = { id: 'stored-probe', name: 'probe.txt', origin_name: 'probe.txt', ext: '.txt', type: 'document' }
+    mocks.uploadFiles.mockImplementationOnce(async () => [stored])
+
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'send with attachment' } })
+
+    fireEvent.click(screen.getByTestId('probe-add-file'))
+    await act(async () => {})
+    // Attaching is not an upload event: no early upload, no compression, no
+    // preparation started.
+    expect(mocks.uploadFiles).not.toHaveBeenCalled()
+    expect(mocks.takePreparedForSend).not.toHaveBeenCalled()
+
+    await clickSend()
+    await act(async () => {})
+
+    expect(mocks.takePreparedForSend).not.toHaveBeenCalled()
+    expect(mocks.uploadFiles).toHaveBeenCalledTimes(1)
+    const [uploadedDrafts, uploadOptions] = mocks.uploadFiles.mock.calls[0]
+    expect(uploadedDrafts).toHaveLength(1)
+    expect(uploadedDrafts[0].id).toBe('probe-file-1')
+    // Compression is off with the switch, so the source bytes are stored as-is.
+    expect(uploadOptions).toEqual({ preserveOriginalBytes: true })
+    // The message carries what the send-time upload returned.
+    expect(mocks.getUserMessage.mock.calls[0][0]).toMatchObject({ files: [stored] })
+  })
+
+  it('hands over the already-prepared attachments without uploading again (on)', async () => {
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'send with attachment' } })
+
+    fireEvent.click(screen.getByTestId('probe-add-file'))
+    await act(async () => {})
+
+    const stored = { id: 'prepared-probe', name: 'probe.webp', origin_name: 'probe.png', ext: '.webp', type: 'image' }
+    mocks.takePreparedForSend.mockImplementationOnce(async () => ({ ready: [stored], failed: [] }))
+
+    await clickSend()
+    await act(async () => {})
+
+    expect(mocks.takePreparedForSend).toHaveBeenCalledTimes(1)
+    expect(mocks.takePreparedForSend.mock.calls[0][0]).toHaveLength(1)
+    // No duplicate work at send time.
+    expect(mocks.uploadFiles).not.toHaveBeenCalled()
+    expect(mocks.getUserMessage.mock.calls[0][0]).toMatchObject({ files: [stored] })
   })
 })

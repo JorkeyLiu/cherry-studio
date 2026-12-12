@@ -5,6 +5,7 @@ import store from '@renderer/store'
 import type { FileMetadata } from '@renderer/types'
 import { getFileDirectory } from '@renderer/utils'
 import { resolveRenamedAttachmentName } from '@shared/attachmentImageSource'
+import type { FileUploadOptions } from '@shared/fileUpload'
 import dayjs from 'dayjs'
 
 import { fileLock } from './FileLock'
@@ -96,10 +97,10 @@ class FileManager {
    * LOCK-004: When the original row is absent and recreation returns a new ID,
    * commit only after new-lock physical revalidation; no nested cross-key locks.
    */
-  static async uploadFile(file: FileMetadata): Promise<FileMetadata> {
+  static async uploadFile(file: FileMetadata, options?: FileUploadOptions): Promise<FileMetadata> {
     logger.info(`Uploading file: ${JSON.stringify(file)}`)
 
-    const uploadResult = await window.api.file.upload(file)
+    const uploadResult = await window.api.file.upload(file, options)
     logger.info('Uploaded file:', uploadResult)
 
     // LOCK-002: Pre-flight check — inspect original file.id under its keyed lock.
@@ -142,7 +143,7 @@ class FileManager {
       throw lockError
     }
 
-    return FileManager.commitUploadResult(file, uploadResult)
+    return FileManager.commitUploadResult(file, uploadResult, options)
   }
 
   /**
@@ -183,7 +184,11 @@ class FileManager {
    * When recreation returns a different ID, returns a deferred signal so the
    * caller releases the old lock before acquiring the new one.
    */
-  private static async commitUploadResult(file: FileMetadata, uploadResult: FileMetadata): Promise<FileMetadata> {
+  private static async commitUploadResult(
+    file: FileMetadata,
+    uploadResult: FileMetadata,
+    options?: FileUploadOptions
+  ): Promise<FileMetadata> {
     const result = await fileLock.run(uploadResult.id, async () => {
       const fileRecord = await db.files.get(uploadResult.id)
 
@@ -214,7 +219,7 @@ class FileManager {
 
       // Physical missing, no row — recreate from original input.
       logger.warn(`Physical file missing for new row ${uploadResult.id}, re-uploading`)
-      const recreated = await window.api.file.upload(file)
+      const recreated = await window.api.file.upload(file, options)
 
       if (recreated.id === uploadResult.id) {
         // LOCK-001: Same ID — re-run strict file.exists immediately before Dexie insert
@@ -280,8 +285,13 @@ class FileManager {
     })
   }
 
-  static async uploadFiles(files: FileMetadata[]): Promise<FileMetadata[]> {
-    return Promise.all(files.map((file) => this.uploadFile(file)))
+  /**
+   * Upload a draft's attachments. `options` reaches the storage boundary
+   * unchanged, so the caller decides per upload whether the source bytes may be
+   * re-encoded (see {@link FileUploadOptions}).
+   */
+  static async uploadFiles(files: FileMetadata[], options?: FileUploadOptions): Promise<FileMetadata[]> {
+    return Promise.all(files.map((file) => this.uploadFile(file, options)))
   }
 
   static async getFile(id: string): Promise<FileMetadata | undefined> {

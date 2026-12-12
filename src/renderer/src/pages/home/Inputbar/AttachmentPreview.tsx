@@ -11,12 +11,15 @@ import {
   FileZipFilled,
   FolderOpenFilled,
   GlobalOutlined,
-  LinkOutlined
+  LinkOutlined,
+  LoadingOutlined,
+  WarningFilled
 } from '@ant-design/icons'
 import ConfirmDialog from '@renderer/components/ConfirmDialog'
 import MediaAttachmentPreview from '@renderer/components/MediaAttachmentPreview'
 import CustomTag from '@renderer/components/Tags/CustomTag'
 import { useAttachment } from '@renderer/hooks/useAttachment'
+import type { AttachmentPreparationStatus } from '@renderer/services/AttachmentPreparation'
 import FileManager from '@renderer/services/FileManager'
 import type { FileMetadata } from '@renderer/types'
 import { formatFileSize } from '@renderer/utils'
@@ -27,6 +30,8 @@ import type { FC, MouseEvent } from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
+
+import { useAttachmentPreparationStatuses } from './hooks/useAttachmentPreparation'
 
 interface Props {
   files: FileMetadata[]
@@ -141,12 +146,44 @@ export const FileNameRender: FC<{ file: FileMetadata }> = ({ file }) => {
 }
 
 /**
+ * Preparation state of one draft attachment. `preparing` is the upload
+ * boundary (storage copy, WebP re-encode) still running; `failed` means it
+ * never finished, so the attachment cannot be part of a send. A ready
+ * attachment shows nothing: preparation is an internal step, not a state the
+ * user has to read.
+ */
+const PreparationStatus: FC<{ status?: AttachmentPreparationStatus }> = ({ status }) => {
+  const { t } = useTranslation()
+  if (status !== 'preparing' && status !== 'failed') {
+    return null
+  }
+  const label =
+    status === 'preparing'
+      ? t('chat.input.attachment_preparation.preparing')
+      : t('chat.input.attachment_preparation.failed')
+  return (
+    <PreparationStatusIcon
+      role="img"
+      aria-label={label}
+      title={label}
+      data-testid={`attachment-preparation-${status}`}
+      $failed={status === 'failed'}>
+      {status === 'preparing' ? <LoadingOutlined spin /> : <WarningFilled />}
+    </PreparationStatusIcon>
+  )
+}
+
+/**
  * Pre-send audio/video draft row. The preview is the in-app HTML5 player
  * inside `MediaAttachmentPreview`. There is no system-default-app action;
  * the whole card never jumps out, and a missing source never builds a
  * `file://` URL or reaches IPC.
  */
-const MediaDraftItem: FC<{ file: FileMetadata; onRemove: () => void }> = ({ file, onRemove }) => {
+const MediaDraftItem: FC<{ file: FileMetadata; status?: AttachmentPreparationStatus; onRemove: () => void }> = ({
+  file,
+  status,
+  onRemove
+}) => {
   const { t } = useTranslation()
   const src = toMediaFileUrl(FileManager.getSafePath(file))
   const removeLabel = t('message.attachments.remove_attachment')
@@ -154,6 +191,9 @@ const MediaDraftItem: FC<{ file: FileMetadata; onRemove: () => void }> = ({ file
   return (
     <MediaDraftContainer data-testid="draft-media-item">
       <MediaAttachmentPreview file={file} src={src} icon={getFileIcon(file.ext)} />
+      <MediaPreparationSlot>
+        <PreparationStatus status={status} />
+      </MediaPreparationSlot>
       <MediaRemoveButton type="text" size="small" onClick={onRemove} title={removeLabel} aria-label={removeLabel}>
         <CloseOutlined />
       </MediaRemoveButton>
@@ -214,6 +254,8 @@ const AttachmentPreview: FC<Props> = ({ files, setFiles, onAttachmentContextMenu
     setContextMenu(null)
   }
 
+  const preparationStatuses = useAttachmentPreparationStatuses()
+
   if (isEmpty(files)) {
     return null
   }
@@ -223,11 +265,13 @@ const AttachmentPreview: FC<Props> = ({ files, setFiles, onAttachmentContextMenu
       <ContentContainer>
         {files.map((file) => {
           const kind = getMediaKind(file)
+          const preparationStatus = preparationStatuses.get(file.id)
           if (kind === 'audio' || kind === 'video') {
             return (
               <MediaDraftItem
                 key={file.id}
                 file={file}
+                status={preparationStatus}
                 onRemove={() => setFiles(files.filter((f) => f.id !== file.id))}
               />
             )
@@ -243,6 +287,7 @@ const AttachmentPreview: FC<Props> = ({ files, setFiles, onAttachmentContextMenu
                 void handleContextMenu(file, event)
               }}>
               <FileNameRender file={file} />
+              <PreparationStatus status={preparationStatus} />
             </CustomTag>
           )
         })}
@@ -273,6 +318,22 @@ const MediaDraftContainer = styled.div`
   position: relative;
   display: flex;
   padding-right: 28px;
+`
+
+/** Stacking slot for the media row's preparation state. */
+const MediaPreparationSlot = styled.span`
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: flex;
+  pointer-events: none;
+`
+
+const PreparationStatusIcon = styled.span<{ $failed: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  color: ${({ $failed }) => ($failed ? 'var(--color-error)' : 'var(--color-text-3)')};
 `
 
 const MediaRemoveButton = styled(Button)`

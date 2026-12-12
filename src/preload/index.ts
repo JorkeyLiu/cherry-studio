@@ -81,6 +81,7 @@ import type { GitBashPathInfo, UpgradeChannel } from '@shared/config/constant'
 import type { LogLevel, LogSourceWithContext } from '@shared/config/logger'
 import type { FileChangeEvent, WebviewKeyEvent } from '@shared/config/types'
 import type { ExternalAppInfo } from '@shared/externalApp/types'
+import type { FileUploadOptions } from '@shared/fileUpload'
 import { IpcChannel } from '@shared/IpcChannel'
 import type { MediaAttachmentOpenRequest } from '@shared/mediaAttachment'
 import type { ModelMetadataRefreshResult, ModelMetadataSnapshot, ModelMetadataStatus } from '@shared/modelMetadata'
@@ -255,7 +256,8 @@ const api = {
   file: {
     select: (options?: OpenDialogOptions): Promise<FileMetadata[] | null> =>
       ipcRenderer.invoke(IpcChannel.File_Select, options),
-    upload: (file: FileMetadata) => ipcRenderer.invoke(IpcChannel.File_Upload, file),
+    upload: (file: FileMetadata, options?: FileUploadOptions) =>
+      ipcRenderer.invoke(IpcChannel.File_Upload, file, options),
     delete: (fileId: string) => ipcRenderer.invoke(IpcChannel.File_Delete, fileId),
     deleteDir: (dirPath: string) => ipcRenderer.invoke(IpcChannel.File_DeleteDir, dirPath),
     deleteExternalFile: (filePath: string) => ipcRenderer.invoke(IpcChannel.File_DeleteExternalFile, filePath),

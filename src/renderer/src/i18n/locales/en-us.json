@@ -1031,6 +1031,11 @@
     "folded_turns_summary": "{{count}} conversation folded",
     "folded_turns_summary_other": "{{count}} conversations folded",
     "input": {
+      "attachment_preparation": {
+        "failed": "Attachment preparation failed — it is not sent",
+        "failed_count": "{{count}} attachment(s) could not be prepared and are not sent",
+        "preparing": "Preparing attachment…"
+      },
       "auto_resize": "Auto resize height",
       "context_count": {
         "tip": "Selected / Total Turns"
@@ -4222,6 +4227,10 @@
       "title": "Message font size"
     },
     "general": {
+      "attachment_image_preparation": {
+        "label": "Automatically Compress Uploaded Images",
+        "tooltip": "On: an image is compressed and prepared in the background as soon as you attach it, and sending waits for that work to finish. Off: nothing happens when you attach a file — no early upload, no compression — and the source file is uploaded when you send."
+      },
       "auto_check_update": {
         "title": "Auto Update"
       },

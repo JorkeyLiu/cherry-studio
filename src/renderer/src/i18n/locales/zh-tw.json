@@ -1031,6 +1031,11 @@
     "folded_turns_summary": "已折疊 {{count}} 輪對話",
     "folded_turns_summary_other": "已折疊 {{count}} 輪對話",
     "input": {
+      "attachment_preparation": {
+        "failed": "附件準備失敗，不會被傳送",
+        "failed_count": "{{count}} 個附件準備失敗，不會被傳送",
+        "preparing": "附件準備中…"
+      },
       "auto_resize": "自動調整高度",
       "context_count": {
         "tip": "已選 / 總輪數"
@@ -4222,6 +4227,10 @@
       "title": "訊息字型大小"
     },
     "general": {
+      "attachment_image_preparation": {
+        "label": "自動壓縮上傳圖片",
+        "tooltip": "開啟：圖片加入草稿後即在背景壓縮並準備，傳送時等待準備完成。關閉：選擇附件時不預先上傳、不壓縮，傳送時才上傳原圖。"
+      },
       "auto_check_update": {
         "title": "自動更新"
       },

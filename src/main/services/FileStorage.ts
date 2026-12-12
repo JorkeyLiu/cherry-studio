@@ -20,6 +20,7 @@ import {
 import { t } from '@main/utils/locales'
 import { isOptimizableImageSourceExt, OPTIMIZED_IMAGE_STORED_EXT } from '@shared/attachmentImageSource'
 import { documentExts, imageExts, KB, MB } from '@shared/config/constant'
+import type { FileUploadOptions } from '@shared/fileUpload'
 import type { MediaAttachmentOpenRequest } from '@shared/mediaAttachment'
 import { isMediaAttachmentOpenRequest, isSupportedMediaAttachmentExt } from '@shared/mediaAttachment'
 import { parseDataUrl } from '@shared/utils'
@@ -600,7 +601,11 @@ class FileStorage {
     }
   }
 
-  public uploadFile = async (_: Electron.IpcMainInvokeEvent, file: FileMetadata): Promise<FileMetadata> => {
+  public uploadFile = async (
+    _: Electron.IpcMainInvokeEvent,
+    file: FileMetadata,
+    options?: FileUploadOptions
+  ): Promise<FileMetadata> => {
     const filePath = file.path
     const duplicateFile = await this.findDuplicateFile(filePath)
 
@@ -621,7 +626,10 @@ class FileStorage {
     // 且不携带 EXIF 的其余字段（含位置信息）。动画 / 多图容器（GIF、APNG、MPO）、
     // 无法随 WebP 携带的色彩声明（非标准 gAMA、无 ICC 的 cHRM）、超限或失败、
     // 收益不足时返回 null，继续走下面的原有路径（原样复制源文件）。
-    if (isOptimizableImageSourceExt(ext)) {
+    // `preserveOriginalBytes` is the caller's statement that the user's own file
+    // is what must be stored: the source is copied verbatim and never re-encoded,
+    // so a caller that asks for no compression gets none at all.
+    if (options?.preserveOriginalBytes !== true && isOptimizableImageSourceExt(ext)) {
       const optimizedMetadata = await this.tryOptimizeImageFile(filePath, origin_name, ext)
       if (optimizedMetadata) {
         logger.debug(`File uploaded (optimized): ${optimizedMetadata}`)

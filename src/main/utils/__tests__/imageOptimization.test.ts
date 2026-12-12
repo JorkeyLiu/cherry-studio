@@ -19,8 +19,8 @@
  *   space an 8-bit lossy encode cannot hold), never a general default; it avoids
  *   *adding* DCT error to the unavoidable 8-bit RGBA reduction instead of
  *   preserving the source's depth or colour space;
- * - a candidate is adopted only when it is materially smaller (≤ 90 % of the
- *   source), so a source WebP cannot shrink keeps its original bytes;
+ * - a candidate is adopted only when it is strictly smaller than its source, so
+ *   a source the WebP encoder cannot shrink keeps its original bytes;
  * - animated / multi-image containers keep their bytes, while an EXIF-oriented
  *   source is normalized (rotation applied to the pixels) instead of skipped;
  * - encoding is deterministic, because the stored-file dedupe hashes the
@@ -34,7 +34,7 @@ import { deflateSync } from 'node:zlib'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
-import { MAX_ADOPTED_SIZE_RATIO, optimizeImageToWebp, WEBP_LOSSY_OPTIONS } from '../imageOptimization'
+import { isAdoptedSize, optimizeImageToWebp, WEBP_LOSSY_OPTIONS } from '../imageOptimization'
 
 /** Small deterministic PRNG so fixtures are byte-identical on every run. */
 function makePrng(seed: number): () => number {
@@ -218,7 +218,7 @@ type ImageCorner = 'TL' | 'TR' | 'BL' | 'BR'
  * A real camera writes the sensor pixels as stored and records the display
  * transform in EXIF, so the fixture keeps the pixel grid fixed (96×64) and only
  * varies the tag. The noise keeps the JPEG large enough that a quality-88 WebP
- * is materially smaller, so the savings gate is exercised too.
+ * is strictly smaller than the source, so the adoption gate is exercised too.
  */
 async function orientedCornerJpeg(orientation: number, width = 96, height = 64): Promise<Buffer> {
   const random = makePrng(777)
@@ -479,7 +479,7 @@ describe('optimizeImageToWebp — uniform lossy adoption at the source dimension
     expect(result?.width).toBe(256)
     expect(result?.height).toBe(256)
     expect(result?.bytes).toBe(result?.buffer.length as number)
-    expect(result?.buffer.length).toBeLessThanOrEqual(source.length * MAX_ADOPTED_SIZE_RATIO)
+    expect(result?.buffer.length).toBeLessThan(source.length)
 
     const encoded = await sharp(result?.buffer as Buffer).metadata()
     expect(encoded.format).toBe('webp')
@@ -517,7 +517,7 @@ describe('optimizeImageToWebp — uniform lossy adoption at the source dimension
     expect(result?.mode).toBe('lossy')
     expect(result?.width).toBe(320)
     expect(result?.height).toBe(320)
-    expect(result?.buffer.length).toBeLessThanOrEqual(source.length * MAX_ADOPTED_SIZE_RATIO)
+    expect(result?.buffer.length).toBeLessThan(source.length)
     const encoded = await sharp(result?.buffer as Buffer).metadata()
     expect(encoded.format).toBe('webp')
     expect(encoded.width).toBe(320)
@@ -533,7 +533,7 @@ describe('optimizeImageToWebp — uniform lossy adoption at the source dimension
     expect(result?.mode).toBe('lossy')
     expect(result?.width).toBe(800)
     expect(result?.height).toBe(600)
-    expect(result?.buffer.length).toBeLessThanOrEqual(source.length * MAX_ADOPTED_SIZE_RATIO)
+    expect(result?.buffer.length).toBeLessThan(source.length)
     const quality = psnr(await rgba(source), await rgba(result?.buffer as Buffer))
     expect(quality).toBeGreaterThanOrEqual(40)
   })
@@ -553,20 +553,66 @@ describe('optimizeImageToWebp — uniform lossy adoption at the source dimension
     expect(result).not.toBeNull()
     expect(result?.width).toBe(320)
     expect(result?.height).toBe(240)
-    expect(result?.buffer.length).toBeLessThanOrEqual(source.length * MAX_ADOPTED_SIZE_RATIO)
+    expect(result?.buffer.length).toBeLessThan(source.length)
   })
 })
 
-describe('optimizeImageToWebp — savings gate', () => {
-  it('keeps the source bytes when the re-encode is not materially smaller', async () => {
+/**
+ * Appends zero bytes after the PNG's own `IEND` chunk so the source is exactly
+ * `totalBytes` long.
+ *
+ * The padding sits outside the chunk list the optimizer inspects (that walk
+ * stops at the image data) and every decoder stops at `IEND`, so the decoded
+ * pixels — and therefore the encoded candidate — are unchanged. That is what
+ * makes the adoption boundary reachable at an exact byte count instead of
+ * relying on a fixture that happens to land near it.
+ */
+function padPngTo(source: Buffer, totalBytes: number): Buffer {
+  return Buffer.concat([source, Buffer.alloc(totalBytes - source.length)])
+}
+
+describe('optimizeImageToWebp — adoption boundary: strictly smaller or keep the source', () => {
+  it('keeps the source bytes when the re-encode is larger than the source', async () => {
     const source = await sparseLineArtPng()
 
     // The gate exists because of exactly this shape: sparse thin line art that
     // PNG stores better than a lossy WebP.
     const direct = await sharp(source).webp(WEBP_LOSSY_OPTIONS).toBuffer()
-    expect(direct.length).toBeGreaterThan(source.length * MAX_ADOPTED_SIZE_RATIO)
+    expect(direct.length).toBeGreaterThan(source.length)
+    expect(isAdoptedSize(source.length, direct.length)).toBe(false)
 
     expect(await optimizeImageToWebp(source)).toBeNull()
+  })
+
+  it('keeps the source bytes when the re-encode is exactly the source size', async () => {
+    const source = await sparseLineArtPng()
+    const direct = await sharp(source).webp(WEBP_LOSSY_OPTIONS).toBuffer()
+    const equalSized = padPngTo(source, direct.length)
+    expect(equalSized.length).toBe(direct.length)
+
+    // Same pixels in, same candidate out: the size comparison is exactly equal.
+    const candidate = await sharp(equalSized).webp(WEBP_LOSSY_OPTIONS).toBuffer()
+    expect(Buffer.compare(candidate, direct)).toBe(0)
+    expect(isAdoptedSize(equalSized.length, candidate.length)).toBe(false)
+
+    expect(await optimizeImageToWebp(equalSized)).toBeNull()
+  })
+
+  it('adopts the re-encode as soon as it is one byte smaller than the source', async () => {
+    const source = await sparseLineArtPng()
+    const direct = await sharp(source).webp(WEBP_LOSSY_OPTIONS).toBuffer()
+    const sourceOneByteLarger = padPngTo(source, direct.length + 1)
+    expect(sourceOneByteLarger.length).toBe(direct.length + 1)
+    expect(isAdoptedSize(sourceOneByteLarger.length, direct.length)).toBe(true)
+
+    const result = await optimizeImageToWebp(sourceOneByteLarger)
+
+    expect(result).not.toBeNull()
+    expect(result?.format).toBe('png')
+    expect(result?.mode).toBe('lossy')
+    expect(result?.bytes).toBe(direct.length)
+    expect(result?.buffer.length).toBeLessThan(sourceOneByteLarger.length)
+    expect([result?.width, result?.height]).toEqual([640, 480])
   })
 })
 
@@ -655,7 +701,7 @@ describe('optimizeImageToWebp — EXIF orientation', () => {
     // would then still be in the top-left corner.
     expect(colourDistance(displayed.TL, stored.TL)).toBeGreaterThan(100)
 
-    expect(result?.buffer.length).toBeLessThanOrEqual(source.length * MAX_ADOPTED_SIZE_RATIO)
+    expect(result?.buffer.length).toBeLessThan(source.length)
   })
 
   it('bakes orientation 8 (rotate 90° counter-clockwise) into the pixels at the displayed dimensions', async () => {
@@ -746,7 +792,7 @@ describe('optimizeImageToWebp — lossless fallback for representability only', 
     expect(result?.mode).toBe('lossless')
     expect(result?.width).toBe(32)
     expect(result?.height).toBe(32)
-    expect(result?.buffer.length).toBeLessThanOrEqual(source.length * MAX_ADOPTED_SIZE_RATIO)
+    expect(result?.buffer.length).toBeLessThan(source.length)
   })
 })
 

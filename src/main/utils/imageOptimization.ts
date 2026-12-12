@@ -41,12 +41,18 @@ export const WEBP_LOSSLESS_OPTIONS = {
 } as const
 
 /**
- * A candidate is adopted only when it is at most this fraction of the source
- * size, i.e. when the re-encode saves at least 10 %. A source that would not
- * shrink that much keeps its original bytes: no storage win, no re-encode
- * churn.
+ * Adoption rule for a candidate: the encoded WebP replaces the source bytes
+ * only when it is *strictly smaller* than the source it was made from.
+ *
+ * The gate is the direction of the size change, not a fixed ratio: any saving
+ * is a saving, so a source that shrinks by a fraction of a percent is still
+ * adopted. A candidate that is equal in size or larger is discarded — it wins
+ * nothing, would churn the stored representation, and would replace bytes the
+ * user actually handed us with no storage benefit.
  */
-export const MAX_ADOPTED_SIZE_RATIO = 0.9
+export function isAdoptedSize(sourceBytes: number, encodedBytes: number): boolean {
+  return encodedBytes < sourceBytes
+}
 
 /**
  * EXIF orientation values whose display transform swaps the pixel axes
@@ -439,7 +445,7 @@ function requiresLosslessEncode(metadata: ImageSourceMetadata): boolean {
  *
  * Returns `null` — meaning "keep the source bytes exactly as they are" — for
  * every source this pipeline must not touch, and for every candidate that is
- * not materially smaller or cannot keep its appearance:
+ * not strictly smaller or cannot keep its appearance:
  *
  * - an animated or multi-image container (GIF, APNG via `acTL`, MPO/MPF JPEG,
  *   multi-page/animated anything reported by the decoder): a single WebP frame
@@ -454,7 +460,8 @@ function requiresLosslessEncode(metadata: ImageSourceMetadata): boolean {
  * - more pixels than {@link MAX_OPTIMIZABLE_SOURCE_PIXELS} or more bytes than
  *   {@link MAX_OPTIMIZABLE_SOURCE_BYTES};
  * - any encoder/decoder failure;
- * - a WebP that is not at most {@link MAX_ADOPTED_SIZE_RATIO} of the source,
+ * - a WebP that is not strictly smaller than the source (see
+ *   {@link isAdoptedSize}),
  *   whose dimensions differ from the expected display dimensions, or that lost
  *   the source's visible transparency.
  * conversion; orientation handling and colour handling are independent. Colour
@@ -575,8 +582,8 @@ export async function optimizeImageToWebp(source: Buffer): Promise<OptimizedImag
         }
       }
 
-      if (data.length > source.length * MAX_ADOPTED_SIZE_RATIO) {
-        logger.debug('Discarding image optimization: not materially smaller', {
+      if (!isAdoptedSize(source.length, data.length)) {
+        logger.debug('Discarding image optimization: re-encode is not smaller', {
           mode,
           sourceBytes: source.length,
           encodedBytes: data.length

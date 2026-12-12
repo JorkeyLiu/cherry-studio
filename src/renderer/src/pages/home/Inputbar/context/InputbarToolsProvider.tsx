@@ -1,3 +1,6 @@
+import attachmentPreparation from '@renderer/services/AttachmentPreparation'
+import { useAppSelector } from '@renderer/store'
+import { selectAttachmentImagePreparationEnabled } from '@renderer/store/settings'
 import type { FileMetadata, KnowledgeBase } from '@renderer/types'
 import React, { createContext, use, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -105,6 +108,53 @@ export const InputbarToolsProvider: React.FC<InputbarToolsProviderProps> = ({ ch
     setFilesRaw(action)
   }, [])
   const getFilesRevision = useCallback(() => filesRevisionRef.current, [])
+
+  // Attachment preparation (see AttachmentPreparation) is opt-in: while the
+  // setting is off the composer must behave exactly as before, so nothing is
+  // uploaded, compressed or scheduled when a file is attached — the send path
+  // does the upload itself. While it is on, the draft owns the attachments, so
+  // it is also what starts preparation for an attached file and releases a
+  // removed one. Doing the diff here keeps every ingress (file dialog,
+  // drag-drop, paste) on one path, and the effect means no caller has to know
+  // preparation exists.
+  const preparationEnabled = useAppSelector(selectAttachmentImagePreparationEnabled)
+  const attachedFileIdsRef = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    const currentIds = new Set(files.map((file) => file.id))
+    const previousIds = attachedFileIdsRef.current
+    attachedFileIdsRef.current = currentIds
+
+    if (preparationEnabled && files.length > 0) {
+      // Idempotent by design: an attachment that is already preparing or ready
+      // is left untouched, so this one call also covers switching the setting on
+      // with a draft that already holds attachments.
+      attachmentPreparation.prepare(files)
+    }
+
+    const removed = [...previousIds].filter((id) => !currentIds.has(id))
+    if (removed.length > 0) {
+      void attachmentPreparation.release(removed)
+    }
+  }, [files, preparationEnabled])
+
+  // Switching preparation off drops what this draft had prepared: from then on
+  // the send uploads the original bytes itself, so those prepared copies are
+  // unused. The release goes through the same count-aware stored-file delete as
+  // an explicit removal, so bytes another message — or a deduplicated attachment
+  // — still references are kept.
+  useEffect(() => {
+    if (!preparationEnabled) {
+      void attachmentPreparation.releaseAll()
+    }
+  }, [preparationEnabled])
+
+  // A composer that goes away takes its draft with it, so the bytes prepared
+  // for attachments nobody sent are released instead of being left behind.
+  useEffect(() => {
+    return () => {
+      void attachmentPreparation.releaseAll()
+    }
+  }, [])
   const [selectedKnowledgeBases, setSelectedKnowledgeBases] = useState<KnowledgeBase[]>(
     initialState?.selectedKnowledgeBases || []
   )

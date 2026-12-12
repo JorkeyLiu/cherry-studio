@@ -10,6 +10,7 @@ import i18n from '@renderer/i18n'
 import type { RootState } from '@renderer/store'
 import { useAppDispatch } from '@renderer/store'
 import {
+  setAttachmentImagePreparation,
   setEnableDataCollection,
   setEnableSpellCheck,
   setLanguage,
@@ -65,6 +66,7 @@ const GeneralSettings: FC = () => {
     proxyMode: storeProxyMode,
     enableDataCollection,
     enableSpellCheck,
+    attachmentImagePreparation,
     disableHardwareAcceleration,
     setDisableHardwareAcceleration
   } = useSettings()
@@ -281,6 +283,18 @@ const GeneralSettings: FC = () => {
             )}
           </HStack>
           <Switch checked={enableSpellCheck} onChange={handleSpellCheckChange} />
+        </SettingRow>
+        <SettingDivider />
+        <SettingRow>
+          <SettingRowTitle style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span>{t('settings.general.attachment_image_preparation.label')}</span>
+            <InfoTooltip title={t('settings.general.attachment_image_preparation.tooltip')} />
+          </SettingRowTitle>
+          <Switch
+            checked={attachmentImagePreparation === true}
+            onChange={(checked) => dispatch(setAttachmentImagePreparation(checked))}
+            data-testid="attachment-image-preparation-switch"
+          />
         </SettingRow>
         <SettingDivider />
         <SettingRow>

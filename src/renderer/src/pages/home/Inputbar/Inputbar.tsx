@@ -14,6 +14,7 @@ import {
   useInputbarToolsState
 } from '@renderer/pages/home/Inputbar/context/InputbarToolsProvider'
 import { getDefaultTopic } from '@renderer/services/AssistantService'
+import attachmentPreparation, { type PreparedAttachments } from '@renderer/services/AttachmentPreparation'
 import { CacheService } from '@renderer/services/CacheService'
 import type { computeContextInfo } from '@renderer/services/contextInfoService'
 import { ensureOrdinaryTopicOwnership } from '@renderer/services/db/topicTrashLifecycle'
@@ -31,6 +32,7 @@ import type { Message, MessageInputBaseParams } from '@renderer/types/newMessage
 import { getSendMessageShortcutLabel } from '@renderer/utils/input'
 import type { SnapshotBlockMap } from '@renderer/utils/messageUtils/snapshotBlocks'
 import { audioExts, documentExts, imageExts, textExts, videoExts } from '@shared/config/constant'
+import type { FileUploadOptions } from '@shared/fileUpload'
 import type { FC } from 'react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -58,6 +60,13 @@ interface Props {
    *  Inputbar consumes tokenEstimationMessages and contextCount from this result. */
   sharedContextInfo: ReturnType<typeof computeContextInfo>
 }
+
+/**
+ * Upload options for the send path taken when attachment preparation is off:
+ * the source bytes are stored verbatim, so turning compression off really means
+ * no compression.
+ */
+const PRESERVE_ORIGINAL_BYTES: FileUploadOptions = { preserveOriginalBytes: true }
 
 type ProviderActionHandlers = {
   resizeTextArea: () => void
@@ -141,7 +150,8 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   const { assistant, addTopic, model, setModel, updateAssistant, updateAssistantSettings } = useAssistant(
     initialAssistant.id
   )
-  const { sendMessageShortcut, includeHistoryMediaContext } = useSettings()
+  const { sendMessageShortcut, includeHistoryMediaContext, attachmentImagePreparation } = useSettings()
+  const preparationEnabled = attachmentImagePreparation === true
   // Send route is captured synchronously inside sendMessage via the store
   // (never a render-time selector value), so rate-limit and thunk share one pin.
 
@@ -267,19 +277,45 @@ const InputbarInner: FC<InputbarInnerProps> = ({
           return
         }
         logger.info('Starting to send message')
-        const uploadedFiles = await FileManager.uploadFiles(sendFilesSnapshot)
+        // Attachments have two handovers, decided by the setting:
+        // - on:  they were prepared as soon as they entered the draft, so the
+        //        send only collects the result — no upload, no re-encode, no
+        //        duplicate work. In-flight work is awaited, and an attachment
+        //        whose preparation failed is never part of the outgoing message;
+        // - off: nothing happened before this point, exactly like the original
+        //        behavior. The upload runs here, once, and stores the source
+        //        bytes verbatim (no compression).
+        const prepared: PreparedAttachments = preparationEnabled
+          ? await attachmentPreparation.takePreparedForSend(sendFilesSnapshot)
+          : {
+              ready:
+                sendFilesSnapshot.length > 0
+                  ? await FileManager.uploadFiles(sendFilesSnapshot, PRESERVE_ORIGINAL_BYTES)
+                  : [],
+              failed: []
+            }
+        if (prepared.failed.length > 0) {
+          window.toast.warning(t('chat.input.attachment_preparation.failed_count', { count: prepared.failed.length }))
+        }
+        // A draft that was only the failed attachments has nothing left to send.
+        if (prepared.ready.length === 0 && sendText.trim().length === 0 && prepared.failed.length > 0) {
+          return
+        }
         const baseUserMessage: MessageInputBaseParams = {
           assistant: sendAssistant,
           topic: sendTopic,
           content: sendText
         }
-        if (uploadedFiles) {
-          baseUserMessage.files = uploadedFiles
+        // The disabled path keeps the original send's shape: the upload result
+        // is attached as-is, an empty list included. The prepared path attaches
+        // only the attachments that actually became ready.
+        if (!preparationEnabled || prepared.ready.length > 0) {
+          baseUserMessage.files = prepared.ready
         }
         // The optional prompt-token estimate is NOT computed here: it must never
         // delay the authoritative user echo. The send thunk persists and
         // publishes the user message first, then fills usage as best-effort
-        // display metadata on the pinned route. Files are uploaded above.
+        // display metadata on the pinned route. Files were prepared above.
         const { message, blocks } = getUserMessage(baseUserMessage)
         message.traceId = parent?.spanContext().traceId
         // Await the handover (admission, never stream): the result reports only
@@ -295,7 +331,10 @@ const InputbarInner: FC<InputbarInnerProps> = ({
               clearedAny = true
             }
             if (getFilesRevision() === expectedFilesRevision) {
-              setFiles([])
+              // Attachments that failed preparation were never sent: they stay
+              // in the composer so the next send retries them, and nothing is
+              // lost by the accepted handover.
+              setFiles(prepared.failed)
               clearedAny = true
             }
             // Layout-only resize runs only when this send actually cleared.
@@ -333,6 +372,8 @@ const InputbarInner: FC<InputbarInnerProps> = ({
     getTextRevision,
     setFiles,
     getFilesRevision,
+    t,
+    preparationEnabled,
     setTimeoutTimer,
     resizeTextArea
   ])

@@ -249,6 +249,21 @@ export interface SettingsState {
    * are never touched. A missing persisted key means ON.
    */
   includeHistoryMediaContext: boolean
+  /**
+   * Attachment preparation switch (global, default OFF).
+   *
+   * OFF keeps the original attachment behavior unchanged: adding a file to the
+   * composer does nothing, the source bytes are never compressed, and the file
+   * is uploaded only when the message is sent.
+   *
+   * ON moves that work to the moment the file enters the draft: the attachment
+   * is uploaded and (for a static PNG/JPEG/BMP) re-encoded to WebP in the
+   * background, the composer shows its state, and the send waits for it.
+   *
+   * A missing persisted key means OFF — the behavior the app had before this
+   * switch existed.
+   */
+  attachmentImagePreparation: boolean
   // 硬件加速设置
   disableHardwareAcceleration: boolean
   // 使用系统标题栏 (仅Linux)
@@ -384,6 +399,10 @@ export const initialState: SettingsState = {
   injectContextTimestamp: false,
   // Default ON: historical media stays part of the request context.
   includeHistoryMediaContext: true,
+  // Default OFF: attaching a file to the composer does nothing until the
+  // message is sent; enabling preparation uploads — and compresses — it as
+  // soon as it is attached.
+  attachmentImagePreparation: false,
   // 消息操作确认设置
   confirmDeleteMessage: true,
   confirmRegenerateMessage: true,
@@ -650,6 +669,9 @@ const settingsSlice = createSlice({
     setIncludeHistoryMediaContext: (state, action: PayloadAction<boolean>) => {
       state.includeHistoryMediaContext = action.payload
     },
+    setAttachmentImagePreparation: (state, action: PayloadAction<boolean>) => {
+      state.attachmentImagePreparation = action.payload
+    },
     setConfirmDeleteMessage: (state, action: PayloadAction<boolean>) => {
       state.confirmDeleteMessage = action.payload
     },
@@ -797,6 +819,7 @@ export const {
   setSpellCheckLanguages,
   setInjectContextTimestamp,
   setIncludeHistoryMediaContext,
+  setAttachmentImagePreparation,
   setConfirmDeleteMessage,
   setConfirmRegenerateMessage,
   setDisableHardwareAcceleration,
@@ -829,3 +852,12 @@ export const {
 } = settingsSlice.actions
 
 export default settingsSlice.reducer
+
+/**
+ * Whether the composer prepares an attachment as soon as it enters the draft.
+ *
+ * Only an explicit `true` enables preparation: a missing value (a persisted
+ * state written before the switch existed) is the default, OFF.
+ */
+export const selectAttachmentImagePreparationEnabled = (state: { settings: SettingsState }): boolean =>
+  state.settings.attachmentImagePreparation === true

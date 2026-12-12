@@ -1031,6 +1031,11 @@
     "folded_turns_summary": "已折叠 {{count}} 轮对话",
     "folded_turns_summary_other": "已折叠 {{count}} 轮对话",
     "input": {
+      "attachment_preparation": {
+        "failed": "附件准备失败，不会被发送",
+        "failed_count": "{{count}} 个附件准备失败，不会被发送",
+        "preparing": "附件准备中…"
+      },
       "auto_resize": "自动调整高度",
       "context_count": {
         "tip": "已选 / 总轮数"
@@ -4222,6 +4227,10 @@
       "title": "消息字体大小"
     },
     "general": {
+      "attachment_image_preparation": {
+        "label": "自动压缩上传图片",
+        "tooltip": "开启：图片加入草稿后即在后台压缩并准备，发送时等待准备完成。关闭：选择附件时不预上传、不压缩，发送时才上传原图。"
+      },
       "auto_check_update": {
         "title": "自动更新"
       },
