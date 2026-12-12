@@ -40,6 +40,7 @@ import {
   getProviderByModel,
   getQuickModel
 } from './AssistantService'
+import { readModelImagePayload } from './attachmentImagePayload'
 import { type AuthorityUserSnapshot, ConversationService } from './ConversationService'
 import { injectUserMessageWithKnowledgeSearchPrompt } from './KnowledgeService'
 import type { BlockManager } from './messageStreaming'
@@ -299,7 +300,7 @@ export async function collectImagesFromMessages(
       continue
     }
     if (block.file) {
-      const { data } = await window.api.file.base64Image(block.file.name)
+      const { data } = await readModelImagePayload(block.file, block.file.name)
       images.push(data)
     }
   }
@@ -320,7 +321,7 @@ export async function collectImagesFromMessages(
       }
       if (block.file) {
         try {
-          const { data } = await window.api.file.base64Image(block.file.name)
+          const { data } = await readModelImagePayload(block.file, block.file.name)
           images.push(data)
         } catch (error) {
           logger.error('Failed to load assistant image file, image will be excluded:', {

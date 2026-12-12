@@ -6,6 +6,7 @@
 import type OpenAI from '@cherrystudio/openai'
 import { loggerService } from '@logger'
 import { getProviderByModel } from '@renderer/services/AssistantService'
+import { readModelImagePayload } from '@renderer/services/attachmentImagePayload'
 import type { FileMetadata, Message, Model } from '@renderer/types'
 import { FILE_TYPE } from '@renderer/types'
 import type { FileMessageBlock } from '@renderer/types/newMessage'
@@ -323,7 +324,7 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
       }
 
       try {
-        const base64Data = await window.api.file.base64Image(file.id + file.ext)
+        const base64Data = await readModelImagePayload(file, file.id + file.ext)
 
         // 处理MIME类型，特别是jpg->jpeg的转换（Anthropic要求）
         let mediaType = base64Data.mime

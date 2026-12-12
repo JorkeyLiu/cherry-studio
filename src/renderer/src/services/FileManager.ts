@@ -4,6 +4,7 @@ import i18n from '@renderer/i18n'
 import store from '@renderer/store'
 import type { FileMetadata } from '@renderer/types'
 import { getFileDirectory } from '@renderer/utils'
+import { resolveRenamedAttachmentName } from '@shared/attachmentImageSource'
 import dayjs from 'dayjs'
 
 import { fileLock } from './FileLock'
@@ -376,9 +377,13 @@ class FileManager {
   }
 
   static async updateFile(file: FileMetadata) {
-    if (!file.origin_name.includes(file.ext)) {
-      file.origin_name = file.origin_name + file.ext
-    }
+    // A rename is a display-name edit: the extension that gets appended is the
+    // SOURCE one, so an optimized PNG source keeps both its `.png` name and the
+    // `origin_name` + stored `.webp` provenance the request path depends on.
+    // The persisted row is the authority here: callers replace `origin_name`
+    // with the typed text, which no longer carries the source extension.
+    const stored = await db.files.get(file.id)
+    file.origin_name = resolveRenamedAttachmentName(file.origin_name, stored ?? file)
 
     await db.files.update(file.id, file)
   }

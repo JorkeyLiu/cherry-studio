@@ -11,7 +11,13 @@ import {
   scanDir
 } from '@main/utils/file'
 import { validateStoredFilePath } from '@main/utils/fileValidator'
+import {
+  MAX_OPTIMIZABLE_SOURCE_BYTES,
+  optimizeStaticPngToWebp,
+  transcodeStoredWebpToPng
+} from '@main/utils/imageOptimization'
 import { t } from '@main/utils/locales'
+import { OPTIMIZED_IMAGE_STORED_EXT, PNG_SOURCE_EXT, type StoredImageReadOptions } from '@shared/attachmentImageSource'
 import { documentExts, imageExts, KB, MB } from '@shared/config/constant'
 import type { MediaAttachmentOpenRequest } from '@shared/mediaAttachment'
 import { isMediaAttachmentOpenRequest, isSupportedMediaAttachmentExt } from '@shared/mediaAttachment'
@@ -314,6 +320,118 @@ class FileStorage {
     }
   }
 
+  /**
+   * Look up an already stored file whose bytes are exactly the given optimized
+   * buffer, so a repeated import of the same PNG still resolves to one stored
+   * file (the same contract `findDuplicateFile` provides for verbatim copies).
+   *
+   * Matching is on stored size + MD5 of the *encoded* bytes, which is only
+   * sound because the encoder is deterministic for a given input and encode
+   * profile (asserted by the image-optimization tests). Like the existing
+   * duplicate lookup this is a read-then-write check, not an atomic claim: two
+   * concurrent imports of the same new PNG can still each store a copy.
+   */
+  private findOptimizedDuplicate = async (optimizedBuffer: Buffer): Promise<FileMetadata | null> => {
+    const optimizedSize = optimizedBuffer.length
+    const optimizedHash = crypto.createHash('md5').update(optimizedBuffer).digest('hex')
+
+    const files = await fs.promises.readdir(this.storageDir)
+    for (const file of files) {
+      if (path.extname(file).toLowerCase() !== OPTIMIZED_IMAGE_STORED_EXT) {
+        continue
+      }
+      const storedFilePath = path.join(this.storageDir, file)
+      const storedStats = await fs.promises.stat(storedFilePath)
+      if (storedStats.size !== optimizedSize) {
+        continue
+      }
+      const storedHash = await this.getFileHash(storedFilePath)
+      if (storedHash !== optimizedHash) {
+        continue
+      }
+
+      const ext = path.extname(file)
+      return {
+        id: path.basename(file, ext),
+        origin_name: file,
+        name: file,
+        path: storedFilePath,
+        created_at: storedStats.birthtime.toISOString(),
+        size: storedStats.size,
+        ext,
+        type: await this.getFileType(storedFilePath),
+        count: 2
+      }
+    }
+
+    return null
+  }
+
+  /**
+   * Persist a static standard PNG source as WebP, or return `null` so the
+   * caller keeps the existing verbatim-copy behavior.
+   *
+   * The stored file is `id + '.webp'` while `origin_name` keeps the source file
+   * name — the provenance pair the request encoder uses to keep sending PNG
+   * bytes for these attachments.
+   */
+  private storeOptimizedPng = async (sourceBuffer: Buffer, originName: string): Promise<FileMetadata | null> => {
+    const optimized = await optimizeStaticPngToWebp(sourceBuffer)
+    if (!optimized) {
+      return null
+    }
+
+    const duplicate = await this.findOptimizedDuplicate(optimized.buffer)
+    if (duplicate) {
+      logger.debug(`[FileStorage] Reusing optimized image: ${duplicate.path}`)
+      return { ...duplicate, origin_name: originName }
+    }
+
+    const uuid = uuidv4()
+    const storedName = uuid + OPTIMIZED_IMAGE_STORED_EXT
+    const destPath = path.join(this.storageDir, storedName)
+    await fs.promises.writeFile(destPath, optimized.buffer)
+
+    const stats = await fs.promises.stat(destPath)
+    return {
+      id: uuid,
+      origin_name: originName,
+      name: storedName,
+      path: destPath,
+      created_at: stats.birthtime.toISOString(),
+      size: stats.size,
+      ext: OPTIMIZED_IMAGE_STORED_EXT,
+      type: await this.getFileType(destPath),
+      count: 1
+    }
+  }
+
+  /**
+   * Optimize a PNG file on disk into its stored WebP form. Any failure —
+   * unreadable source, unsupported semantics, no significant saving — returns
+   * `null` and leaves the caller's original path untouched.
+   */
+  private tryOptimizePngFile = async (sourcePath: string, originName: string): Promise<FileMetadata | null> => {
+    let sourceBuffer: Buffer
+    try {
+      const sourceStats = await fs.promises.stat(sourcePath)
+      if (sourceStats.size > MAX_OPTIMIZABLE_SOURCE_BYTES) {
+        logger.debug(`[FileStorage] Skipping PNG optimization: source too large (${sourceStats.size} bytes)`)
+        return null
+      }
+      sourceBuffer = await fs.promises.readFile(sourcePath)
+    } catch (error) {
+      logger.warn('[FileStorage] Failed to read source for PNG optimization; keeping the original file', error as Error)
+      return null
+    }
+    try {
+      return await this.storeOptimizedPng(sourceBuffer, originName)
+    } catch (error) {
+      logger.warn('[FileStorage] Failed to store optimized PNG; keeping the original file', error as Error)
+      return null
+    }
+  }
+
   public uploadFile = async (_: Electron.IpcMainInvokeEvent, file: FileMetadata): Promise<FileMetadata> => {
     const filePath = file.path
     const duplicateFile = await this.findDuplicateFile(filePath)
@@ -322,13 +440,24 @@ class FileStorage {
       return duplicateFile
     }
 
-    const uuid = uuidv4()
     const origin_name = path.basename(file.path)
     const ext = path.extname(origin_name).toLowerCase()
-    const destPath = path.join(this.storageDir, uuid + ext)
 
     logger.info(`[FileStorage] Uploading file: ${filePath}`)
 
+    // 静态标准 PNG 附件：按原始像素重新编码为 WebP 落盘。
+    // 无法保真语义（动画 / 高位深 / 非 sRGB / 超限 / 失败）或收益不足时返回 null，
+    // 继续走下面的原有路径（原样复制源文件）。
+    if (ext === PNG_SOURCE_EXT) {
+      const optimizedMetadata = await this.tryOptimizePngFile(filePath, origin_name)
+      if (optimizedMetadata) {
+        logger.debug(`File uploaded (optimized): ${optimizedMetadata}`)
+        return optimizedMetadata
+      }
+    }
+
+    const uuid = uuidv4()
+    const destPath = path.join(this.storageDir, uuid + ext)
     // 根据文件类型选择处理方式
     if (imageExts.includes(ext)) {
       await this.compressImage(filePath, destPath)
@@ -782,10 +911,36 @@ class FileStorage {
     }
   }
 
-  private base64ImageCore = async (filePath: string): Promise<{ mime: string; base64: string; data: string }> => {
+  /**
+   * Base64/data-url form of a stored image.
+   *
+   * `options.sourceFormat: 'png'` is the narrow endpoint-compatibility branch:
+   * an attachment whose bytes were optimized from a PNG on import must keep
+   * reaching model providers as `image/png`, so the stored WebP is re-encoded
+   * back to PNG here. Everything else (native WebP, historical rows, other
+   * formats, and any re-encode failure) keeps the existing extension-derived
+   * MIME and the stored bytes untouched.
+   */
+  private base64ImageCore = async (
+    filePath: string,
+    options?: StoredImageReadOptions
+  ): Promise<{ mime: string; base64: string; data: string }> => {
     const data = await fs.promises.readFile(filePath)
-    const base64 = data.toString('base64')
     const rawExt = path.extname(filePath).slice(1)
+
+    if (options?.sourceFormat === 'png' && rawExt.toLowerCase() === OPTIMIZED_IMAGE_STORED_EXT.slice(1)) {
+      const png = await transcodeStoredWebpToPng(data)
+      if (png) {
+        const pngBase64 = png.toString('base64')
+        return {
+          mime: 'image/png',
+          base64: pngBase64,
+          data: `data:image/png;base64,${pngBase64}`
+        }
+      }
+    }
+
+    const base64 = data.toString('base64')
     const ext = rawExt === 'jpg' ? 'jpeg' : rawExt
     const mime = ext ? `image/${ext}` : 'image/png'
     return {
@@ -797,9 +952,10 @@ class FileStorage {
 
   public base64Image = async (
     _: Electron.IpcMainInvokeEvent,
-    id: string
+    id: string,
+    options?: StoredImageReadOptions
   ): Promise<{ mime: string; base64: string; data: string }> => {
-    return this.base64ImageCore(path.join(this.storageDir, id))
+    return this.base64ImageCore(path.join(this.storageDir, id), options)
   }
 
   /**
@@ -886,6 +1042,30 @@ class FileStorage {
 
       // 确保 imageData 是 Buffer
       const buffer = Buffer.isBuffer(imageData) ? imageData : Buffer.from(imageData)
+
+      // 静态标准 PNG：按原始像素重新编码为 WebP 落盘，origin_name 继续保留 `.png`
+      // ——请求侧据此仍以 PNG 形态投递该附件。无法保真语义（动画 / 高位深 / 非 sRGB /
+      // 超限 / 失败）或收益不足时返回 null，继续走下面的原有保存路径。
+      if (ext.toLowerCase() === PNG_SOURCE_EXT) {
+        const optimized = await optimizeStaticPngToWebp(buffer)
+        if (optimized) {
+          const optimizedPath = path.join(this.storageDir, uuid + OPTIMIZED_IMAGE_STORED_EXT)
+          await fs.promises.writeFile(optimizedPath, optimized.buffer)
+          const optimizedStats = await fs.promises.stat(optimizedPath)
+
+          return {
+            id: uuid,
+            origin_name: `pasted_image_${uuid}${PNG_SOURCE_EXT}`,
+            name: uuid + OPTIMIZED_IMAGE_STORED_EXT,
+            path: optimizedPath,
+            created_at: new Date().toISOString(),
+            size: optimizedStats.size,
+            ext: OPTIMIZED_IMAGE_STORED_EXT.slice(1),
+            type: getFileTypeByExt(OPTIMIZED_IMAGE_STORED_EXT),
+            count: 1
+          }
+        }
+      }
 
       // 如果图片大于1MB，进行压缩处理
       if (buffer.length > MB) {

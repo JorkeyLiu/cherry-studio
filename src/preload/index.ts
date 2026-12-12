@@ -2,6 +2,7 @@ import type { TokenUsageData } from '@cherrystudio/analytics-client'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { SpanEntity, TokenUsage } from '@mcp-trace/trace-core'
 import type { SpanContext } from '@opentelemetry/api'
+import type { StoredImageReadOptions } from '@shared/attachmentImageSource'
 import type {
   AppendMessageRequest,
   AppendMessageResponse,
@@ -283,8 +284,11 @@ const api = {
     saveImage: (name: string, data: string, defaultDirectory?: string): Promise<boolean> =>
       ipcRenderer.invoke(IpcChannel.File_SaveImage, name, data, defaultDirectory),
     binaryImage: (fileId: string) => ipcRenderer.invoke(IpcChannel.File_BinaryImage, fileId),
-    base64Image: (fileId: string): Promise<{ mime: string; base64: string; data: string }> =>
-      ipcRenderer.invoke(IpcChannel.File_Base64Image, fileId),
+    base64Image: (
+      fileId: string,
+      options?: StoredImageReadOptions
+    ): Promise<{ mime: string; base64: string; data: string }> =>
+      ipcRenderer.invoke(IpcChannel.File_Base64Image, fileId, options),
     base64ImageExternal: (filePath: string): Promise<{ mime: string; base64: string; data: string }> =>
       ipcRenderer.invoke(IpcChannel.File_Base64ImageExternal, filePath),
     saveBase64Image: (data: string) => ipcRenderer.invoke(IpcChannel.File_SaveBase64Image, data),

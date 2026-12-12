@@ -6,6 +6,7 @@
 import type { ReasoningPart } from '@ai-sdk/provider-utils'
 import { loggerService } from '@logger'
 import { isGenerateImageModel, isImageEnhancementModel } from '@renderer/config/models/vision'
+import { readModelImagePayload } from '@renderer/services/attachmentImagePayload'
 import type { RequestAttachmentFilter } from '@renderer/services/requestAttachmentAvailability'
 import type { BlockOverlay } from '@renderer/services/requestBlockOverlay'
 import { resolveOverlayBlock } from '@renderer/services/requestBlockOverlay'
@@ -138,7 +139,7 @@ async function convertImageBlockToImagePart(
     if (file) {
       try {
         const ext = file.ext.startsWith('.') ? file.ext : `.${file.ext}`
-        const image = await window.api.file.base64Image(file.id + ext)
+        const image = await readModelImagePayload(file, file.id + ext)
         if (!image?.base64 || !image?.mime || !image.mime.startsWith('image/')) {
           throw new Error(`unreliable image payload (mime "${image?.mime}")`)
         }
