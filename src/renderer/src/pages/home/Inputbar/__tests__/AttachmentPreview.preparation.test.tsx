@@ -1,10 +1,12 @@
 /**
- * Composer attachment chips — visible preparation state.
+ * Composer attachment chips — visible preparation state, spinner-only name,
+ * and tooltip size.
  *
- * The send path no longer uploads inline, so the composer is where the user has
- * to be able to read what is happening to an attachment: still preparing, or
- * failed (it will not be sent, and it stays in the composer). A ready
- * attachment says nothing — preparation is an internal step.
+ * While preparation is running the chip shows only the spinner in place of the
+ * file name; the name returns once the attachment is ready (or failed, so the
+ * user can still recognise and remove it). The chip's accessible name is always
+ * the full file name, and the tooltip keeps its name + size structure: source
+ * size until ready, stored size afterwards.
  *
  * The preparation store is mocked: this suite is about what the chips render,
  * not about when preparation runs (that is covered by the service tests).
@@ -13,9 +15,16 @@ import type { FileMetadata } from '@renderer/types'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+type PreparationEntry = { status: 'preparing' | 'ready' | 'failed'; preparedSize?: number }
+
 const mockState = vi.hoisted(() => ({
-  statuses: new Map<string, 'preparing' | 'ready' | 'failed'>()
+  statuses: new Map<string, { status: 'preparing' | 'ready' | 'failed'; preparedSize?: number }>()
 }))
+
+/** Draft-id keyed preparation snapshot, in the shape the hook hands back. */
+function statusMap(entries: Record<string, PreparationEntry>): Map<string, PreparationEntry> {
+  return new Map(Object.entries(entries))
+}
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
@@ -42,7 +51,9 @@ vi.mock('@renderer/services/FileManager', () => ({
   }
 }))
 
-vi.mock('@renderer/utils', () => ({ formatFileSize: () => '4 KB' }))
+// Echoes the byte count so the assertions can tell the source size apart from
+// the size of the stored (possibly re-encoded) file.
+vi.mock('@renderer/utils', () => ({ formatFileSize: (size: number) => `${size} B` }))
 
 vi.mock('@renderer/utils/mediaAttachment', () => ({
   getMediaKind: (file: FileMetadata) => (file.ext === '.mp3' ? 'audio' : file.ext === '.mp4' ? 'video' : null),
@@ -66,29 +77,52 @@ function file(overrides: Partial<FileMetadata> = {}): FileMetadata {
   }
 }
 
+/** Hovers the chip so antd renders the tooltip content into the document. */
+function hoverChip(): void {
+  fireEvent.mouseEnter(screen.getByLabelText('photo.png'))
+}
+
 describe('AttachmentPreview — preparation state', () => {
-  it('shows a preparing indicator while the upload boundary is still running', () => {
-    mockState.statuses = new Map([['draft-1', 'preparing' as const]])
+  it('shows only a spinner while the upload boundary is still running', () => {
+    mockState.statuses = statusMap({ 'draft-1': { status: 'preparing' } })
 
     render(<AttachmentPreview files={[file()]} setFiles={vi.fn()} />)
 
+    expect(screen.queryByText('photo.png')).toBeNull()
+    expect(screen.getByLabelText('photo.png')).toHaveAttribute('title', 'photo.png')
     const badge = screen.getByTestId('attachment-preparation-preparing')
     expect(badge).toHaveAttribute('aria-label', 'chat.input.attachment_preparation.preparing')
+    expect(badge.querySelector('.anticon-spin')).not.toBeNull()
+    expect(document.querySelectorAll('.anticon-spin')).toHaveLength(1)
     expect(screen.queryByTestId('attachment-preparation-failed')).toBeNull()
   })
 
+  it('keeps the chip removable while it is preparing', () => {
+    mockState.statuses = statusMap({ 'draft-1': { status: 'preparing' } })
+    const setFiles = vi.fn()
+
+    render(<AttachmentPreview files={[file()]} setFiles={setFiles} />)
+
+    fireEvent.click(screen.getByLabelText('close'))
+    expect(setFiles).toHaveBeenCalledTimes(1)
+    expect(setFiles).toHaveBeenCalledWith([])
+  })
+
   it('shows a failed indicator for an attachment that cannot be sent', () => {
-    mockState.statuses = new Map([['draft-1', 'failed' as const]])
+    mockState.statuses = statusMap({ 'draft-1': { status: 'failed' } })
 
     render(<AttachmentPreview files={[file()]} setFiles={vi.fn()} />)
 
     const badge = screen.getByTestId('attachment-preparation-failed')
     expect(badge).toHaveAttribute('aria-label', 'chat.input.attachment_preparation.failed')
     expect(screen.queryByTestId('attachment-preparation-preparing')).toBeNull()
+    // A failed attachment keeps its name so it can be identified and removed.
+    expect(screen.getByText('photo.png')).toBeInTheDocument()
+    expect(document.querySelector('.anticon-spin')).toBeNull()
   })
 
-  it('shows no indicator for a ready attachment', () => {
-    mockState.statuses = new Map([['draft-1', 'ready' as const]])
+  it('shows the file name without a spinner for a ready attachment', () => {
+    mockState.statuses = statusMap({ 'draft-1': { status: 'ready', preparedSize: 512 } })
 
     render(<AttachmentPreview files={[file()]} setFiles={vi.fn()} />)
 
@@ -96,10 +130,20 @@ describe('AttachmentPreview — preparation state', () => {
     expect(screen.queryByTestId('attachment-preparation-failed')).toBeNull()
     // The attachment itself is still rendered.
     expect(screen.getByText('photo.png')).toBeInTheDocument()
+    expect(document.querySelector('.anticon-spin')).toBeNull()
+  })
+
+  it('shows the file name when preparation never ran', () => {
+    mockState.statuses = new Map()
+
+    render(<AttachmentPreview files={[file()]} setFiles={vi.fn()} />)
+
+    expect(screen.getByText('photo.png')).toBeInTheDocument()
+    expect(document.querySelector('.anticon-spin')).toBeNull()
   })
 
   it('shows the state on a media draft row and still removes it', () => {
-    mockState.statuses = new Map([['draft-2', 'preparing' as const]])
+    mockState.statuses = statusMap({ 'draft-2': { status: 'preparing' } })
     const keep = file({ id: 'draft-1', origin_name: 'photo.png' })
     const media = file({ id: 'draft-2', name: 'clip.mp3', origin_name: 'clip.mp3', ext: '.mp3', type: 'audio' })
     const setFiles = vi.fn()
@@ -113,5 +157,45 @@ describe('AttachmentPreview — preparation state', () => {
 
     expect(setFiles).toHaveBeenCalledTimes(1)
     expect(setFiles.mock.calls[0][0]).toEqual([keep])
+  })
+})
+
+describe('AttachmentPreview — tooltip size', () => {
+  it('shows the stored size once preparation is ready', async () => {
+    mockState.statuses = statusMap({ 'draft-1': { status: 'ready', preparedSize: 512 } })
+
+    render(<AttachmentPreview files={[file({ size: 4096 })]} setFiles={vi.fn()} />)
+    hoverChip()
+
+    expect(await screen.findByText('512 B')).toBeInTheDocument()
+    expect(screen.queryByText('4096 B')).toBeNull()
+  })
+
+  it.each(['preparing', 'failed'] as const)('keeps the source size while %s', async (status) => {
+    mockState.statuses = statusMap({ 'draft-1': { status } })
+
+    render(<AttachmentPreview files={[file({ size: 4096 })]} setFiles={vi.fn()} />)
+    hoverChip()
+
+    expect(await screen.findByText('photo.png')).toBeInTheDocument()
+    expect(await screen.findByText('4096 B')).toBeInTheDocument()
+    expect(screen.queryByText('512 B')).toBeNull()
+  })
+
+  it('keeps the source size when the attachment was never prepared', async () => {
+    mockState.statuses = new Map()
+
+    render(<AttachmentPreview files={[file({ size: 4096 })]} setFiles={vi.fn()} />)
+    hoverChip()
+
+    expect(await screen.findByText('4096 B')).toBeInTheDocument()
+  })
+
+  it('keeps showing the user file name', () => {
+    mockState.statuses = statusMap({ 'draft-1': { status: 'ready', preparedSize: 512 } })
+
+    render(<AttachmentPreview files={[file({ origin_name: 'holiday.png' })]} setFiles={vi.fn()} />)
+
+    expect(screen.getByText('holiday.png')).toBeInTheDocument()
   })
 })

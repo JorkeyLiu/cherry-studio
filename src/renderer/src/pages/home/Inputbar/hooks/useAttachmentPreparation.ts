@@ -1,15 +1,15 @@
-import attachmentPreparation, { type AttachmentPreparationStatus } from '@renderer/services/AttachmentPreparation'
+import attachmentPreparation, { type AttachmentPreparationState } from '@renderer/services/AttachmentPreparation'
 import { useMemo, useSyncExternalStore } from 'react'
 
 /**
  * Preparation state of the composer's draft attachments, keyed by draft
- * attachment id.
+ * attachment id: the status plus, for a ready attachment, its stored size.
  *
  * The store lives outside React because preparation outlives a single render
  * (and must not be restarted by one); this hook only turns its notification
  * counter into a re-render and hands back an immutable snapshot.
  */
-export function useAttachmentPreparationStatuses(): Map<string, AttachmentPreparationStatus> {
+export function useAttachmentPreparationStatuses(): Map<string, AttachmentPreparationState> {
   const version = useSyncExternalStore(
     attachmentPreparation.subscribe,
     attachmentPreparation.getVersion,

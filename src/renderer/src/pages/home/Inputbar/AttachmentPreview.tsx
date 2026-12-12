@@ -93,7 +93,22 @@ export const getFileIcon = (type?: string) => {
   return <FileUnknownFilled />
 }
 
-export const FileNameRender: FC<{ file: FileMetadata }> = ({ file }) => {
+/**
+ * Draft chip name plus tooltip. The tooltip's size line describes the bytes a
+ * send will actually carry: while preparation is ready that is the stored
+ * (possibly re-encoded) size, and the source size otherwise. The file name and
+ * the preview path stay the draft's own.
+ *
+ * While preparation is running the visible name is replaced by the spinner —
+ * the name only returns once the attachment is ready (or failed, so the user
+ * can still recognise and remove it). The accessible name stays the full file
+ * name in every state.
+ */
+export const FileNameRender: FC<{
+  file: FileMetadata
+  preparedSize?: number
+  status?: AttachmentPreparationStatus
+}> = ({ file, preparedSize, status }) => {
   const { preview } = useAttachment()
   const [visible, setVisible] = useState<boolean>(false)
   const isImage = (ext: string) => {
@@ -125,10 +140,11 @@ export const FileNameRender: FC<{ file: FileMetadata }> = ({ file }) => {
             />
           )}
           <span style={{ wordBreak: 'break-all' }}>{fullName}</span>
-          {formatFileSize(file.size)}
+          {formatFileSize(preparedSize ?? file.size)}
         </Flex>
       }>
       <FileName
+        aria-label={fullName}
         onClick={() => {
           if (isImage(file.ext)) {
             setVisible(true)
@@ -139,7 +155,7 @@ export const FileNameRender: FC<{ file: FileMetadata }> = ({ file }) => {
           void preview(path, name, file.type, file.ext)
         }}
         title={fullName}>
-        {displayName}
+        {status === 'preparing' ? <PreparationStatus status={status} /> : displayName}
       </FileName>
     </Tooltip>
   )
@@ -271,7 +287,7 @@ const AttachmentPreview: FC<Props> = ({ files, setFiles, onAttachmentContextMenu
               <MediaDraftItem
                 key={file.id}
                 file={file}
-                status={preparationStatus}
+                status={preparationStatus?.status}
                 onRemove={() => setFiles(files.filter((f) => f.id !== file.id))}
               />
             )
@@ -286,8 +302,15 @@ const AttachmentPreview: FC<Props> = ({ files, setFiles, onAttachmentContextMenu
               onContextMenu={(event) => {
                 void handleContextMenu(file, event)
               }}>
-              <FileNameRender file={file} />
-              <PreparationStatus status={preparationStatus} />
+              <FileNameRender
+                file={file}
+                preparedSize={preparationStatus?.status === 'ready' ? preparationStatus.preparedSize : undefined}
+                status={preparationStatus?.status}
+              />
+              {/* While preparing, the spinner is the chip's main content (inside FileNameRender). */}
+              <PreparationStatus
+                status={preparationStatus?.status === 'preparing' ? undefined : preparationStatus?.status}
+              />
             </CustomTag>
           )
         })}

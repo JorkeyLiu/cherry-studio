@@ -18,6 +18,19 @@ const logger = loggerService.withContext('AttachmentPreparation')
  */
 export type AttachmentPreparationStatus = 'preparing' | 'ready' | 'failed'
 
+/**
+ * One attachment's preparation state, as the composer reads it.
+ *
+ * `status` is the state itself; `preparedSize` is the stored byte count of a
+ * `ready` attachment (the upload boundary's result, after any WebP re-encode).
+ * It is absent unless `ready`, so a draft preview keeps showing the source size
+ * while preparing, after a failure, and when preparation never ran.
+ */
+export interface AttachmentPreparationState {
+  status: AttachmentPreparationStatus
+  preparedSize?: number
+}
+
 interface PreparationEntry {
   status: AttachmentPreparationStatus
   /**
@@ -113,14 +126,20 @@ export class AttachmentPreparation {
   }
 
   /**
-   * Snapshot of every draft attachment that has a preparation state. The
-   * returned map is a copy, so it is safe to compare by identity between
-   * notifications.
+   * Snapshot of every draft attachment that has a preparation state, as the
+   * composer reads it: the status plus, for a ready attachment, the stored byte
+   * count the send will use. The returned map is a copy, so it is safe to
+   * compare by identity between notifications.
    */
-  getStatuses(): Map<string, AttachmentPreparationStatus> {
-    const statuses = new Map<string, AttachmentPreparationStatus>()
+  getStatuses(): Map<string, AttachmentPreparationState> {
+    const statuses = new Map<string, AttachmentPreparationState>()
     for (const [draftId, entry] of this.entries) {
-      statuses.set(draftId, entry.status)
+      statuses.set(
+        draftId,
+        entry.status === 'ready' && entry.prepared
+          ? { status: entry.status, preparedSize: entry.prepared.size }
+          : { status: entry.status }
+      )
     }
     return statuses
   }

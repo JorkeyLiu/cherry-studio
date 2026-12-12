@@ -171,6 +171,40 @@ describe('AttachmentPreparation — one attempt per draft attachment', () => {
   })
 })
 
+describe('AttachmentPreparation — status snapshot', () => {
+  it('exposes the stored size only once an attachment is ready', async () => {
+    const { preparation, upload } = createPreparation()
+    const draft = draftFile()
+    const stored = storedFile(draft, { size: 512 })
+    const pending = defer<FileMetadata>()
+    upload.mockReturnValue(pending.promise)
+
+    preparation.prepare([draft])
+
+    // Still uploading: the composer keeps showing the source size.
+    expect(preparation.getStatuses().get(draft.id)).toEqual({ status: 'preparing' })
+
+    pending.resolve(stored)
+    await flush()
+
+    // Ready: the snapshot carries the bytes a send will actually carry.
+    expect(preparation.getStatuses().get(draft.id)).toEqual({ status: 'ready', preparedSize: 512 })
+  })
+
+  it('exposes no stored size for a failed attachment', async () => {
+    const { preparation, upload } = createPreparation()
+    const draft = draftFile()
+    upload.mockRejectedValue(new Error('source disappeared'))
+
+    preparation.prepare([draft])
+    await flush()
+
+    const state = preparation.getStatuses().get(draft.id)
+    expect(state).toEqual({ status: 'failed' })
+    expect(state).not.toHaveProperty('preparedSize')
+  })
+})
+
 describe('AttachmentPreparation — a send never receives an unprepared attachment', () => {
   it('awaits an in-flight preparation instead of skipping it', async () => {
     const { preparation, upload } = createPreparation()
