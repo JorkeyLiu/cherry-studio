@@ -16,7 +16,7 @@ import type { Pluggable } from 'unified'
 
 import { useHeightMotionAvailable, useStreamingHeightFollow } from '../Messages/measuredHeightMotion'
 import { useOptionalRouteViewportCommands } from '../Messages/routeViewportContext'
-import { containsMath } from './containsMath'
+import { containsMath, escapeNonMathDollars } from './containsMath'
 import { loadMathRuntime, type MathRuntime } from './mathLoader'
 import { createCachedRehypeKatex, createMathRenderCache, type MathRenderCache } from './mathRenderCache'
 import { scheduleParsedContentCommit } from './parsedContentSchedule'
@@ -76,12 +76,17 @@ interface MarkdownBodyProps {
 
 const MarkdownBody: FC<MarkdownBodyProps> = memo(
   ({ blockId, isPausedEmpty, isStreaming, parsedContent, revealEpoch, t, heightFollow }: MarkdownBodyProps) => {
-    const messageContent = useMemo(() => {
+    const processedContent = useMemo(() => {
       if (isPausedEmpty) {
         return t('message.chat.completion.paused')
       }
       return removeSvgEmptyLines(normalizeAttachedBlockMathClose(processLatexBrackets(parsedContent)))
     }, [isPausedEmpty, parsedContent, t])
+
+    // Currency dollars are escaped after every preprocessor and immediately
+    // before parsing, so both streamed and completed content take the same path.
+    // Code, display math, bracket math and real inline formulas stay untouched.
+    const messageContent = useMemo(() => escapeNonMathDollars(processedContent), [processedContent])
 
     const [mathRuntime, setMathRuntime] = useState<MathRuntime | null>(null)
     const mathFailureCountRef = useRef(0)
@@ -105,7 +110,7 @@ const MarkdownBody: FC<MarkdownBodyProps> = memo(
         mathFailureCountRef.current = 0
         lastMathBlockIdRef.current = blockId
       }
-      if (!containsMath(messageContent)) {
+      if (!containsMath(processedContent)) {
         if (mathFailureCountRef.current !== 0) {
           mathFailureCountRef.current = 0
         }

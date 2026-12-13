@@ -504,3 +504,136 @@ describe('Markdown math on-demand (S7.6)', () => {
     expect(secondCachePlugin).not.toBe(firstCachePlugin)
   })
 })
+
+describe('Markdown renders escaped currency dollars and real formulas', () => {
+  const runtime = {
+    remarkMath: fakeRemarkMath as unknown as MathRuntime['remarkMath'],
+    rehypeKatex: fakeRehypeKatex as unknown as MathRuntime['rehypeKatex']
+  } as MathRuntime
+
+  beforeEach(() => {
+    mdCapture.calls.length = 0
+    mdCapture.childrenHistory.length = 0
+    vi.clearAllMocks()
+    loadMathRuntimeMock.mockReset()
+    loadMathRuntimeMock.mockResolvedValue(runtime)
+  })
+
+  const cases = [
+    {
+      label: 'a - wage range becomes literal dollars',
+      input: '芝加哥 2025 年最低工资是 **$16.2/小时**，普通服务员、司机、仓库工基本是 $18-$22/小时。',
+      rendered: '芝加哥 2025 年最低工资是 **\\$16.2/小时**，普通服务员、司机、仓库工基本是 \\$18-\\$22/小时。',
+      loadsMath: false
+    },
+    {
+      label: 'b - prices become literal dollars',
+      input: '一个三明治 $12，再加税 + 小费到手大概 $16。也就是说，**干不到 1 小时活就赚回来了。**',
+      rendered: '一个三明治 \\$12，再加税 + 小费到手大概 \\$16。也就是说，**干不到 1 小时活就赚回来了。**',
+      loadsMath: false
+    },
+    {
+      label: 'c - repeated big mac prices become literal dollars',
+      input: '美国一个巨无霸 $6， 中国一个巨无霸 24 块钱左右。美国花 $6 感觉一样',
+      rendered: '美国一个巨无霸 \\$6， 中国一个巨无霸 24 块钱左右。美国花 \\$6 感觉一样',
+      loadsMath: false
+    },
+    {
+      label: 'd - hourly wage becomes literal dollars',
+      input: '$16 占 1 小时工资，你占 1 小时工资去吃，就是 **30-50 块钱**。',
+      rendered: '\\$16 占 1 小时工资，你占 1 小时工资去吃，就是 **30-50 块钱**。',
+      loadsMath: false
+    },
+    {
+      label: 'e - pythagoras stays a formula',
+      input: '$x^2 + y^2 = z^2$',
+      rendered: '$x^2 + y^2 = z^2$',
+      loadsMath: true
+    },
+    {
+      label: 'e - energy stays a formula',
+      input: '$E = mc^2$',
+      rendered: '$E = mc^2$',
+      loadsMath: true
+    },
+    {
+      label: 'e - greek stays a formula',
+      input: '$\\alpha + \\beta = \\gamma$',
+      rendered: '$\\alpha + \\beta = \\gamma$',
+      loadsMath: true
+    },
+    {
+      label: 'e - integral stays a formula',
+      input: '$f(x) = \\int_0^\\infty e^{-x^2} dx$',
+      rendered: '$f(x) = \\int_0^\\infty e^{-x^2} dx$',
+      loadsMath: true
+    },
+    {
+      label: 'f - sequence formula inside prose',
+      input: '根据公式 $a_n = a_1 + (n-1)d$，可以求出第 n 项。',
+      rendered: '根据公式 $a_n = a_1 + (n-1)d$，可以求出第 n 项。',
+      loadsMath: true
+    },
+    {
+      label: 'g - numeric arithmetic formula',
+      input: '$2 + [1] = 3$',
+      rendered: '$2 + [1] = 3$',
+      loadsMath: true
+    },
+    {
+      label: 'h - mixed line keeps the formula',
+      input: '价格 $5，公式 $x^2$ 结束。',
+      rendered: '价格 \\$5，公式 $x^2$ 结束。',
+      loadsMath: true
+    },
+    {
+      label: 'i - display math untouched',
+      input: '$$x^2$$',
+      rendered: '$$x^2$$',
+      loadsMath: true
+    },
+    {
+      label: 'i - inline code untouched',
+      input: '`$5`',
+      rendered: '`$5`',
+      loadsMath: false
+    },
+    {
+      label: 'i - fenced code untouched',
+      input: '```\\n$x$\\n```',
+      rendered: '```\\n$x$\\n```',
+      loadsMath: false
+    },
+    {
+      label: 'i - already escaped dollar untouched',
+      input: '已转义 \\$5',
+      rendered: '已转义 \\$5',
+      loadsMath: false
+    },
+    {
+      label: 'i - isolated dollar untouched',
+      input: '单个孤立 $5',
+      rendered: '单个孤立 $5',
+      loadsMath: false
+    }
+  ] as const
+
+  it.each(cases)('$label', async ({ input, rendered, loadsMath }) => {
+    render(<Markdown block={makeBlock('b1', input)} />)
+    expect(lastCall().children).toBe(rendered)
+    if (loadsMath) {
+      await waitFor(() => expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(true))
+    } else {
+      expect(loadMathRuntimeMock).not.toHaveBeenCalled()
+      expect(lastCall().rehypePlugins.some(isCachedRehypeKatex)).toBe(false)
+    }
+  })
+
+  it('escapes the same currency text on streaming and completed paths', async () => {
+    const raw = '价格 $5，公式 $x^2$ 结束。'
+    const { rerender } = render(<Markdown block={makeBlock('b1', raw, MessageBlockStatus.STREAMING)} />)
+    expect(lastCall().children).toBe('价格 \\$5，公式 $x^2$ 结束。')
+    rerender(<Markdown block={makeBlock('b1', raw, MessageBlockStatus.SUCCESS)} />)
+    expect(lastCall().children).toBe('价格 \\$5，公式 $x^2$ 结束。')
+  })
+})

@@ -1,6 +1,9 @@
+import remarkMath from 'remark-math'
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
 import { describe, expect, it } from 'vitest'
 
-import { containsMath } from '../containsMath'
+import { containsMath, escapeNonMathDollars, isLikelyInlineMathSpan } from '../containsMath'
 
 describe('containsMath - S7.6 conservative trigger', () => {
   it('does not trigger on ordinary Markdown', () => {
@@ -68,14 +71,17 @@ describe('containsMath - S7.6 conservative trigger', () => {
     expect(containsMath('```\ncode\n```\n$y$')).toBe(true)
   })
 
-  it('may over-trigger but must not under-trigger valid math with surrounding text', () => {
+  it('classifies currency and real math on the same line', () => {
+    // `$5 and $` is prose; the later `$x$` is still a genuine formula.
     expect(containsMath('Price $5 and $x$ math')).toBe(true)
+    expect(escapeNonMathDollars('Price $5 and $x$ math')).toBe('Price \\$5 and $x$ math')
+    expect(containsMath('Price $5 and $x^2$ math')).toBe(true)
     expect(containsMath('a $b$ c')).toBe(true)
   })
 
   it('handles multiline and edge cases', () => {
-    expect(containsMath('line1 $a$\nline2')).toBe(true)
-    expect(containsMath('$$a\nb$$')).toBe(true)
+    expect(containsMath('line1 $a$\\nline2')).toBe(true)
+    expect(containsMath('$$a\\nb$$')).toBe(true)
     expect(containsMath('text without closing $ only')).toBe(false)
     expect(containsMath('$$unclosed display')).toBe(false)
   })
@@ -179,5 +185,198 @@ describe('containsMath - S7.6 conservative trigger', () => {
     expect(containsMath('``$x$``')).toBe(false)
     expect(containsMath('```code $x$``` should not but $y$ outside')).toBe(true)
     expect(containsMath('~~~code $x$~~~ then text')).toBe(false)
+  })
+})
+
+function countMathNodes(text: string, type: 'inlineMath' | 'math'): number {
+  const tree = unified().use(remarkParse).use(remarkMath, { singleDollarTextMath: true }).parse(text)
+  return (JSON.stringify(tree).match(new RegExp(`"type":"${type}"`, 'g')) ?? []).length
+}
+
+describe('currency dollars vs inline math (a-i)', () => {
+  it.each([
+    ['x^2 + y^2 = z^2', true],
+    ['E = mc^2', true],
+    ['\\alpha + \\beta = \\gamma', true],
+    ['f(x) = \\int_0^\\infty e^{-x^2} dx', true],
+    ['a_n = a_1 + (n-1)d', true],
+    ['2 + [1] = 3', true],
+    ['x', true],
+    ['n', true],
+    ['16.2/小时', false],
+    ['5，公式 ', false],
+    ['5', false],
+    ['16.2', false],
+    ['1,234.56', false],
+    ['hello world', false],
+    ['line1\nline2', false],
+    ['bold **text**', false],
+    ['\\text{中文}', true]
+  ] as const)('isLikelyInlineMathSpan(%j) is %s', (span, expected) => {
+    expect(isLikelyInlineMathSpan(span)).toBe(expected)
+  })
+
+  const samples = [
+    {
+      label: 'a - hourly wage with bold and range',
+      input: '芝加哥 2025 年最低工资是 **$16.2/小时**，普通服务员、司机、仓库工基本是 $18-$22/小时。',
+      escaped: '芝加哥 2025 年最低工资是 **\\$16.2/小时**，普通服务员、司机、仓库工基本是 \\$18-\\$22/小时。',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    },
+    {
+      label: 'b - sandwich price and tip',
+      input: '一个三明治 $12，再加税 + 小费到手大概 $16。也就是说，**干不到 1 小时活就赚回来了。**',
+      escaped: '一个三明治 \\$12，再加税 + 小费到手大概 \\$16。也就是说，**干不到 1 小时活就赚回来了。**',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    },
+    {
+      label: 'c - big mac price repeated',
+      input: '美国一个巨无霸 $6， 中国一个巨无霸 24 块钱左右。美国花 $6 感觉一样',
+      escaped: '美国一个巨无霸 \\$6， 中国一个巨无霸 24 块钱左右。美国花 \\$6 感觉一样',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    },
+    {
+      label: 'd - wage at start',
+      input: '$16 占 1 小时工资，你占 1 小时工资去吃，就是 **30-50 块钱**。',
+      escaped: '\\$16 占 1 小时工资，你占 1 小时工资去吃，就是 **30-50 块钱**。',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    },
+    {
+      label: 'd - wage alternate suffix',
+      input: '$16 占 1 小时工资，你占 1 小时工资去吃，就是 **35-50 元**。',
+      escaped: '\\$16 占 1 小时工资，你占 1 小时工资去吃，就是 **35-50 元**。',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    },
+    {
+      label: 'e - pythagoras',
+      input: '$x^2 + y^2 = z^2$',
+      escaped: '$x^2 + y^2 = z^2$',
+      math: true,
+      inlineMath: 1,
+      displayMath: 0
+    },
+    {
+      label: 'e - energy',
+      input: '$E = mc^2$',
+      escaped: '$E = mc^2$',
+      math: true,
+      inlineMath: 1,
+      displayMath: 0
+    },
+    {
+      label: 'e - greek',
+      input: '$\\alpha + \\beta = \\gamma$',
+      escaped: '$\\alpha + \\beta = \\gamma$',
+      math: true,
+      inlineMath: 1,
+      displayMath: 0
+    },
+    {
+      label: 'e - integral',
+      input: '$f(x) = \\int_0^\\infty e^{-x^2} dx$',
+      escaped: '$f(x) = \\int_0^\\infty e^{-x^2} dx$',
+      math: true,
+      inlineMath: 1,
+      displayMath: 0
+    },
+    {
+      label: 'f - arithmetic sequence in prose',
+      input: '根据公式 $a_n = a_1 + (n-1)d$，可以求出第 n 项。',
+      escaped: '根据公式 $a_n = a_1 + (n-1)d$，可以求出第 n 项。',
+      math: true,
+      inlineMath: 1,
+      displayMath: 0
+    },
+    {
+      label: 'g - numeric arithmetic',
+      input: '$2 + [1] = 3$',
+      escaped: '$2 + [1] = 3$',
+      math: true,
+      inlineMath: 1,
+      displayMath: 0
+    },
+    {
+      label: 'h - mixed currency and formula line',
+      input: '价格 $5，公式 $x^2$ 结束。',
+      escaped: '价格 \\$5，公式 $x^2$ 结束。',
+      math: true,
+      inlineMath: 1,
+      displayMath: 0
+    },
+    {
+      label: 'i - display math',
+      input: '$$x^2$$',
+      escaped: '$$x^2$$',
+      math: true,
+      // remark-math represents inline `$$...$$` as an inlineMath node; only
+      // the escaping must leave the delimiter untouched here.
+      inlineMath: 1,
+      displayMath: 0
+    },
+    {
+      label: 'i - inline code',
+      input: '`$5`',
+      escaped: '`$5`',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    },
+    {
+      label: 'i - fenced code',
+      input: '```\\n$x$\\n```',
+      escaped: '```\\n$x$\\n```',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    },
+    {
+      label: 'i - already escaped dollar',
+      input: '已转义 \\$5',
+      escaped: '已转义 \\$5',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    },
+    {
+      label: 'i - isolated dollar',
+      input: '单个孤立 $5',
+      escaped: '单个孤立 $5',
+      math: false,
+      inlineMath: 0,
+      displayMath: 0
+    }
+  ] as const
+
+  it.each(samples)('$label', ({ input, escaped, math, inlineMath, displayMath }) => {
+    expect(containsMath(input)).toBe(math)
+    expect(escapeNonMathDollars(input)).toBe(escaped)
+    expect(countMathNodes(escaped, 'inlineMath')).toBe(inlineMath)
+    expect(countMathNodes(escaped, 'math')).toBe(displayMath)
+  })
+
+  it('is deterministic for streamed prefixes and idempotent', () => {
+    const prefix = '价格 $5，公式 $x^2'
+    const complete = '价格 $5，公式 $x^2$ 结束。'
+    expect(escapeNonMathDollars(prefix)).toBe('价格 \\$5，公式 $x^2')
+    expect(escapeNonMathDollars(complete)).toBe('价格 \\$5，公式 $x^2$ 结束。')
+    expect(escapeNonMathDollars(escapeNonMathDollars(complete))).toBe(escapeNonMathDollars(complete))
+  })
+
+  it('handles long repeated messages linearly', () => {
+    const input = '价格 $5，公式 $x^2$ 结束。'.repeat(500)
+    const escaped = escapeNonMathDollars(input)
+    expect(escaped.length).toBe(input.length + 500)
+    expect(escaped.match(/\\\$5/g)).toHaveLength(500)
+    expect(escaped.match(/\$x\^2\$/g)).toHaveLength(500)
   })
 })
