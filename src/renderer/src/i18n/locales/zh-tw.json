@@ -4227,10 +4227,6 @@
       "title": "訊息字型大小"
     },
     "general": {
-      "attachment_image_preparation": {
-        "label": "自動壓縮上傳圖片",
-        "tooltip": "開啟：圖片加入草稿後即在背景壓縮並準備，傳送時等待準備完成。關閉：選擇附件時不預先上傳、不壓縮，傳送時才上傳原圖。"
-      },
       "auto_check_update": {
         "title": "自動更新"
       },
@@ -4241,6 +4237,10 @@
       "backup": {
         "button": "備份",
         "title": "資料備份與復原"
+      },
+      "disable_image_compression": {
+        "label": "禁用圖片壓縮",
+        "tooltip": "開啟：選擇附件時不預先上傳、不壓縮，傳送時才上傳原圖。關閉：圖片加入草稿後即在背景壓縮並準備，傳送時等待準備完成。"
       },
       "display": {
         "title": "顯示設定"

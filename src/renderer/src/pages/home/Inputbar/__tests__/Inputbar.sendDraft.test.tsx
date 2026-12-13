@@ -43,11 +43,12 @@ const mocks = vi.hoisted(() => {
     // fresh array per render would loop forever.
     stableAssistant,
     // Mutable so one test can flip the attachment setting; the suite runs with
-    // preparation ON (the handover path) unless a test says otherwise.
+    // compression enabled (the default, handover path) unless a test says
+    // otherwise.
     settings: {
       sendMessageShortcut: 'Enter',
       includeHistoryMediaContext: true,
-      attachmentImagePreparation: true,
+      disableImageCompression: false,
       fontSize: 14,
       pasteLongTextAsFile: false,
       pasteLongTextThreshold: 1500,
@@ -189,7 +190,7 @@ vi.mock('@renderer/services/AttachmentPreparation', () => ({
     subscribe: () => () => {},
     release: vi.fn(async () => {}),
     releaseAll: vi.fn(async () => {}),
-    isEnabled: () => mocks.settings.attachmentImagePreparation === true
+    isEnabled: () => mocks.settings.disableImageCompression !== true
   }
 }))
 
@@ -312,7 +313,7 @@ beforeEach(() => {
   mocks.takePreparedForSend.mockClear()
   mocks.thunkSendMessage.mockClear()
   mocks.uploadFiles.mockClear()
-  mocks.settings.attachmentImagePreparation = true
+  mocks.settings.disableImageCompression = false
   mocks.getUserMessage.mockClear()
   mocks.emit.mockClear()
   mocks.selectActiveBranchId.mockClear()
@@ -666,14 +667,15 @@ describe('Inputbar send collapse (accepted handover only)', () => {
 })
 
 /**
- * The attachment setting selects between the two handovers. Off is the original
- * behavior and must stay byte-for-byte observable as such: nothing happens while
- * the file is only attached, and the send uploads it once, unchanged. On runs
- * the draft-time preparation instead, so the send must not upload again.
+ * The attachment setting selects between the two handovers. Opting out is the
+ * original behavior and must stay byte-for-byte observable as such: nothing
+ * happens while the file is only attached, and the send uploads it once,
+ * unchanged. The default (compression enabled) runs the draft-time
+ * preparation instead, so the send must not upload again.
  */
-describe('Inputbar attachment handover — decided by the preparation setting', () => {
-  it('does nothing until the send, then uploads the original bytes once (off)', async () => {
-    mocks.settings.attachmentImagePreparation = false
+describe('Inputbar attachment handover — decided by the compression setting', () => {
+  it('does nothing until the send, then uploads the original bytes once (compression disabled)', async () => {
+    mocks.settings.disableImageCompression = true
     const stored = { id: 'stored-probe', name: 'probe.txt', origin_name: 'probe.txt', ext: '.txt', type: 'document' }
     mocks.uploadFiles.mockImplementationOnce(async () => [stored])
 
@@ -696,13 +698,13 @@ describe('Inputbar attachment handover — decided by the preparation setting', 
     const [uploadedDrafts, uploadOptions] = mocks.uploadFiles.mock.calls[0]
     expect(uploadedDrafts).toHaveLength(1)
     expect(uploadedDrafts[0].id).toBe('probe-file-1')
-    // Compression is off with the switch, so the source bytes are stored as-is.
+    // Compression is disabled with the opt-out on, so the source bytes are stored as-is.
     expect(uploadOptions).toEqual({ preserveOriginalBytes: true })
     // The message carries what the send-time upload returned.
     expect(mocks.getUserMessage.mock.calls[0][0]).toMatchObject({ files: [stored] })
   })
 
-  it('hands over the already-prepared attachments without uploading again (on)', async () => {
+  it('hands over the already-prepared attachments without uploading again (compression enabled)', async () => {
     const { container } = renderInputbar('topic-1')
     const textarea = getTextarea(container)
     fireEvent.change(textarea, { target: { value: 'send with attachment' } })

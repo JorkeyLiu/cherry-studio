@@ -1,16 +1,18 @@
 /**
- * Composer attachment gating: the draft only drives preparation while the
- * "automatically compress uploaded images" switch is on.
+ * Composer attachment gating: the draft drives preparation while automatic
+ * image compression is enabled (the default), and stops as soon as the
+ * disable-image-compression opt-out is on.
  *
  * This suite is about the composer's decision, not about preparation itself
  * (covered by the AttachmentPreparation service tests):
  *
- * - switch off (the default): attaching a file starts nothing — no upload, no
- *   compression, no preparation state — so the send path stays the original one;
- * - switch on: an attached file is prepared immediately, and removing it
- *   releases what was prepared;
- * - switching on with a draft already full prepares it (the call is idempotent),
- *   and switching off releases the prepared copies instead of leaving them.
+ * - default: an attached file is prepared immediately, and removing it
+ *   releases what was prepared; a draft already holding files is prepared too;
+ * - opt-out on: attaching a file starts nothing — no upload, no compression,
+ *   no preparation state — so the send path stays the original one; turning
+ *   the opt-out on with an existing prepared draft releases those copies;
+ * - turning the opt-out back off prepares a draft that was attached while
+ *   compression was disabled (the call is idempotent).
  *
  * The preparation store and the redux store are the mocked seams; the real
  * provider logic and the real file-draft state are under test.
@@ -23,7 +25,7 @@ const mockState = vi.hoisted(() => ({
   prepare: vi.fn(),
   release: vi.fn(async (_ids: string | string[]) => {}),
   releaseAll: vi.fn(async () => {}),
-  enabled: false
+  disabled: false
 }))
 
 vi.mock('@renderer/services/AttachmentPreparation', () => ({
@@ -37,13 +39,13 @@ vi.mock('@renderer/services/AttachmentPreparation', () => ({
 // The provider reads one settings selector; the real slice module is heavy and
 // its contract is covered by the settings store test.
 vi.mock('@renderer/store/settings', () => ({
-  selectAttachmentImagePreparationEnabled: (state: { settings: { attachmentImagePreparation?: boolean } }) =>
-    state.settings.attachmentImagePreparation === true
+  selectDisableImageCompression: (state: { settings: { disableImageCompression?: boolean } }) =>
+    state.settings.disableImageCompression === true
 }))
 
 vi.mock('@renderer/store', () => ({
   useAppSelector: (selector: (state: unknown) => unknown) =>
-    selector({ settings: { attachmentImagePreparation: mockState.enabled } })
+    selector({ settings: { disableImageCompression: mockState.disabled } })
 }))
 
 const { InputbarToolsProvider, useInputbarTools } = await import('../context/InputbarToolsProvider')
@@ -90,24 +92,21 @@ beforeEach(() => {
   mockState.prepare.mockClear()
   mockState.release.mockClear()
   mockState.releaseAll.mockClear()
-  mockState.enabled = false
+  mockState.disabled = false
 })
 
-describe('composer attachment gating — switch off (default)', () => {
-  it('starts nothing when a file is attached', () => {
+describe('composer attachment gating — compression enabled (default)', () => {
+  it('prepares an attached file immediately', () => {
     renderProvider()
 
     fireEvent.click(screen.getByTestId('add-a'))
 
     expect(screen.getByTestId('draft-count')).toHaveTextContent('1')
-    // No early upload and no compression: the send path owns the file.
-    expect(mockState.prepare).not.toHaveBeenCalled()
-    // Nothing had been prepared, so turning things off has nothing to release.
-    expect(mockState.release).not.toHaveBeenCalled()
+    expect(mockState.prepare).toHaveBeenCalledTimes(1)
+    expect(mockState.prepare.mock.calls[0][0].map((entry: FileMetadata) => entry.id)).toEqual(['a'])
   })
 
-  it('does not prepare a draft that already holds files', () => {
-    mockState.enabled = false
+  it('prepares a draft that already holds files', () => {
     render(
       <InputbarToolsProvider
         initialState={{ files: [file('a')] }}
@@ -116,22 +115,7 @@ describe('composer attachment gating — switch off (default)', () => {
       </InputbarToolsProvider>
     )
 
-    expect(mockState.prepare).not.toHaveBeenCalled()
-  })
-})
-
-describe('composer attachment gating — switch on', () => {
-  beforeEach(() => {
-    mockState.enabled = true
-  })
-
-  it('prepares an attached file immediately', () => {
-    renderProvider()
-
-    fireEvent.click(screen.getByTestId('add-a'))
-
     expect(mockState.prepare).toHaveBeenCalledTimes(1)
-    expect(mockState.prepare.mock.calls[0][0].map((entry: FileMetadata) => entry.id)).toEqual(['a'])
   })
 
   it('releases what was prepared when the attachment is removed', () => {
@@ -142,38 +126,47 @@ describe('composer attachment gating — switch on', () => {
 
     expect(mockState.release).toHaveBeenCalledTimes(1)
     expect(mockState.release.mock.calls[0][0]).toEqual(['a'])
-    // Removal is not the toggle: the composer keeps preparing future files.
+    // Removal is not the opt-out: the composer keeps preparing future files.
     expect(mockState.releaseAll).not.toHaveBeenCalled()
   })
+})
 
-  it('prepares a draft that was attached before the switch was turned on', () => {
-    mockState.enabled = false
-    const view = renderProvider()
+describe('composer attachment gating — compression disabled (opt-out on)', () => {
+  beforeEach(() => {
+    mockState.disabled = true
+  })
+
+  it('starts nothing when a file is attached', () => {
+    renderProvider()
+
     fireEvent.click(screen.getByTestId('add-a'))
-    expect(mockState.prepare).not.toHaveBeenCalled()
 
-    // The setting is turned on with the draft unchanged.
-    mockState.enabled = true
-    view.rerender(
-      <InputbarToolsProvider actions={{ resizeTextArea: vi.fn(), addNewTopic: vi.fn(), onTextChange: vi.fn() }}>
+    expect(screen.getByTestId('draft-count')).toHaveTextContent('1')
+    // No early upload and no compression: the send path owns the file.
+    expect(mockState.prepare).not.toHaveBeenCalled()
+    expect(mockState.release).not.toHaveBeenCalled()
+  })
+
+  it('does not prepare a draft that already holds files', () => {
+    render(
+      <InputbarToolsProvider
+        initialState={{ files: [file('a')] }}
+        actions={{ resizeTextArea: vi.fn(), addNewTopic: vi.fn(), onTextChange: vi.fn() }}>
         <Probe />
       </InputbarToolsProvider>
     )
 
-    expect(mockState.prepare).toHaveBeenCalledTimes(1)
-    expect(mockState.prepare.mock.calls[0][0].map((entry: FileMetadata) => entry.id)).toEqual(['a'])
+    expect(mockState.prepare).not.toHaveBeenCalled()
   })
-})
 
-describe('composer attachment gating — switching the setting off', () => {
-  it('releases everything prepared for the draft', () => {
-    mockState.enabled = true
+  it('releases everything prepared when the opt-out is turned on', () => {
+    mockState.disabled = false
     const view = renderProvider()
     fireEvent.click(screen.getByTestId('add-a'))
     expect(mockState.prepare).toHaveBeenCalledTimes(1)
     mockState.releaseAll.mockClear()
 
-    mockState.enabled = false
+    mockState.disabled = true
     view.rerender(
       <InputbarToolsProvider actions={{ resizeTextArea: vi.fn(), addNewTopic: vi.fn(), onTextChange: vi.fn() }}>
         <Probe />
@@ -183,7 +176,27 @@ describe('composer attachment gating — switching the setting off', () => {
     // The draft keeps its attachment; only the prepared copies are dropped.
     expect(screen.getByTestId('draft-count')).toHaveTextContent('1')
     expect(mockState.releaseAll).toHaveBeenCalledTimes(1)
-    // Nothing new is prepared while the switch is off.
+    // Nothing new is prepared while compression is disabled.
     expect(mockState.prepare).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('composer attachment gating — turning compression back on', () => {
+  it('prepares a draft that was attached while compression was disabled', () => {
+    mockState.disabled = true
+    const view = renderProvider()
+    fireEvent.click(screen.getByTestId('add-a'))
+    expect(mockState.prepare).not.toHaveBeenCalled()
+
+    // The opt-out is turned off with the draft unchanged.
+    mockState.disabled = false
+    view.rerender(
+      <InputbarToolsProvider actions={{ resizeTextArea: vi.fn(), addNewTopic: vi.fn(), onTextChange: vi.fn() }}>
+        <Probe />
+      </InputbarToolsProvider>
+    )
+
+    expect(mockState.prepare).toHaveBeenCalledTimes(1)
+    expect(mockState.prepare.mock.calls[0][0].map((entry: FileMetadata) => entry.id)).toEqual(['a'])
   })
 })
