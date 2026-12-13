@@ -4227,10 +4227,6 @@
       "title": "Message font size"
     },
     "general": {
-      "attachment_image_preparation": {
-        "label": "Automatically Compress Uploaded Images",
-        "tooltip": "On: an image is compressed and prepared in the background as soon as you attach it, and sending waits for that work to finish. Off: nothing happens when you attach a file — no early upload, no compression — and the source file is uploaded when you send."
-      },
       "auto_check_update": {
         "title": "Auto Update"
       },
@@ -4241,6 +4237,10 @@
       "backup": {
         "button": "Backup",
         "title": "Data Backup and Recovery"
+      },
+      "disable_image_compression": {
+        "label": "Disable Image Compression",
+        "tooltip": "On: nothing happens when you attach a file — no early upload, no compression — and the source file is uploaded when you send. Off: an image is compressed and prepared in the background as soon as you attach it, and sending waits for that work to finish."
       },
       "display": {
         "title": "Display Settings"

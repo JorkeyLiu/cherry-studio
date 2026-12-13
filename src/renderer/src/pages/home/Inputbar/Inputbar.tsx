@@ -62,8 +62,8 @@ interface Props {
 }
 
 /**
- * Upload options for the send path taken when attachment preparation is off:
- * the source bytes are stored verbatim, so turning compression off really means
+ * Upload options for the send path taken when compression is disabled:
+ * the source bytes are stored verbatim, so disabling compression really means
  * no compression.
  */
 const PRESERVE_ORIGINAL_BYTES: FileUploadOptions = { preserveOriginalBytes: true }
@@ -150,8 +150,8 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   const { assistant, addTopic, model, setModel, updateAssistant, updateAssistantSettings } = useAssistant(
     initialAssistant.id
   )
-  const { sendMessageShortcut, includeHistoryMediaContext, attachmentImagePreparation } = useSettings()
-  const preparationEnabled = attachmentImagePreparation === true
+  const { sendMessageShortcut, includeHistoryMediaContext, disableImageCompression } = useSettings()
+  const preparationEnabled = !disableImageCompression
   // Send route is captured synchronously inside sendMessage via the store
   // (never a render-time selector value), so rate-limit and thunk share one pin.
 
@@ -278,13 +278,14 @@ const InputbarInner: FC<InputbarInnerProps> = ({
         }
         logger.info('Starting to send message')
         // Attachments have two handovers, decided by the setting:
-        // - on:  they were prepared as soon as they entered the draft, so the
-        //        send only collects the result — no upload, no re-encode, no
-        //        duplicate work. In-flight work is awaited, and an attachment
-        //        whose preparation failed is never part of the outgoing message;
-        // - off: nothing happened before this point, exactly like the original
-        //        behavior. The upload runs here, once, and stores the source
-        //        bytes verbatim (no compression).
+        // - default (compression enabled): they were prepared as soon as they
+        //   entered the draft, so the send only collects the result — no upload,
+        //   no re-encode, no duplicate work. In-flight work is awaited, and an
+        //   attachment whose preparation failed is never part of the outgoing
+        //   message;
+        // - compression disabled: nothing happened before this point, exactly
+        //   like the original behavior. The upload runs here, once, and stores
+        //   the source bytes verbatim (no compression).
         const prepared: PreparedAttachments = preparationEnabled
           ? await attachmentPreparation.takePreparedForSend(sendFilesSnapshot)
           : {

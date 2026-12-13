@@ -1,17 +1,24 @@
 /**
- * The composer's automatic image preparation is a user-visible opt-in.
+ * The image-compression opt-out is user-visible: OFF (default) keeps automatic
+ * compression; ON preserves the original bytes at send time.
  *
- * The switch must render the persisted value (default off) and dispatch the
- * setting both ways, because the composer's behavior — nothing on attach vs.
- * prepare on attach — is read from that same setting.
+ * The switch must render the persisted value and dispatch the setting both
+ * ways, because the composer reads that same setting to decide whether an
+ * attached file is prepared early or uploaded unchanged at send time. The
+ * label must come from i18n with the inverted opt-out wording in every locale.
  */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const { dispatchSpy, setAttachmentImagePreparationSpy, settingsState } = vi.hoisted(() => ({
+
+import enUs from '../../../i18n/locales/en-us.json'
+import zhCn from '../../../i18n/locales/zh-cn.json'
+import zhTw from '../../../i18n/locales/zh-tw.json'
+
+const { dispatchSpy, setDisableImageCompressionSpy, settingsState } = vi.hoisted(() => ({
   dispatchSpy: vi.fn(),
-  setAttachmentImagePreparationSpy: vi.fn((value: boolean) => ({
-    type: 'settings/setAttachmentImagePreparation',
+  setDisableImageCompressionSpy: vi.fn((value: boolean) => ({
+    type: 'settings/setDisableImageCompression',
     payload: value
   })),
   settingsState: {
@@ -27,7 +34,7 @@ const { dispatchSpy, setAttachmentImagePreparationSpy, settingsState } = vi.hois
     proxyMode: 'system',
     enableDataCollection: false,
     enableSpellCheck: true,
-    attachmentImagePreparation: false,
+    disableImageCompression: false,
     disableHardwareAcceleration: false,
     setDisableHardwareAcceleration: vi.fn(),
     notificationSettings: { assistant: false, backup: false, knowledge: false }
@@ -59,7 +66,7 @@ vi.mock('@renderer/hooks/useTimer', () => ({ useTimer: () => ({ setTimeoutTimer:
 vi.mock('@renderer/i18n', () => ({ default: { language: 'en-US', changeLanguage: vi.fn() } }))
 vi.mock('@renderer/store', () => ({ useAppDispatch: () => dispatchSpy }))
 vi.mock('@renderer/store/settings', () => ({
-  setAttachmentImagePreparation: setAttachmentImagePreparationSpy,
+  setDisableImageCompression: setDisableImageCompressionSpy,
   setEnableDataCollection: vi.fn(),
   setEnableSpellCheck: vi.fn(),
   setLanguage: vi.fn(),
@@ -84,48 +91,59 @@ vi.mock('react-redux', () => ({
 
 import GeneralSettings from '../GeneralSettings'
 
-describe('GeneralSettings — automatic image preparation switch', () => {
+describe('GeneralSettings — disable image compression switch', () => {
   beforeEach(() => {
     dispatchSpy.mockClear()
-    setAttachmentImagePreparationSpy.mockClear()
-    settingsState.attachmentImagePreparation = false
+    setDisableImageCompressionSpy.mockClear()
+    settingsState.disableImageCompression = false
   })
 
   afterEach(() => {
     cleanup()
   })
 
-  it('renders off when the persisted setting is off', () => {
+  it('renders unchecked when compression is enabled (the default)', () => {
     render(<GeneralSettings />)
 
-    expect(screen.getByTestId('attachment-image-preparation-switch')).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByTestId('disable-image-compression-switch')).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('renders on when the persisted setting is on', () => {
-    settingsState.attachmentImagePreparation = true
+  it('renders checked when compression is disabled', () => {
+    settingsState.disableImageCompression = true
 
     render(<GeneralSettings />)
 
-    expect(screen.getByTestId('attachment-image-preparation-switch')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('disable-image-compression-switch')).toHaveAttribute('aria-checked', 'true')
   })
 
-  it('dispatches the setting on when the user turns it on', () => {
+  it('binds the switch label to the i18n opt-out key', () => {
     render(<GeneralSettings />)
 
-    fireEvent.click(screen.getByTestId('attachment-image-preparation-switch'))
-
-    expect(setAttachmentImagePreparationSpy).toHaveBeenCalledWith(true)
-    expect(dispatchSpy).toHaveBeenCalledWith({ type: 'settings/setAttachmentImagePreparation', payload: true })
+    expect(screen.getByText('settings.general.disable_image_compression.label')).toBeInTheDocument()
   })
 
-  it('dispatches the setting off when the user turns it off again', () => {
-    settingsState.attachmentImagePreparation = true
+  it('uses the opt-out wording in every locale', () => {
+    const locales = [enUs, zhCn, zhTw].map((locale) => locale.settings.general.disable_image_compression.label)
+    expect(locales).toEqual(['Disable Image Compression', '禁用图片压缩', '禁用圖片壓縮'])
+  })
+
+  it('dispatches the opt-out on when the user turns the switch on', () => {
+    render(<GeneralSettings />)
+
+    fireEvent.click(screen.getByTestId('disable-image-compression-switch'))
+
+    expect(setDisableImageCompressionSpy).toHaveBeenCalledWith(true)
+    expect(dispatchSpy).toHaveBeenCalledWith({ type: 'settings/setDisableImageCompression', payload: true })
+  })
+
+  it('dispatches the opt-out off when the user turns the switch off again', () => {
+    settingsState.disableImageCompression = true
 
     render(<GeneralSettings />)
 
-    fireEvent.click(screen.getByTestId('attachment-image-preparation-switch'))
+    fireEvent.click(screen.getByTestId('disable-image-compression-switch'))
 
-    expect(setAttachmentImagePreparationSpy).toHaveBeenCalledWith(false)
-    expect(dispatchSpy).toHaveBeenCalledWith({ type: 'settings/setAttachmentImagePreparation', payload: false })
+    expect(setDisableImageCompressionSpy).toHaveBeenCalledWith(false)
+    expect(dispatchSpy).toHaveBeenCalledWith({ type: 'settings/setDisableImageCompression', payload: false })
   })
 })

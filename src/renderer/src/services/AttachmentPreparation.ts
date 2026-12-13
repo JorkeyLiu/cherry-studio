@@ -67,10 +67,11 @@ export interface PreparedAttachments {
  * draft: the composer asks for it while the user is still writing, and the send
  * only collects the result.
  *
- * Preparation is opt-in through the `attachmentImagePreparation` setting. When
- * it is off nothing here starts: no caller prepares, the composer keeps the
- * source bytes, and the send runs the upload boundary inline exactly as before
- * (with `preserveOriginalBytes`, so "off" really means no compression either).
+ * Preparation is on by default and opted out through the
+ * `disableImageCompression` setting. When it is on nothing here starts: no
+ * caller prepares, the composer keeps the source bytes, and the send runs the
+ * upload boundary inline exactly as before (with `preserveOriginalBytes`, so
+ * disabling compression really means no compression either).
  *
  * The invariants this type keeps:
  *

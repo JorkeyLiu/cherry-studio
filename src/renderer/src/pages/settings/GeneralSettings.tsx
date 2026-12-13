@@ -10,7 +10,7 @@ import i18n from '@renderer/i18n'
 import type { RootState } from '@renderer/store'
 import { useAppDispatch } from '@renderer/store'
 import {
-  setAttachmentImagePreparation,
+  setDisableImageCompression,
   setEnableDataCollection,
   setEnableSpellCheck,
   setLanguage,
@@ -66,7 +66,7 @@ const GeneralSettings: FC = () => {
     proxyMode: storeProxyMode,
     enableDataCollection,
     enableSpellCheck,
-    attachmentImagePreparation,
+    disableImageCompression,
     disableHardwareAcceleration,
     setDisableHardwareAcceleration
   } = useSettings()
@@ -287,13 +287,13 @@ const GeneralSettings: FC = () => {
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <span>{t('settings.general.attachment_image_preparation.label')}</span>
-            <InfoTooltip title={t('settings.general.attachment_image_preparation.tooltip')} />
+            <span>{t('settings.general.disable_image_compression.label')}</span>
+            <InfoTooltip title={t('settings.general.disable_image_compression.tooltip')} />
           </SettingRowTitle>
           <Switch
-            checked={attachmentImagePreparation === true}
-            onChange={(checked) => dispatch(setAttachmentImagePreparation(checked))}
-            data-testid="attachment-image-preparation-switch"
+            checked={disableImageCompression === true}
+            onChange={(checked) => dispatch(setDisableImageCompression(checked))}
+            data-testid="disable-image-compression-switch"
           />
         </SettingRow>
         <SettingDivider />

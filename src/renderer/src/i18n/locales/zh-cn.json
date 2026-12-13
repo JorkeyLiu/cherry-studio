@@ -4227,10 +4227,6 @@
       "title": "消息字体大小"
     },
     "general": {
-      "attachment_image_preparation": {
-        "label": "自动压缩上传图片",
-        "tooltip": "开启：图片加入草稿后即在后台压缩并准备，发送时等待准备完成。关闭：选择附件时不预上传、不压缩，发送时才上传原图。"
-      },
       "auto_check_update": {
         "title": "自动更新"
       },
@@ -4241,6 +4237,10 @@
       "backup": {
         "button": "备份",
         "title": "数据备份与恢复"
+      },
+      "disable_image_compression": {
+        "label": "禁用图片压缩",
+        "tooltip": "开启：选择附件时不预上传、不压缩，发送时才上传原图。关闭：图片加入草稿后即在后台压缩并准备，发送时等待准备完成。"
       },
       "display": {
         "title": "显示设置"
