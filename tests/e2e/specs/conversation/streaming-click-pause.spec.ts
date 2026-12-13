@@ -977,15 +977,39 @@ test.describe('Streaming click-to-pause follow', () => {
     expect(await readDistBottom(page), 'right-click must not pause follow').toBeLessThanOrEqual(BOTTOM_TOL)
 
     // ── Other-route clicks never disturb this route's follow. ──
+    // ADR §5/§6: switching routes opens a bounded restore transaction. Its
+    // positioning frame still carries the outgoing route's scrollTop while
+    // A's live reply grows; A's saved bottom intent outranks its row anchor
+    // (VIEWPORT-5 / I-4) and is resolved to the physical bottom only at stable
+    // completion. Sampling the intermediate frame would not be a follow claim.
+    // Waiting for that completion keeps this an isolation check: an inert press
+    // that paused or took over A would restore a row anchor and fail here, and
+    // the live block must keep growing across the detour (ADR §8).
+    const lenBeforeDetour = (await streamBlockState(page, blockA))?.length ?? 0
     await activateTopic(page, inertTopicId)
     const inertPoint = await findReadingPoint(page)
     expect(inertPoint, 'visible reading point on the inert route must exist').not.toBeNull()
     await page.mouse.click(inertPoint!.x, inertPoint!.y)
     await page.waitForTimeout(400)
     await activateTopic(page, topicA)
+    await page.waitForFunction(
+      ({ topicId, tol }: { topicId: string; tol: number }) => {
+        const el = document.getElementById('messages') as HTMLElement | null
+        if (!el || el.getAttribute('data-viewport-phase') === 'positioning') return false
+        if (el.scrollHeight - el.clientHeight - el.scrollTop > tol) return false
+        const saved = (window as any).keyv?.get(`scroll:topic-${topicId}::main`)
+        return saved?.isAtBottom === true && !saved?.messageId
+      },
+      { topicId: topicA, tol: BOTTOM_TOL },
+      { timeout: 15000 }
+    )
     const stillStreamingA = await findStreamingBlockId(page)
     expect(stillStreamingA, 'stream A must still be active after the other-route detour').not.toBeNull()
     blockA = stillStreamingA as string
+    expect(
+      (await streamBlockState(page, blockA))?.length ?? 0,
+      'inert-route press must not pause or take over stream A'
+    ).toBeGreaterThan(lenBeforeDetour)
     expect(await readDistBottom(page), 'other-route clicks must not disturb follow').toBeLessThanOrEqual(BOTTOM_TOL)
 
     // Stream A completes normally (no pause was ever engaged).
