@@ -10,14 +10,15 @@ const scrollTopByRoute = new Map<SettingsCategoryRoute, number>()
 let lastCategoryRoute: SettingsCategoryRoute | null = null
 
 /**
- * Collapses a settings pathname to its main category route:
- * `/settings/general/display` and `/settings/general` share one category, and
- * one-off query/state detail is never part of the key.
+ * Canonical renderer-session location: the full settings pathname (query and
+ * router state excluded), with trailing slashes normalized. Sections such as
+ * `/settings/data/webdav` are distinct locations from their category root,
+ * so both the last route and each scroll offset are remembered per section.
  */
 export const toSettingsCategoryRoute = (pathname: string): SettingsCategoryRoute | null => {
-  const [root, category] = pathname.split('/').filter(Boolean)
-  if (root !== 'settings' || !category) return null
-  return `/settings/${category}`
+  const parts = pathname.split('/').filter(Boolean)
+  if (parts[0] !== 'settings' || !parts[1]) return null
+  return `/settings/${parts.slice(1).join('/')}`
 }
 
 export const rememberSettingsCategoryRoute = (route: SettingsCategoryRoute): void => {

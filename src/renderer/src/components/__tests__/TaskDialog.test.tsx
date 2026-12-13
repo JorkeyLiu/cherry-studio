@@ -1,5 +1,6 @@
 import AddProviderPopup from '@renderer/pages/settings/ProviderSettings/AddProviderPopup'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useEffect, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TaskDialog } from '../TaskDialog'
@@ -440,5 +441,78 @@ describe('TaskDialog — centered in-app modal task shell', () => {
     expect(document.activeElement).not.toBe(draft)
 
     TopView.clear()
+  })
+  // ---- Keep-alive variant (Settings pilot) -------------------------------
+  // Same shell, but the host keeps it mounted: Activity stops child effects and
+  // preserves DOM/state while `open` is false.
+
+  const StatefulChild = ({ onEffect, onCleanup }: { onEffect: () => void; onCleanup: () => void }) => {
+    const [value, setValue] = useState('')
+    useEffect(() => {
+      onEffect()
+      return onCleanup
+    }, [onEffect, onCleanup])
+    return <input data-testid="kept-input" value={value} onChange={(e) => setValue(e.target.value)} />
+  }
+
+  it('keeps child state and DOM across hide, but cleans up and re-runs its effects', async () => {
+    const onEffect = vi.fn()
+    const onCleanup = vi.fn()
+    const shell = (open: boolean) => (
+      <div>
+        <textarea data-testid="chat-draft" defaultValue="" />
+        <TaskDialog keepAlive open={open} title="Settings" width={1000} onClose={() => undefined}>
+          <StatefulChild onEffect={onEffect} onCleanup={onCleanup} />
+        </TaskDialog>
+      </div>
+    )
+    const { rerender } = render(shell(false))
+    const draft = screen.getByTestId('chat-draft') as HTMLTextAreaElement
+    draft.focus()
+
+    rerender(shell(true))
+    const input = await screen.findByTestId('kept-input')
+    fireEvent.change(input, { target: { value: 'kept-value' } })
+    expect(onEffect).toHaveBeenCalledTimes(1)
+    expect(onCleanup).not.toHaveBeenCalled()
+
+    rerender(shell(false))
+    await waitFor(() => expect(screen.getByTestId('kept-input')).not.toBeVisible())
+    expect(screen.getByTestId('kept-input')).toBe(input)
+    expect(input).toHaveValue('kept-value')
+    await waitFor(() => expect(onCleanup).toHaveBeenCalledTimes(1))
+    // Handback is driven by the open edge, not by an unmount.
+    await waitFor(() => expect(document.activeElement).toBe(draft))
+
+    rerender(shell(true))
+    await waitFor(() => expect(screen.getByTestId('kept-input')).toBeVisible())
+    await waitFor(() => expect(onEffect).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('kept-input')).toBe(input)
+    expect(screen.getByTestId('kept-input')).toHaveValue('kept-value')
+  })
+
+  it('leaves no hidden focus trap behind when the keep-alive dialog closes', async () => {
+    const shell = (open: boolean) => (
+      <div>
+        <textarea data-testid="chat-draft" defaultValue="" />
+        <TaskDialog keepAlive open={open} title="Settings" width={1000} onClose={() => undefined}>
+          <button data-testid="kept-button">inside</button>
+        </TaskDialog>
+      </div>
+    )
+    const { rerender } = render(shell(false))
+    const draft = screen.getByTestId('chat-draft') as HTMLTextAreaElement
+    draft.focus()
+    rerender(shell(true))
+    const button = await screen.findByTestId('kept-button')
+    button.focus()
+    expect(document.activeElement).toBe(button)
+
+    rerender(shell(false))
+    await waitFor(() => expect(button).not.toBeVisible())
+    await waitFor(() => expect(document.activeElement).toBe(draft))
+    // Tab from the restored owner stays in the chat surface.
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', keyCode: 9 })
+    expect(document.activeElement).toBe(draft)
   })
 })

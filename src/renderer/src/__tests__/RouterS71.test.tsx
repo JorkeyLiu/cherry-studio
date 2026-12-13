@@ -184,10 +184,11 @@ describe('Chat-only base — Home eager and always visible, tasks as modal dialo
     fireEvent.click(screen.getByTestId('go-settings'))
     expect(await screen.findByTestId('settings-page')).toBeInTheDocument()
 
-    // Backdrop-driven close (unmount, no leave-motion restore): the chat
-    // composer gets its focus back instead of leaving it on body.
+    // Backdrop-driven close (unmount for management tasks; for the resident
+    // settings host the dialog stays mounted but hidden). The chat composer
+    // gets its focus back instead of leaving it on body.
     dismissByBackdrop()
-    await waitFor(() => expect(screen.queryByTestId('task-dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('task-dialog')).not.toBeVisible())
     expect(currentPath).toBe('/')
     await waitFor(() => expect(document.activeElement).toBe(draft))
   })

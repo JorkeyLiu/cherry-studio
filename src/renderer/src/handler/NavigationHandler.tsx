@@ -1,3 +1,4 @@
+import { getLastSettingsCategoryRoute } from '@renderer/pages/settings/settingsSessionMemory'
 import { cleanupOrphanFiles } from '@renderer/services/OrphanCleanupService'
 import { useAppSelector } from '@renderer/store'
 import { IpcChannel } from '@shared/IpcChannel'
@@ -18,7 +19,9 @@ const NavigationHandler: React.FC = () => {
       if (location.pathname.startsWith('/settings')) {
         return
       }
-      navigate('/settings/provider')
+      // Generic entry: reopen the last visited settings section, not a fixed
+      // provider path. Command/error deep links keep their own explicit paths.
+      navigate(getLastSettingsCategoryRoute() ?? '/settings/provider')
     },
     {
       splitKey: '!',

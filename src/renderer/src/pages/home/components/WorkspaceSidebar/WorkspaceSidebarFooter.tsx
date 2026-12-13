@@ -8,6 +8,7 @@ import { useFullscreen } from '@renderer/hooks/useFullscreen'
 import { modelGenerating } from '@renderer/hooks/useRuntime'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { getSidebarIconLabel, getThemeModeLabel } from '@renderer/i18n/label'
+import { getLastSettingsCategoryRoute } from '@renderer/pages/settings/settingsSessionMemory'
 import { ThemeMode } from '@renderer/types'
 import { isEmoji } from '@renderer/utils'
 import { Avatar, Tooltip } from 'antd'
@@ -62,7 +63,9 @@ const WorkspaceSidebarFooter: FC = () => {
             <StyledLink
               data-testid="sidebar-nav-settings"
               onClick={async () => {
-                await to('/settings/provider')
+                // Generic entry: reopen at the last visited settings section
+                // (full path), falling back to the model-service page.
+                await to(getLastSettingsCategoryRoute() ?? '/settings/provider')
               }}>
               <Icon theme={theme} className={pathname.startsWith('/settings') ? 'active' : ''}>
                 <Settings size={16} className="icon" />

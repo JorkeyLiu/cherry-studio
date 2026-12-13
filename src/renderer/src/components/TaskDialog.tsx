@@ -1,6 +1,6 @@
 import { Modal } from 'antd'
 import type { FC, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { Activity, useEffect, useRef, useState } from 'react'
 
 import { getTopViewLayerCount, popTopViewLayer, subscribeTopViewLayerCount } from './TopView/layers'
 
@@ -20,7 +20,9 @@ const restoreFocusOwner = (owner: HTMLElement | null) => {
   // closes, and the task itself (not Chat) gets it back afterwards.
   if (getTopViewLayerCount() > 0) return
   const active = document.activeElement
-  if (active && active !== document.body && active.isConnected) return
+  // A keep-alive dialog stays in the DOM while hidden: focus left inside its
+  // portal is not a genuine outside owner and must not block the handback.
+  if (active && active !== document.body && active.isConnected && !active.closest('[data-testid="task-dialog"]')) return
   try {
     owner.focus({ preventScroll: true })
   } catch {
@@ -41,6 +43,14 @@ interface TaskDialogProps {
   onClose: () => void
   /** Task width bucket. Settings uses a narrower dialog than management pages. */
   width: number
+  /**
+   * Keep-alive pilot (Settings only): the shell stays mounted across closes and
+   * its children live inside an Activity boundary, so state/DOM survive while
+   * effects stop. Files/Knowledge keep the route-mount (destroyOnHidden) path.
+   */
+  keepAlive?: boolean
+  /** Visible state of the keep-alive shell; drives Activity and Modal together. */
+  open?: boolean
 }
 
 const TASK_DIALOG_MAX_HEIGHT = 'min(760px, calc(100dvh - 48px))'
@@ -93,9 +103,19 @@ const TASK_DIALOG_MAX_HEIGHT = 'min(760px, calc(100dvh - 48px))'
  *   skipped when the owner is gone, when a nested popup owns focus, and when
  *   another task dialog already took over (task-to-task switch). With no
  *   genuine owner before opening (mouse on a non-focusable control), nothing
- *   is forced.
+ *   is forced. The keep-alive variant (Settings pilot) has no unmount edge: the
+ *   same owner handback runs when `open` drops to false; focus left inside the
+ *   still-mounted portal is not treated as a live outside owner.
  */
-export const TaskDialog: FC<TaskDialogProps> = ({ title, children, onClose, width }) => {
+const TaskDialogShell: FC<TaskDialogProps & { getContainer?: () => HTMLElement }> = ({
+  title,
+  children,
+  onClose,
+  width,
+  keepAlive = false,
+  open = true,
+  getContainer
+}) => {
   const [nestedOpen, setNestedOpen] = useState(() => getTopViewLayerCount() > 0)
   const seamRef = useRef<HTMLDivElement | null>(null)
 
@@ -116,17 +136,19 @@ export const TaskDialog: FC<TaskDialogProps> = ({ title, children, onClose, widt
 
   useEffect(() => subscribeTopViewLayerCount((count) => setNestedOpen(count > 0)), [])
 
-  // Route-driven close: restore ownership once the unmounted portal is gone.
+  // Route-driven close (non-keep-alive), or the visible→hidden edge of a
+  // keep-alive shell: restore ownership once the dialog stops owning focus.
   // Deferred by a microtask so the same commit's task-route switch (if any) has
   // mounted its dialog first — `liveTaskDialogs` then keeps focus on the task.
   useEffect(() => {
+    if (keepAlive && !open) return
     liveTaskDialogs += 1
     return () => {
       liveTaskDialogs -= 1
       const owner = focusOwner.current ?? null
       queueMicrotask(() => restoreFocusOwner(owner))
     }
-  }, [])
+  }, [keepAlive, open])
 
   // No visible header means no `title` prop for rc-dialog to build
   // `aria-labelledby` from, so the accessible name travels to the single native
@@ -166,13 +188,15 @@ export const TaskDialog: FC<TaskDialogProps> = ({ title, children, onClose, widt
     <Modal
       centered
       closable={false}
-      destroyOnHidden
+      destroyOnHidden={!keepAlive}
       footer={null}
-      keyboard={!nestedOpen}
+      forceRender={keepAlive}
+      getContainer={getContainer}
+      keyboard={keepAlive ? open && !nestedOpen : !nestedOpen}
       mask
       maskClosable
       onCancel={handleCancel}
-      open
+      open={keepAlive ? true : open}
       width={width}
       modalRender={(node) => (
         <div ref={seamRef} data-testid="task-dialog" onKeyDown={handleNestedEscape} style={{ display: 'contents' }}>
@@ -202,6 +226,35 @@ export const TaskDialog: FC<TaskDialogProps> = ({ title, children, onClose, widt
       }}>
       {children}
     </Modal>
+  )
+}
+
+// Keep-alive boundary sits OUTSIDE the dialog: a Modal that merely goes
+// open=false keeps its portal DOM but does not re-render its children, so an
+// Activity inside the Modal never receives the hidden mode and its effects
+// keep running. The portal is redirected INTO the Activity's own host div, so
+// hiding that div also hides the dialog and preserves its DOM. The container
+// is held in state (not in the ref callback itself): hiding an Activity
+// detaches refs, and a ref-driven state reset would unmount the shell.
+const KeepAliveDialog: FC<TaskDialogProps> = (props) => {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const [container, setContainer] = useState<HTMLDivElement | null>(null)
+  useEffect(() => {
+    setContainer(containerRef.current)
+  }, [])
+  return (
+    <div ref={containerRef} data-settings-activity="" style={{ display: 'contents' }}>
+      {container ? <TaskDialogShell {...props} getContainer={() => container} /> : null}
+    </div>
+  )
+}
+
+export const TaskDialog: FC<TaskDialogProps> = (props) => {
+  if (!props.keepAlive) return <TaskDialogShell {...props} />
+  return (
+    <Activity mode={props.open ? 'visible' : 'hidden'}>
+      <KeepAliveDialog {...props} />
+    </Activity>
   )
 }
 

@@ -2,8 +2,9 @@ import Scrollbar from '@renderer/components/Scrollbar'
 import { Divider as AntDivider } from 'antd'
 import { Cloud, Command, HardDrive, Info, Package, Server, Settings2 } from 'lucide-react'
 import type { FC } from 'react'
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { Location } from 'react-router-dom'
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import styled from 'styled-components'
 
@@ -24,29 +25,90 @@ import ShortcutSettings from './ShortcutSettings'
 import { ApiServerSettings } from './ToolSettings/ApiServerSettings'
 
 const DEFAULT_SETTINGS_ROUTE = '/settings/provider'
+const MAX_RESTORE_FRAMES = 30
+
+const hasExplicitSettingsEntry = (entry: { pathname: string; search?: string; state?: unknown }): boolean =>
+  entry.pathname !== DEFAULT_SETTINGS_ROUTE || Boolean(entry.search) || Boolean(getSettingsEntryIntent(entry.state))
+
+// An explicit entry that still targets the provider must not clobber the last
+// category; an explicit category entry is itself the category to remember.
+const isExplicitProviderEntry = (entry: { pathname: string; search?: string; state?: unknown }): boolean =>
+  toSettingsCategoryRoute(entry.pathname) === DEFAULT_SETTINGS_ROUTE && hasExplicitSettingsEntry(entry)
+
+/**
+ * One resident panel per category. React keeps each visited panel mounted: an
+ * inactive panel sits in a hidden Activity (effects stop, state and DOM stay).
+ * That preserves in-page state such as the connection switcher's selection and
+ * search text when navigating between categories and when the whole dialog is
+ * hidden by the host.
+ */
+const SETTINGS_PANELS = [
+  { root: DEFAULT_SETTINGS_ROUTE, path: 'provider', element: <ProviderList /> },
+  { root: '/settings/model', path: 'model', element: <ModelSettings /> },
+  { root: '/settings/api-server', path: 'api-server', element: <ApiServerSettings /> },
+  { root: '/settings/general', path: 'general/*', element: <GeneralSettings /> },
+  { root: '/settings/shortcut', path: 'shortcut', element: <ShortcutSettings /> },
+  { root: '/settings/data', path: 'data/*', element: <DataSettings /> },
+  { root: '/settings/about', path: 'about', element: <AboutSettings /> }
+] as const
+
+const activePanelRoot = (pathname: string): string | null =>
+  SETTINGS_PANELS.find((panel) => pathname === panel.root || pathname.startsWith(`${panel.root}/`))?.root ?? null
 
 /**
  * Settings body for the task dialog: a compact category rail plus one content
  * area. The page owns no window chrome and no viewport-sized layout — it fills
  * the dialog body and every scroll region is bounded by that body.
  *
- * Closing the dialog unmounts this page, so the last category and each
- * category's content offset live in renderer-session memory
- * (`settingsSessionMemory`) and are restored when the dialog reopens.
+ * The host mounts this page once and keeps it alive across closes. Session
+ * memory still provides the cold-start category/offset restore; after that the
+ * resident panels hold their own state. All memory work is keyed off the GLOBAL
+ * settings pathname: while the global route is '/' the host hides us, and no
+ * memory write may misread that as a category.
  */
 const SettingsPage: FC = () => {
-  const location = useLocation()
+  const globalLocation = useLocation()
   const navigate = useNavigate()
-  const { pathname } = location
   const { t } = useTranslation()
   const contentRef = useRef<HTMLDivElement>(null)
-  const categoryRoute = toSettingsCategoryRoute(pathname)
+
+  const globalIsSettings = toSettingsCategoryRoute(globalLocation.pathname) !== null
+  const categoryRoute = globalIsSettings ? toSettingsCategoryRoute(globalLocation.pathname) : null
+  const activeRoot = activePanelRoot(globalLocation.pathname)
+  const [visitedRoots, setVisitedRoots] = useState<ReadonlySet<string>>(() =>
+    activeRoot ? new Set([activeRoot]) : new Set()
+  )
+  const lastPanelLocationsRef = useRef(new Map<string, Location>())
+
+  const isRoute = (path: string): string => (globalLocation.pathname.startsWith(path) ? 'active' : '')
+
   // Captured at mount, before this instance's own effects record a category:
   // the value is what the previous dialog session left behind.
-  const openingRef = useRef({ entry: location, lastRoute: getLastSettingsCategoryRoute() })
+  const openingRef = useRef({ entry: globalLocation, lastRoute: getLastSettingsCategoryRoute() })
   const restoreHandledRef = useRef(false)
+  const skipInitialRouteRememberRef = useRef(isExplicitProviderEntry(openingRef.current.entry))
+  // Last attached offset per category: cleanup must never read a detached node.
+  const observedScrollTopsRef = useRef(new Map<string, number>())
 
-  const isRoute = (path: string): string => (pathname.startsWith(path) ? 'active' : '')
+  // Resident panels each own a scroller; only the active panel's scroller may
+  // take part in this category's memory work.
+  const activeScroller = useCallback((): HTMLElement | null => {
+    if (!activeRoot) return null
+    return (
+      contentRef.current?.querySelector<HTMLElement>(
+        `[data-settings-panel="${activeRoot}"] [data-setting-container]`
+      ) ?? null
+    )
+  }, [activeRoot])
+
+  useEffect(() => {
+    if (!activeRoot || visitedRoots.has(activeRoot)) return
+    setVisitedRoots((previous) => new Set(previous).add(activeRoot))
+  }, [activeRoot, visitedRoots])
+
+  useLayoutEffect(() => {
+    if (activeRoot) lastPanelLocationsRef.current.set(activeRoot, globalLocation)
+  }, [activeRoot, globalLocation])
 
   // Reopening on the generic entry returns to the last visited category. An
   // explicit category path, a query deep link, or an intent marker from a
@@ -56,36 +118,95 @@ const SettingsPage: FC = () => {
     if (restoreHandledRef.current) return
     restoreHandledRef.current = true
     const { entry, lastRoute } = openingRef.current
-    if (entry.pathname !== DEFAULT_SETTINGS_ROUTE || entry.search || getSettingsEntryIntent(entry.state)) return
+    if (hasExplicitSettingsEntry(entry)) return
     if (lastRoute && lastRoute !== DEFAULT_SETTINGS_ROUTE) {
       navigate(lastRoute, { replace: true })
     }
   }, [navigate])
 
   useLayoutEffect(() => {
-    if (categoryRoute) rememberSettingsCategoryRoute(categoryRoute)
-  }, [categoryRoute])
+    if (!categoryRoute) return
+    // An explicit entry keeps its target; later in-page switches still update memory.
+    if (skipInitialRouteRememberRef.current) {
+      skipInitialRouteRememberRef.current = false
+      return
+    }
+    // Command entries (intent/query deep links) hit an already alive page as a
+    // mere location change: they keep the remembered category as they do on a
+    // fresh mount.
+    if (isExplicitProviderEntry(globalLocation)) return
+    rememberSettingsCategoryRoute(categoryRoute)
+  }, [categoryRoute, globalLocation])
 
   // Restore the category's content offset after its route content mounts.
+  // Content may still be growing, so retry briefly until the target is reachable;
+  // a deliberate user scroll cancels the retry.
   useLayoutEffect(() => {
     if (!categoryRoute) return
-    const container = contentRef.current?.querySelector<HTMLElement>('[data-setting-container]')
-    if (container) container.scrollTop = getSettingsCategoryScroll(categoryRoute)
-  }, [categoryRoute])
+    const container = activeScroller()
+    if (!container) return
 
-  // Record the main SettingContainer offset for the active category.
+    const target = getSettingsCategoryScroll(categoryRoute)
+    container.scrollTop = target
+    observedScrollTopsRef.current.set(categoryRoute, target)
+    if (target <= 0 || container.scrollTop >= target) return
+
+    let frames = 0
+    let rafId: number | null = null
+    let cancelled = false
+    const cancelRetry = () => {
+      cancelled = true
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
+    const retry = () => {
+      if (cancelled) return
+      container.scrollTop = target
+      const observed = container.scrollTop
+      observedScrollTopsRef.current.set(categoryRoute, observed)
+      if (observed >= target || ++frames >= MAX_RESTORE_FRAMES) return
+      rafId = requestAnimationFrame(retry)
+    }
+    rafId = requestAnimationFrame(retry)
+
+    const onUserScrollIntent = () => cancelRetry()
+    container.addEventListener('wheel', onUserScrollIntent, { passive: true })
+    container.addEventListener('touchstart', onUserScrollIntent, { passive: true })
+    container.addEventListener('keydown', onUserScrollIntent)
+
+    return () => {
+      cancelRetry()
+      container.removeEventListener('wheel', onUserScrollIntent)
+      container.removeEventListener('touchstart', onUserScrollIntent)
+      container.removeEventListener('keydown', onUserScrollIntent)
+    }
+  }, [categoryRoute, activeScroller, visitedRoots])
+
+  // Record the main SettingContainer offset for the active category. Only
+  // attached scroller events count: a detached node reports scrollTop 0 and
+  // would otherwise erase the remembered offset. Cleanup commits the cached
+  // value for this route, never a value read from the removed node.
   useEffect(() => {
-    const root = contentRef.current
-    if (!root || !categoryRoute) return
+    if (!categoryRoute) return
+    const container = activeScroller()
+    if (!container) return
+    const cached = observedScrollTopsRef.current.get(categoryRoute)
+    observedScrollTopsRef.current.set(categoryRoute, cached ?? getSettingsCategoryScroll(categoryRoute))
+
     const onScroll = (event: Event) => {
       const target = event.target
       if (!(target instanceof HTMLElement)) return
-      if (target !== root.querySelector('[data-setting-container]')) return
-      rememberSettingsCategoryScroll(categoryRoute, target.scrollTop)
+      if (target !== container || !target.isConnected) return
+      const offset = target.scrollTop
+      observedScrollTopsRef.current.set(categoryRoute, offset)
+      rememberSettingsCategoryScroll(categoryRoute, offset)
     }
-    root.addEventListener('scroll', onScroll, true)
-    return () => root.removeEventListener('scroll', onScroll, true)
-  }, [categoryRoute])
+    container.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      container.removeEventListener('scroll', onScroll)
+      const lastObserved = observedScrollTopsRef.current.get(categoryRoute)
+      if (lastObserved !== undefined) rememberSettingsCategoryScroll(categoryRoute, lastObserved)
+    }
+  }, [categoryRoute, activeScroller, visitedRoots])
 
   return (
     <Container data-testid="settings-page">
@@ -138,15 +259,15 @@ const SettingsPage: FC = () => {
           </MenuItemLink>
         </SettingMenus>
         <SettingContent ref={contentRef}>
-          <Routes>
-            <Route path="provider" element={<ProviderList />} />
-            <Route path="model" element={<ModelSettings />} />
-            <Route path="api-server" element={<ApiServerSettings />} />
-            <Route path="general/*" element={<GeneralSettings />} />
-            <Route path="shortcut" element={<ShortcutSettings />} />
-            <Route path="data" element={<DataSettings />} />
-            <Route path="about" element={<AboutSettings />} />
-          </Routes>
+          {SETTINGS_PANELS.filter((panel) => visitedRoots.has(panel.root)).map((panel) => (
+            <div key={panel.root} data-settings-panel={panel.root} style={{ display: 'contents' }}>
+              <Activity mode={globalIsSettings && panel.root === activeRoot ? 'visible' : 'hidden'}>
+                <Routes location={lastPanelLocationsRef.current.get(panel.root) ?? globalLocation}>
+                  <Route path={panel.path} element={panel.element} />
+                </Routes>
+              </Activity>
+            </div>
+          ))}
         </SettingContent>
       </ContentContainer>
     </Container>
