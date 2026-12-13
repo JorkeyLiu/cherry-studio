@@ -75,7 +75,7 @@ export function useContextPresentation(options: {
   const route = typeof branchId === 'string' && branchId.length > 0 ? branchId : null
   const routeKey = routeKeyForExecutionOverlay(topicId, route)
 
-  const { closure: acceptedClosure } = useContextClosure(topicId, anchorGroupKey, route)
+  const { closure: acceptedClosure, determined: closureDetermined } = useContextClosure(topicId, anchorGroupKey, route)
 
   const freshClosure = useMemo(() => {
     if (!acceptedClosure) return null
@@ -154,8 +154,13 @@ export function useContextPresentation(options: {
   }, [acceptedBase, memberOverlay])
 
   const sharedContextInfo = useMemo(
-    () => resolveSharedContextInfo(topicMessages, assistant, topicId, freshClosure as never, branchId, blockSnapshot),
-    [topicMessages, assistant, topicId, freshClosure, branchId, blockSnapshot]
+    () => ({
+      ...resolveSharedContextInfo(topicMessages, assistant, topicId, freshClosure as never, branchId, blockSnapshot),
+      // Additive presentation signal only: existing count/divider/anchor
+      // fields and their consumers stay exactly as they were.
+      closureDetermined
+    }),
+    [topicMessages, assistant, topicId, freshClosure, branchId, blockSnapshot, closureDetermined]
   )
 
   // Terminal handoff: a newly accepted closure retires retained execution

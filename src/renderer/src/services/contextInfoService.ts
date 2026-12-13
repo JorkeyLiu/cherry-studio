@@ -99,6 +99,15 @@ export type ContextInfo = {
    */
   isAuthoritativePending?: boolean
   /**
+   * Explicit authority-determined marker for the route's context closure.
+   * `true` means authority has answered (a boundary id or an authoritative
+   * null, including legal empty routes); `false`/undefined means no answer has
+   * been accepted yet. Presentation-only: it never changes counts, divider
+   * placement or provider requests. Independent of `isAuthoritativePending`
+   * so loading is never inferred from a pending-looking snapshot.
+   */
+  closureDetermined?: boolean
+  /**
    * The explicit block snapshot this derivation read message content through.
    * History token estimation MUST pair these same messages with this same
    * snapshot: a later store change forms a new snapshot and a new result, and

@@ -31,6 +31,10 @@ const defaultSharedContextInfo = {
   uiMessages: [] as Message[],
   tokenEstimationMessages: [] as Message[],
   boundaryMessageId: null,
+  // Mechanical adaptation to the explicit closure-determined signal consumed
+  // by the cold-start gate. These tests model an already-settled context;
+  // assertion semantics are unchanged.
+  closureDetermined: true,
   contextCount: { current: 0, max: null },
   anchorGroupKey: null,
   blockSnapshot: new Map()
@@ -856,6 +860,20 @@ const makeMsg = (id: string, topicId = 'topic-a'): Message =>
     blocks: []
   }) as unknown as Message
 
+/**
+ * Cold-start bootstrap delivers its first-position plan only after a bounded
+ * presentation/geometry settle (three still frames). Tests resolving the
+ * deferred bootstrap navigation must let those frames run before asserting
+ * reveal/commit.
+ */
+const flushBootstrapSettle = async (): Promise<void> => {
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    })
+  })
+}
+
 const installMessageRow = (id: string): HTMLElement => {
   let el = document.getElementById(`message-${id}`)
   if (!el) {
@@ -1662,6 +1680,7 @@ describe('S3.1 Mounted Messages integration — actual production component', ()
     await act(async () => {
       pendingTransactionResolvers[0]?.('success')
     })
+    await flushBootstrapSettle()
 
     // Same epoch: clearPendingNavigate SHOULD have been called
     expect(mocks.clearPendingNavigate).toHaveBeenCalled()
@@ -1743,6 +1762,7 @@ describe('S3.1 Mounted Messages integration — actual production component', ()
       pendingTransactionResolvers[0]?.('success')
       pendingTransactionResolvers[1]?.('success')
     })
+    await flushBootstrapSettle()
 
     // clearPendingNavigate called exactly once (epoch-2 bootstrap only)
     expect(mocks.clearPendingNavigate).toHaveBeenCalledTimes(1)
@@ -1839,6 +1859,7 @@ describe('S3.1 Mounted Messages integration — actual production component', ()
     await act(async () => {
       pendingTransactionResolvers[0]?.('success')
     })
+    await flushBootstrapSettle()
 
     // Same epoch: the stable completion commits the restored viewport
     // (programmatic restore needs no user input to become stable).
@@ -1893,6 +1914,8 @@ describe('S3.1 Mounted Messages integration — actual production component', ()
     await act(async () => {
       pendingTransactionResolvers[0]?.('success')
     })
+    await flushBootstrapSettle()
+
     expect(mocks.clearPendingNavigate).toHaveBeenCalledTimes(1)
     expect(mocks.commitStableViewport).toHaveBeenCalledTimes(1)
   })
@@ -1952,6 +1975,8 @@ describe('S3.1 Mounted Messages integration — actual production component', ()
     await act(async () => {
       pendingTransactionResolvers[0]?.('success')
     })
+    await flushBootstrapSettle()
+
     expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('positioning')
     expect(mocks.commitStableViewport).not.toHaveBeenCalled()
     expect(mocks.clearPendingNavigate).not.toHaveBeenCalled()
@@ -2024,6 +2049,8 @@ describe('S3.1 Mounted Messages integration — actual production component', ()
     await act(async () => {
       pendingTransactionResolvers[0]?.('success')
     })
+    await flushBootstrapSettle()
+
     expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('positioning')
     expect(mocks.commitStableViewport).not.toHaveBeenCalled()
     expect(mocks.clearPendingNavigate).not.toHaveBeenCalled()
@@ -2056,6 +2083,64 @@ describe('S3.1 Mounted Messages integration — actual production component', ()
     expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('revealed')
     expect(mocks.commitStableViewport).not.toHaveBeenCalled()
     expect(mocks.clearPendingNavigate).not.toHaveBeenCalled()
+  })
+
+  it('cold-start default lane shares the gate: first reveal stays hidden until closure is determined', async () => {
+    const topicA = makeTopic('topic-a')
+    const assistant = makeAssistant()
+    const undetermined = { ...defaultSharedContextInfo, closureDetermined: false }
+
+    const { rerender } = render(
+      <Messages assistant={assistant} topic={topicA} setActiveTopic={vi.fn()} sharedContextInfo={undetermined} />
+    )
+    expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('positioning')
+    await flushBootstrapSettle()
+    // Three still frames alone do not release: closure has not answered yet.
+    expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).toBe('positioning')
+
+    await act(async () => {
+      rerender(
+        <Messages
+          assistant={assistant}
+          topic={topicA}
+          setActiveTopic={vi.fn()}
+          sharedContextInfo={defaultSharedContextInfo}
+        />
+      )
+    })
+    await flushBootstrapSettle()
+    expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).not.toBe('positioning')
+  })
+
+  it('runtime topic switch with undetermined closure reveals without entering the cold-start gate', async () => {
+    const topicA = makeTopic('topic-a')
+    const topicB = makeTopic('topic-b')
+    const assistant = makeAssistant()
+
+    const { rerender } = render(
+      <Messages
+        assistant={assistant}
+        topic={topicA}
+        setActiveTopic={vi.fn()}
+        sharedContextInfo={defaultSharedContextInfo}
+      />
+    )
+    await flushBootstrapSettle()
+    expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).not.toBe('positioning')
+
+    await act(async () => {
+      rerender(
+        <Messages
+          assistant={assistant}
+          topic={topicB}
+          setActiveTopic={vi.fn()}
+          sharedContextInfo={{ ...defaultSharedContextInfo, closureDetermined: false }}
+        />
+      )
+    })
+    // The mount-only hide was cleared on switch; no gate is armed for a
+    // runtime topic change, so an undetermined closure adds no wait here.
+    expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).not.toBe('positioning')
   })
 
   it('bootstrap provenance: missing target with a non-empty window still refuses stable', async () => {

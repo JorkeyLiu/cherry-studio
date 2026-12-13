@@ -185,6 +185,7 @@ import styled from 'styled-components'
 import { useChatRouteStructure } from '../ChatRouteStructure'
 import { displayFrameKey, useAcceptedDisplayFrame, useRouteLocalFoldBrowse } from './acceptedDisplayFrame'
 import { AnchorGroupProvider } from './anchorGroupContext'
+import { type BootstrapPresentationFacts, waitForBootstrapRevealReady } from './bootstrapRevealGate'
 import {
   buildDividerKey,
   captureDividerOffset,
@@ -873,6 +874,13 @@ interface MessagesContentProps {
    */
   committedChrome?: CommittedChromeProjection | null
   contextBoundaryMessageId: string | null
+  /**
+   * Render-plan resident divider key mirror for the cold-start gate. The plan
+   * is derived inside this presentation component; the outer bootstrap owner
+   * reads the current key asynchronously after commit. Optional for isolated
+   * mounts that render `MessagesContent` without a bootstrap session.
+   */
+  contextBoundaryDividerKeyRef?: { current: string | null }
   /** Explicit pending vs ready-none: true while the displayed route's closure is not accepted yet (no boundary shown, distinct from an authoritative ready null). */
   isContextBoundaryPending?: boolean
   isLoadingMore: boolean
@@ -933,6 +941,7 @@ const MessagesContentInner: React.FC<MessagesContentProps> = ({
   displayedBranchId,
   committedChrome,
   contextBoundaryMessageId,
+  contextBoundaryDividerKeyRef,
   isContextBoundaryPending,
   isLoadingMore,
   isLoadingNewer,
@@ -1146,6 +1155,13 @@ const MessagesContentInner: React.FC<MessagesContentProps> = ({
       topic.id
     ]
   )
+
+  // Mirror the plan's resident-divider decision for the outer cold-start
+  // gate. The divider row is produced from this key below, so pairing the key
+  // with the committed DOM node is more precise than either signal alone.
+  if (contextBoundaryDividerKeyRef) {
+    contextBoundaryDividerKeyRef.current = renderPlan.contextDividerGroupKey
+  }
 
   // The plan also carries the history-reference placements (one per
   // materialized relation layer) and the context-window legacy group key —
@@ -1834,6 +1850,26 @@ const Messages = ({
   }, [topic.id, viewportState.topicGeneration])
   const savedRestoreHandledRef = useRef(false)
   const bootstrapPhaseRef = useRef<BootstrapPhase>('idle')
+  // Cold-start default/latest lane: the only lane with no controller session
+  // to hold fetch-hold. Its very first paint would otherwise be visible while
+  // presentation facts are still unsettled. This mount-only state hides that
+  // first reveal through the SAME bootstrap gate; runtime topic switches,
+  // activation sessions and pending/restore lanes keep their own controller
+  // phase and never use this override.
+  const [bootstrapDefaultHidden, setBootstrapDefaultHidden] = useState(() => {
+    if (bootstrapPhaseRef.current !== 'idle' || isTopicReadBusy) return false
+    const pendingAtMount = getPendingNavigate()
+    const savedAtMount = savedRestoreHandledRef.current ? null : getSavedPosition()
+    const decision = resolveBootstrapDecision({
+      phase: bootstrapPhaseRef.current,
+      isTopicReadBusy,
+      topicId: topic.id,
+      pending: pendingAtMount,
+      savedPosition: savedAtMount,
+      savedRestoreHandled: savedRestoreHandledRef.current
+    })
+    return decision.action === 'done'
+  })
   // One exact-target owner coordinates the pending bootstrap and its search event.
   // Runtime-only and controller-local: no persisted flag, global registry, or clock.
   const pendingNavigationOwnerRef = useRef<
@@ -1885,6 +1921,19 @@ const Messages = ({
   const paginationFrameWaitRef = useRef(createPaginationFrameWait())
   const paginationFetchLeaseRef = useRef(createPaginationFetchLease())
   const unmountedRef = useRef(false)
+  // Cold-start reveal gate facts are read by async bootstrap continuations,
+  // so the live contextInfoService state is mirrored during render (a ref,
+  // never a captured render closure that would go stale while the gate waits).
+  // The divider key is computed inside MessagesContent *after* this render, so
+  // it has its own live ref and is read directly by the fact source below.
+  const bootstrapContextDividerKeyRef = useRef<string | null>(null)
+  const bootstrapPresentationRef = useRef({
+    topicId: topic.id,
+    contextClosureDetermined: sharedContextInfo.closureDetermined === true,
+    contextBoundaryMessageId: sharedContextInfo.boundaryMessageId ?? null,
+    contextAnchorGroupKey: sharedContextInfo.anchorGroupKey ?? null,
+    contextHasMessages: messages.length > 0
+  })
   // In-flight top fetch pipeline marker (same-session duplicate-run guard).
   const routeFetchEpochRef = useRef<number | null>(null)
   // Authoritative Main→renderer history-reference invalidation: a SOURCE topic
@@ -2908,6 +2957,9 @@ const Messages = ({
     resetBootstrapPhase: () => {
       bootstrapPhaseRef.current = 'idle'
       pendingNavigationOwnerRef.current = null
+      // A mount-only default-lane hide must never survive a runtime topic
+      // switch; reveal immediately, leaving the switch on its own pipeline.
+      setBootstrapDefaultHidden(false)
       // A topic change invalidates any armed positioning transition: tear it
       // down (release exactly once) and fail visible so the new topic never
       // starts hidden. The bootstrap effect below arms a fresh transition.
@@ -2953,6 +3005,16 @@ const Messages = ({
   })
   const contextBoundaryMessageId = acceptedContextVisual.boundaryMessageId
   const anchorGroupKey = acceptedContextVisual.anchorGroupKey
+  // `buildMessageRenderPlan` decides whether the accepted boundary is resident
+  // in the current window. MessagesContent mirrors its key into the live
+  // divider ref read by the fact source; null means no divider belongs yet.
+  bootstrapPresentationRef.current = {
+    topicId: topic.id,
+    contextClosureDetermined: sharedContextInfo.closureDetermined === true,
+    contextBoundaryMessageId: acceptedContextVisual.boundaryMessageId,
+    contextAnchorGroupKey: acceptedContextVisual.anchorGroupKey,
+    contextHasMessages: messages.length > 0
+  }
 
   const waitForNavigationCommit = useCallback((token: MessageViewportNavigationToken, generation: number) => {
     return viewportCommitWaiterRef.current.wait(
@@ -5411,6 +5473,66 @@ const Messages = ({
     setActiveTopic
   ])
 
+  // Single bootstrap presentation fact source. Both cold-start lanes below
+  // call the same gate with these live facts; there is no per-call-site list
+  // of presentation conditions. `filesPath` comes from the existing runtime
+  // store; the gate consults the existing App_Info IPC only when it is empty.
+  const getBootstrapPresentationFacts = useCallback((): BootstrapPresentationFacts => {
+    const runtime = (store.getState() as unknown as { runtime?: { filesPath?: string } }).runtime
+    const live = bootstrapPresentationRef.current
+    return {
+      topicId: live.topicId,
+      filesPath: runtime?.filesPath,
+      contextClosureDetermined: live.contextClosureDetermined,
+      contextBoundaryMessageId: live.contextBoundaryMessageId,
+      // MessagesContent computes the render plan after this outer render; read
+      // its live mirror here so a resident boundary cannot be mistaken for an
+      // out-of-window boundary on the first gate sample.
+      contextBoundaryDividerKey: bootstrapContextDividerKeyRef.current,
+      contextAnchorGroupKey: live.contextAnchorGroupKey,
+      contextHasMessages: live.contextHasMessages
+    }
+  }, [bootstrapContextDividerKeyRef])
+
+  const readBootstrapAppInfoFilesPath = useCallback(async (): Promise<string | null> => {
+    try {
+      const info = await window.api.getAppInfo()
+      return typeof info?.filesPath === 'string' && info.filesPath.length > 0 ? info.filesPath : null
+    } catch {
+      // A failed read is a determined "no filesPath" outcome, never a hang.
+      return null
+    }
+  }, [])
+
+  // One guard factory for the two cold-start lanes: session epoch, topic,
+  // route, mount AND the transition epoch. The gate is armed only here; runtime
+  // topic switches / activation sessions / ordinary pending reveals use the
+  // existing route pipeline and never enter this wait.
+  const makeBootstrapRevealGuard = useCallback(
+    (transitionEpochAtArm: number, sessionEpoch: number, routeAtArm: string | null, topicIdAtArm: string) => () =>
+      transitionEpochRef.current === transitionEpochAtArm &&
+      isRestoreTargetValid({
+        topicMatch: topicIdRef.current === topicIdAtArm,
+        routeMatch: routeRef.current === routeAtArm,
+        mounted: !unmountedRef.current,
+        epochCurrent: controller.currentEpoch === sessionEpoch
+      }),
+    [controller]
+  )
+
+  // Default/latest opens no controller session, so its guard has no session
+  // epoch to compare: an unrelated controller session opened by the route
+  // pipeline must not strand the mount-only hide. Transition epoch + topic +
+  // route + mount still reject any callback that outlived this bootstrap.
+  const makeBootstrapDefaultGuard = useCallback(
+    (transitionEpochAtArm: number, routeAtArm: string | null, topicIdAtArm: string) => () =>
+      transitionEpochRef.current === transitionEpochAtArm &&
+      topicIdRef.current === topicIdAtArm &&
+      routeRef.current === routeAtArm &&
+      !unmountedRef.current,
+    []
+  )
+
   /**
    * Unified topic bootstrap: determines the initial navigation intent with strict priority.
    *   matching pending > saved restore > default (latest)
@@ -5431,8 +5553,34 @@ const Messages = ({
       savedRestoreHandled: savedRestoreHandledRef.current
     })
 
-    if (decision.action === 'wait' || decision.action === 'done') {
-      if (decision.action === 'done') bootstrapPhaseRef.current = 'done'
+    if (decision.action === 'wait') return
+
+    if (decision.action === 'done') {
+      if (!bootstrapDefaultHidden) {
+        bootstrapPhaseRef.current = 'done'
+        return
+      }
+      // Default/latest cold-start lane: same unified gate, no new controller
+      // session. The mount-only hide (see bootstrapDefaultHidden) keeps the
+      // first reveal off-screen until presentation + geometry settle; this
+      // continuation only releases it. Runtime switches never arm this state.
+      const defaultTransitionEpoch = transitionEpochRef.current
+      const defaultRouteAtArm = routeRef.current
+      const stillDefaultTarget = makeBootstrapDefaultGuard(defaultTransitionEpoch, defaultRouteAtArm, topic.id)
+      void waitForBootstrapRevealReady({
+        container: scrollContainerRef.current,
+        targetMessageId: null,
+        isStillTarget: stillDefaultTarget,
+        getPresentationFacts: getBootstrapPresentationFacts,
+        readAppInfoFilesPath: readBootstrapAppInfoFilesPath
+      }).then((settledForReveal) => {
+        if (settledForReveal && stillDefaultTarget() && !unmountedRef.current) {
+          bootstrapPhaseRef.current = 'done'
+        }
+        // Guard loss, supersession, timeout or normal settle all release the
+        // mount-only hide; no stale callback can keep a later route hidden.
+        setBootstrapDefaultHidden(false)
+      })
       return
     }
 
@@ -5505,6 +5653,32 @@ const Messages = ({
             if (transitionEpochRef.current !== bootstrapEpoch) {
               failVisibleTransition(bootstrapRestoreEpoch)
               finishBootstrapPhase(true)
+              return
+            }
+            // Cold-start reveal gate (pending lane, first placement only):
+            // this session stays hidden in fetch-hold until the one shared
+            // presentation + geometry gate says the first window is ready.
+            // Delivering the plan only afterwards makes the ONE pre-paint
+            // first placement measure final geometry, instead of revealing a
+            // short window that a late divider/image/font then pushes down.
+            // Runtime topic switches / activation / ordinary pending reveals
+            // never enter this wait (see makeBootstrapRevealGuard).
+            const stillPendingTarget = makeBootstrapRevealGuard(
+              bootstrapEpoch,
+              bootstrapRestoreEpoch,
+              pendingRouteAtArm,
+              topic.id
+            )
+            const settledForReveal = await waitForBootstrapRevealReady({
+              container: scrollContainerRef.current,
+              targetMessageId: pendingPlan.kind === 'message' ? pendingPlan.messageId : null,
+              isStillTarget: stillPendingTarget,
+              getPresentationFacts: getBootstrapPresentationFacts,
+              readAppInfoFilesPath: readBootstrapAppInfoFilesPath
+            })
+            if (!settledForReveal || !stillPendingTarget()) {
+              failVisibleTransition(bootstrapRestoreEpoch)
+              finishBootstrapPhase(!controller.isSessionCurrent(bootstrapRestoreEpoch))
               return
             }
             // Same-session plan delivery: the prepare finished (it commits the
@@ -5693,6 +5867,28 @@ const Messages = ({
           failVisibleTransition(bootstrapRestoreEpoch)
           return
         }
+        // Cold-start reveal gate (saved-restore lane): the SAME single gate
+        // as the pending lane. The hidden fetch-hold waits for first-window
+        // presentation + geometry stillness, then the plan is delivered so
+        // first placement (and the requested anchor's remeasure below) uses
+        // final heights, not a pre-image/pre-divider container.
+        const stillRestoreTarget = makeBootstrapRevealGuard(
+          restoreEpoch,
+          bootstrapRestoreEpoch,
+          restoreRouteAtArm,
+          topic.id
+        )
+        const settledForReveal = await waitForBootstrapRevealReady({
+          container: scrollContainerRef.current,
+          targetMessageId: restorePlan.kind === 'message' ? restorePlan.messageId : null,
+          isStillTarget: stillRestoreTarget,
+          getPresentationFacts: getBootstrapPresentationFacts,
+          readAppInfoFilesPath: readBootstrapAppInfoFilesPath
+        })
+        if (!settledForReveal || !stillRestoreTarget()) {
+          failVisibleTransition(bootstrapRestoreEpoch)
+          return
+        }
         // Same-session plan delivery (see pending path above): fetch-hold →
         // positioning with the requested restore plan, only now that the
         // prepare finished and the target projection is committed.
@@ -5870,7 +6066,13 @@ const Messages = ({
     prepareNavigationTarget,
     topic.id,
     getSavedPosition,
-    scrollContainerRef
+    scrollContainerRef,
+    getBootstrapPresentationFacts,
+    readBootstrapAppInfoFilesPath,
+    makeBootstrapRevealGuard,
+    makeBootstrapDefaultGuard,
+    bootstrapDefaultHidden,
+    controller
   ])
 
   // S3.1 Blocker 4: onFirstUpdate fires once per topic, not once ever.
@@ -10484,6 +10686,7 @@ const Messages = ({
           displayedBranchId={displayedBranchIdForChrome}
           committedChrome={committedChrome}
           contextBoundaryMessageId={contextBoundaryMessageId}
+          contextBoundaryDividerKeyRef={bootstrapContextDividerKeyRef}
           isContextBoundaryPending={acceptedContextVisual.pending}
           isLoadingMore={isLoadingMore}
           isLoadingNewer={isLoadingNewer}
@@ -10492,7 +10695,7 @@ const Messages = ({
           onStabilizerUserInput={handleStabilizerUserInput}
           onStabilizerWheel={handleStabilizerWheel}
           onStabilizerKeyDown={handleStabilizerKeyDown}
-          viewportPhase={viewportPhaseAttr}
+          viewportPhase={bootstrapDefaultHidden ? 'positioning' : viewportPhaseAttr}
           onScrollToBottom={scrollToBottom}
           hasMoreNewer={hasMoreNewer}
           historyHeadLoaded={historyHeadLoaded}

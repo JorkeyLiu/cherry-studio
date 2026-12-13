@@ -97,6 +97,13 @@ export function useContextClosure(topicId: string, anchorGroupKey: string | null
   const semanticSignal = useClosureSemanticSignal(topicId, route)
   const [closure, setClosure] = useState<FetchContextClosureResponse | null>(null)
   const [loading, setLoading] = useState(false)
+  // Explicit authority-determined state. `loading === false` alone cannot
+  // distinguish "not started yet" from "authority answered no divider"; this
+  // flag is the single signal consumers may use to treat the boundary as final.
+  // It stays true for a retained accepted projection while a same-identity
+  // background revalidation runs (the answer is already known), and only a
+  // cold miss / identity change with no accepted answer leaves it false.
+  const [determined, setDetermined] = useState(false)
   const seqRef = useRef(0)
   const topicRef = useRef(topicId)
   const anchorRef = useRef(anchorGroupKey)
@@ -139,8 +146,11 @@ export function useContextClosure(topicId: string, anchorGroupKey: string | null
       enforceContextClosureRetention(topicId, route)
     }
     if (!topicId || !anchorGroupKey) {
+      // Legal accept-null (no topic, or anchorless route): authority has
+      // answered "no divider" by definition, not failed to start.
       acceptClosure(null, closureKeyForRoute(topicId, route), anchorGroupKey)
       setLoading(false)
+      setDetermined(true)
       return
     }
     const currentKey = closureKeyForRoute(topicId, route)
@@ -153,7 +163,10 @@ export function useContextClosure(topicId: string, anchorGroupKey: string | null
         retained.closure.anchorGroupKey !== anchorGroupKey ||
         acceptedKeyRef.current !== currentKey)
     ) {
+      // Identity fail-closed: no authoritative answer exists for this new
+      // identity until the fetch below commits (or answers null).
       acceptClosure(null, currentKey, anchorGroupKey)
+      setDetermined(false)
     }
     // Register route generation at read/fetch start so a bare-topic
     // mutation during an uncached branch fetch still bumps this route
@@ -169,6 +182,7 @@ export function useContextClosure(topicId: string, anchorGroupKey: string | null
       // retained projection in one coherent commit when they arrive.
       acceptClosure(fresh, currentKey, anchorGroupKey)
       setLoading(false)
+      setDetermined(true)
       return
     }
     // No fresh cache (cold miss or strict-generation invalidation by a
@@ -189,6 +203,7 @@ export function useContextClosure(topicId: string, anchorGroupKey: string | null
     // between) so terminals acked while this read is in flight stay excluded.
     const readReceipt = captureClosureReadReceipt(topicId, route)
     setLoading(true)
+    if (closureRef.current === null) setDetermined(false)
     void (async () => {
       try {
         const response = await dbService.fetchContextClosure(request)
@@ -205,6 +220,9 @@ export function useContextClosure(topicId: string, anchorGroupKey: string | null
             routeRef.current === route
           ) {
             acceptClosure(null, currentKey, anchorGroupKey)
+            // An authoritative invalid response is a determined null answer,
+            // not an unanswered fetch.
+            setDetermined(true)
           }
           return
         }
@@ -245,6 +263,7 @@ export function useContextClosure(topicId: string, anchorGroupKey: string | null
           routeRef.current === route
         ) {
           acceptClosure(response, currentKey, anchorGroupKey)
+          setDetermined(true)
         }
       } catch {
         // Transient read failure: RETAIN the accepted projection (no blank
@@ -269,7 +288,7 @@ export function useContextClosure(topicId: string, anchorGroupKey: string | null
     topicRef.current !== topicId || anchorRef.current !== anchorGroupKey || routeRef.current !== route
   const safeClosure = identityChanging ? null : closure
 
-  return { closure: safeClosure, loading }
+  return { closure: safeClosure, loading, determined: identityChanging ? false : determined }
 }
 
 /**
