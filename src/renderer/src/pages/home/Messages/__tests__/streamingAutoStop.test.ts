@@ -110,6 +110,45 @@ describe('streaming auto-stop geometry', () => {
   })
 })
 
+describe('manual bottom resume boundary', () => {
+  // Row doc top 740, usable top line 696 (scrollTop 600 + rowViewportTop 140 - inset 44).
+  const geometry = { scrollTop: 600, rowViewportTop: 140, viewportInset: 44 }
+
+  it('keeps the cap when the top-edge arrival is still ahead at resume', () => {
+    // Current content bottom 690 is below the arrival line 696: following
+    // continues until the ordinary cap fires, exactly as on send-follow.
+    expect(planStreamingAutoStop({ bottomTarget: 690, ...geometry, manualBottomResume: true })).toEqual({
+      stop: false,
+      clampedScrollTop: 690
+    })
+  })
+
+  it('settles follow-to-end when the arrival is already behind at resume', () => {
+    // Bottom 900 is past the arrival line: the reply already spans more than
+    // one usable viewport, so no future arrival can stop the user's return.
+    expect(planStreamingAutoStop({ bottomTarget: 900, ...geometry, manualBottomResume: true })).toEqual({
+      stop: false,
+      clampedScrollTop: 900,
+      boundaryAlreadyReached: true
+    })
+  })
+
+  it('treats the exact arrival line as already reached on manual resume', () => {
+    expect(planStreamingAutoStop({ bottomTarget: 696, ...geometry, manualBottomResume: true })).toEqual({
+      stop: false,
+      clampedScrollTop: 696,
+      boundaryAlreadyReached: true
+    })
+  })
+
+  it('still stops at the same geometry without a manual resume', () => {
+    expect(planStreamingAutoStop({ bottomTarget: 900, ...geometry })).toEqual({
+      stop: true,
+      clampedScrollTop: 696
+    })
+  })
+})
+
 describe('viewport top inset resolution', () => {
   it('parses a pixel scroll-padding-top', () => {
     expect(resolveViewportTopInset('44px')).toBe(44)

@@ -722,9 +722,11 @@ async function activateTopic(page: Page, topicId: string): Promise<void> {
  * the fold. These tests verify the pause/resume MECHANISM (not auto-stop), so
  * they need a real active-bottom-follow start. The auto-stop latch is observed
  * first, then the production back-to-bottom button is clicked — an explicit
- * user resumption that arms the response-scoped bypass so continued growth
- * follows the physical bottom. No DOM scroll write, controller call, or
- * synthetic gesture; every later pause/hold assertion stays intact.
+ * user resumption that re-enters follow. At that point the reply top has
+ * already passed the usable line, so its single top-edge arrival is behind and
+ * continued growth follows the physical bottom to this reply's end. No DOM
+ * scroll write, controller call, or synthetic gesture; every later
+ * pause/hold assertion stays intact.
  */
 async function resumeBottomFollowAfterAutoStop(page: Page): Promise<void> {
   await page.waitForFunction(
@@ -952,8 +954,9 @@ test.describe('Streaming click-to-pause follow', () => {
 
     // Genuine bottom-follow baseline for the follow-preservation checks.
     // Auto-stop latches at the assistant row start; an explicit back-to-bottom
-    // click re-enters active bottom follow (response-scoped bypass) so the
-    // right-click / other-route checks can still observe "did not pause".
+    // click re-enters active follow (the reply top already passed the usable
+    // line, so it follows to this reply's end) so the right-click / other-route
+    // checks can still observe "did not pause".
     await resumeBottomFollowAfterAutoStop(page)
     expect(
       await page.evaluate(() => {
@@ -2203,8 +2206,10 @@ test.describe('Streaming click-to-pause follow', () => {
     )
     expect(await readDistBottom(page), 'passive growth must not resume follow').toBeGreaterThan(distAtStop)
 
-    // Explicit back-to-bottom bypasses the cap for THIS response: follow is
-    // restored and further growth of the same stream stays at the bottom.
+    // Explicit back-to-bottom re-enters follow for THIS response. The top-edge
+    // arrival already happened (the heading sits on the usable top line), so
+    // no future arrival exists and further growth of the same stream stays at
+    // the bottom — no yank away from the bottom the user just chose.
     const bottomBtn = page.getByTestId('conversation-back-to-bottom')
     await expect(bottomBtn, 'back-to-bottom must be available while reading away').toBeVisible({ timeout: 15000 })
     await bottomBtn.click()
@@ -2218,9 +2223,10 @@ test.describe('Streaming click-to-pause follow', () => {
     )
     const lenAfterResume = (await streamBlockState(page, block))?.length ?? 0
     await waitForBlockGrowth(page, block, lenAfterResume + 300)
-    expect(await readDistBottom(page), 'explicit resume must bypass the cap for this response').toBeLessThanOrEqual(
-      BOTTOM_TOL
-    )
+    expect(
+      await readDistBottom(page),
+      'resume after the top-edge arrival follows this reply to its end'
+    ).toBeLessThanOrEqual(BOTTOM_TOL)
 
     // Next response re-arms: its early growth follows normally again.
     await page.waitForFunction(
@@ -2236,7 +2242,7 @@ test.describe('Streaming click-to-pause follow', () => {
     await uiSendMessage(page, `second auto-stop response ${EXTENDED_SLOW_STREAM_MARKER}`)
     await waitForStreamingContent(page, 2000)
     // Re-arm means the new response stops on its OWN: the send clears the
-    // prior response's explicit-resume bypass, so without any new
+    // prior response's settled manual-resume state, so without any new
     // back-to-bottom click this reply clamps at its own reply heading again
     // while the rest streams below the fold.
     await page.waitForFunction(

@@ -782,15 +782,17 @@ export interface StableVisualAnchorMaintainer {
    */
   publishAnchorSample: (sample: ViewportAnchorSample | null) => void
   /**
-   * Arm a response-scoped bypass of streaming auto-stop (explicit
-   * back-to-bottom or a deliberate physical-bottom user scroll). Keyed by
-   * assistant message id, so a different/new response is re-armed without a
-   * persisted flag. Component-scoped ref only: no controller mode, no epoch,
-   * no snapshot, no scroll write here.
+   * Record an explicit back-to-bottom / deliberate physical-bottom resume for
+   * the active assistant response. This only re-enters bottom follow: the
+   * auto-stop cap still applies. If the row-start arrival is already behind at
+   * resume time the keeper settles that response to follow-to-end; otherwise
+   * the cap fires at arrival exactly as on send. Keyed by assistant message
+   * id, component-scoped ref only: no controller mode, no epoch, no snapshot,
+   * no scroll write here.
    */
-  bypassAutoStop: (messageId: string | null) => void
-  /** Clear the bypass on a new send so the next response follows normally. */
-  clearAutoStopBypass: () => void
+  noteManualBottomResume: (messageId: string | null) => void
+  /** Clear pending/settled resume state on a new send so the next response re-arms. */
+  clearManualBottomResume: () => void
 }
 
 /**
@@ -2135,10 +2137,12 @@ export function useStableVisualAnchor(
   // lands while an input gesture is still live without ever pulling the
   // viewport back to a position the user scrolled away from.
   const bottomPinRef = useRef<{ routeKey: string; scrollTop: number } | null>(null)
-  // Streaming auto-stop: response-scoped bypass plus the event-time candidate
-  // source. Both are component-scoped refs read at hold time — no React state,
-  // no per-token subscription, no second scroll writer or clock.
-  const autoStopBypassRef = useRef<string | null>(null)
+  // Streaming auto-stop: response-scoped manual-resume state plus the
+  // event-time candidate source. Both are component-scoped refs read at hold
+  // time — no React state, no per-token subscription, no second scroll writer
+  // or clock. `settled` distinguishes a pending resume (cap still applies)
+  // from one whose top-edge arrival was already behind at resume time.
+  const manualBottomResumeRef = useRef<{ replyId: string; settled: boolean } | null>(null)
   const autoStopSourceRefInternal = useRef(autoStopSourceRef)
   autoStopSourceRefInternal.current = autoStopSourceRef
   const viewportRef = useRef(viewport)
@@ -3302,6 +3306,9 @@ export function useStableVisualAnchor(
         // Manual input always outranks: a live gesture or shared interaction
         // intent vetoes the automatic transition entirely. No new rAF, no
         // observer, no store subscription, no synthetic user intent.
+        // A pending explicit back-to-bottom resume is decided here once: if
+        // the row-start arrival was already behind at resume time, that reply
+        // settles to follow-to-end; otherwise the cap still fires at arrival.
         const autoStopSourceValue = autoStopSourceRefInternal.current?.current
         if (
           autoStopSourceValue &&
@@ -3310,7 +3317,13 @@ export function useStableVisualAnchor(
         ) {
           try {
             const replyId = autoStopSourceValue.getActiveReplyId()
-            if (typeof replyId === 'string' && replyId.length > 0 && autoStopBypassRef.current !== replyId) {
+            const manualResume = manualBottomResumeRef.current
+            // A resume whose top-edge arrival was already behind is settled:
+            // this reply is followed to its end with no new auto-stop clamp.
+            // A stale entry for another reply is simply ignored. An entry
+            // still pending keeps the cap active until evaluated below.
+            const settledResume = manualResume?.replyId === replyId && manualResume.settled
+            if (typeof replyId === 'string' && replyId.length > 0 && !settledResume) {
               const row = resolveRow({ kind: 'message', messageId: replyId, offset: 0 })
               if (row && !isKeeperAnchorRowHidden(row, container)) {
                 const containerTop = container.getBoundingClientRect().top
@@ -3372,12 +3385,26 @@ export function useStableVisualAnchor(
                     if (Number.isFinite(clearance) && clearance > viewportInset) viewportInset = clearance
                   }
                 } catch {}
+                const pendingResume = manualResume?.replyId === replyId && !manualResume.settled
                 const decision = planStreamingAutoStop({
                   bottomTarget,
                   scrollTop: metrics.scrollTop,
                   rowViewportTop: stopViewportTop,
-                  viewportInset
+                  viewportInset,
+                  manualBottomResume: pendingResume
                 })
+                if (decision?.boundaryAlreadyReached && pendingResume) {
+                  // Arrival was already behind when the user resumed: no
+                  // future arrival exists for this reply. Settle it to
+                  // follow-to-end and keep the bottom the user chose — no
+                  // clamp, no anchored-reading transition here.
+                  manualBottomResumeRef.current = { replyId, settled: true }
+                } else if (pendingResume) {
+                  // Arrival still ahead: the ordinary cap applies from here,
+                  // exactly as on a send-follow. Decide once; later growth
+                  // frames must not re-evaluate the boundary.
+                  manualBottomResumeRef.current = null
+                }
                 if (decision?.stop) {
                   // Truthful offset in the keeper's anchor coordinate system
                   // (ROW top minus scrollport top after the clamped write),
@@ -3691,15 +3718,17 @@ export function useStableVisualAnchor(
       }
     } catch {}
   }, [])
-  const bypassAutoStop = useCallback((messageId: string | null): void => {
-    if (typeof messageId === 'string' && messageId.length > 0) autoStopBypassRef.current = messageId
+  const noteManualBottomResume = useCallback((messageId: string | null): void => {
+    if (typeof messageId === 'string' && messageId.length > 0) {
+      manualBottomResumeRef.current = { replyId: messageId, settled: false }
+    }
   }, [])
-  const clearAutoStopBypass = useCallback((): void => {
-    autoStopBypassRef.current = null
+  const clearManualBottomResume = useCallback((): void => {
+    manualBottomResumeRef.current = null
   }, [])
   return useMemo<StableVisualAnchorMaintainer>(
-    () => ({ requestHold, publishAnchorSample, bypassAutoStop, clearAutoStopBypass }),
-    [requestHold, publishAnchorSample, bypassAutoStop, clearAutoStopBypass]
+    () => ({ requestHold, publishAnchorSample, noteManualBottomResume, clearManualBottomResume }),
+    [requestHold, publishAnchorSample, noteManualBottomResume, clearManualBottomResume]
   )
 }
 

@@ -324,6 +324,13 @@ const buildSequenceHarness = (
         return null
       }
     },
+    getLastInteractionDeclareGeneration: () => {
+      try {
+        return controller.lastUserIntentDeclareGeneration
+      } catch {
+        return null
+      }
+    },
     isUnmounted: () => unmounted
   }
   return {
@@ -456,6 +463,105 @@ describe('runSendBottomIntent handler guards (actual sequence path)', () => {
     })
     expect(controller.noteInteractionScrollEnd(token)).toBe(true)
     expect(controller.userIntentPending).toBe(false)
+  })
+
+  describe('a stale pre-send click session must not veto the accepted send', () => {
+    const openScrolledClickSession = (controller: RouteViewportController) => {
+      // A pointerdown inside the message viewport opens the shared session;
+      // a scroll landing in that session keeps it live past pointerup until
+      // native scrollend (noteInteractionPointerEnd refuses after a scroll).
+      const token = controller.declareUserIntent()
+      const takeover = controller.userTakeover(
+        { messageId: 'm2', intraRowOffset: -60, scrollTop: -12, isAtBottom: false, atPhysicalBottom: false },
+        undefined,
+        token
+      )
+      expect(takeover.taken).toBe(true)
+      expect(controller.noteInteractionPointerEnd(token)).toBe(false)
+      expect(controller.userIntentPending).toBe(true)
+      return token
+    }
+
+    it('late scrollend for the pre-send gesture does not abort the send', async () => {
+      const controller = new RouteViewportController({ topicId: 't1', route: null })
+      driveStableMessage(controller, 'm2', -60)
+      const clickToken = openScrolledClickSession(controller)
+      const entryEpoch = controller.currentEpoch
+
+      let resolveNav!: (v: 'success' | 'cancelled' | 'not-found') => void
+      const gate = new Promise<'success' | 'cancelled' | 'not-found'>((r) => {
+        resolveNav = r
+      })
+      const h = buildSequenceHarness(controller, { navigate: () => gate })
+      const pending = runSendBottomIntent({ topicId: 't1' }, 't1', h.deps)
+      await new Promise<void>((r) => setTimeout(r, 20))
+      expect(controller.getAnchorFor({ topicId: 't1', route: null })).toBeNull()
+
+      // The stale gesture ends only while the send navigation is in flight.
+      // Closing it is not a NEW user intent; the explicit send still wins.
+      expect(controller.noteInteractionScrollEnd(clickToken)).toBe(true)
+      expect(controller.currentEpoch).toBe(entryEpoch)
+      resolveNav('success')
+      const res = await pending
+      expect(res).toEqual({ outcome: 'completed-bottom-adopted', routeKey: 'topic-t1::main' })
+      expect(h.navigateSpy).toHaveBeenCalledTimes(1)
+      expect(h.commits).toHaveLength(1)
+      expect(controller.getAnchorFor({ topicId: 't1', route: null })).toBeNull()
+      expect(controller.currentViewport).toBe('bottom')
+    })
+
+    it('an entry-live idle click session closing before navigation resolves does not abort the send', async () => {
+      const controller = new RouteViewportController({ topicId: 't1', route: null })
+      driveStableMessage(controller, 'm2', -60)
+      const clickToken = controller.declareUserIntent()
+      expect(controller.userIntentPending).toBe(true)
+
+      let resolveNav!: (v: 'success' | 'cancelled' | 'not-found') => void
+      const gate = new Promise<'success' | 'cancelled' | 'not-found'>((r) => {
+        resolveNav = r
+      })
+      const h = buildSequenceHarness(controller, { navigate: () => gate })
+      const pending = runSendBottomIntent({ topicId: 't1' }, 't1', h.deps)
+      await new Promise<void>((r) => setTimeout(r, 20))
+      expect(controller.noteInteractionPointerEnd(clickToken)).toBe(true)
+      resolveNav('success')
+      const res = await pending
+      expect(res).toEqual({ outcome: 'completed-bottom-adopted', routeKey: 'topic-t1::main' })
+      expect(h.commits).toHaveLength(1)
+    })
+
+    it('a genuinely new user intent after send entry still aborts, even after a stale session closed', async () => {
+      const controller = new RouteViewportController({ topicId: 't1', route: null })
+      driveStableMessage(controller, 'm2', -60)
+      const clickToken = openScrolledClickSession(controller)
+
+      let resolveNav!: (v: 'success' | 'cancelled' | 'not-found') => void
+      const gate = new Promise<'success' | 'cancelled' | 'not-found'>((r) => {
+        resolveNav = r
+      })
+      const h = buildSequenceHarness(controller, { navigate: () => gate })
+      const pending = runSendBottomIntent({ topicId: 't1' }, 't1', h.deps)
+      await new Promise<void>((r) => setTimeout(r, 20))
+      expect(controller.noteInteractionScrollEnd(clickToken)).toBe(true)
+      // A real wheel arrives AFTER the send: a new declaration, not a stale close.
+      const wheel = controller.declareUserIntent()
+      resolveNav('success')
+      const res = await pending
+      expect(res).toEqual({ outcome: 'aborted', reason: 'user-intent' })
+      expect(h.commits).toEqual([])
+      expect(controller.userIntentPending).toBe(true)
+      const takeover = controller.userTakeover(
+        { messageId: 'm4', intraRowOffset: -5, scrollTop: -50, isAtBottom: false, atPhysicalBottom: false },
+        undefined,
+        wheel
+      )
+      expect(takeover.taken).toBe(true)
+      expect(controller.getAnchorFor({ topicId: 't1', route: null })).toEqual({
+        kind: 'message',
+        messageId: 'm4',
+        offset: -5
+      })
+    })
   })
 
   it('a real transaction rejects a stale scroll across awaits: route swap cancels without finish/save', async () => {

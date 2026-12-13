@@ -577,6 +577,7 @@ export interface SendBottomIntentDeps {
   getWindowId: () => string | null
   getActiveInteractionId?: () => number | null
   getActiveInteractionGeneration?: () => number | null
+  getLastInteractionDeclareGeneration?: () => number | null
   isUnmounted: () => boolean
 }
 
@@ -653,10 +654,18 @@ export const runSendBottomIntent = async (
       return null
     }
   }
-  // Monotonic declare generation: a new real wheel while a session is live
-  // reuses the same interaction id (refresh) but always bumps the
-  // generation. Id-only comparisons would miss it.
+  // Monotonic declaration generation: a new real wheel while a session is
+  // live reuses the same interaction id (refresh) but always bumps the
+  // declaration count. Prefer the persistent count: closing a gesture that
+  // started BEFORE this send clears the live generation to null, which is a
+  // session end, not a new intent. Id-only or live-generation comparisons
+  // would let a stale click's late scrollend veto the explicit send.
   const readInteractionGeneration = (): number | null => {
+    try {
+      if (typeof deps.getLastInteractionDeclareGeneration === 'function') {
+        return deps.getLastInteractionDeclareGeneration()
+      }
+    } catch {}
     try {
       if (typeof deps.getActiveInteractionGeneration === 'function') return deps.getActiveInteractionGeneration()
     } catch {}
@@ -668,8 +677,16 @@ export const runSendBottomIntent = async (
   }
   const entryInteractionId = readInteractionId()
   const entryInteractionGeneration = readInteractionGeneration()
-  const hasNewUserIntent = (): boolean =>
-    readInteractionId() !== entryInteractionId || readInteractionGeneration() !== entryInteractionGeneration
+  const hasNewUserIntent = (): boolean => {
+    const generation = readInteractionGeneration()
+    // With the persistent count, only a FRESH declaration after entry counts;
+    // a pre-send session closing during the send leaves the count unchanged.
+    // Callers injecting only the legacy live getter keep the id+generation gate.
+    if (deps.getLastInteractionDeclareGeneration && entryInteractionGeneration !== null && generation !== null) {
+      return generation !== entryInteractionGeneration
+    }
+    return readInteractionId() !== entryInteractionId || generation !== entryInteractionGeneration
+  }
   const displayedMatchesEntry = (): boolean => {
     try {
       const cur = deps.controller.displayedRoute
@@ -4837,11 +4854,13 @@ const Messages = ({
     } catch {
       // fail-closed: navigation below still runs
     }
-    // Explicit back-to-bottom bypasses the streaming auto-stop cap for the
-    // CURRENT response only. Set synchronously before the navigation/keeper
-    // can observe growth; a new send clears it below.
+    // Explicit back-to-bottom only re-enters follow for the CURRENT response;
+    // the streaming auto-stop cap still applies. If that reply's top-edge
+    // arrival is still ahead it stops at arrival; if already reached/passed it
+    // follows to the reply's end without a yank. Set synchronously before the
+    // navigation/keeper can observe growth; a new send clears it below.
     try {
-      anchorMaintainerRef.current.bypassAutoStop(getActiveStreamingReplyId())
+      anchorMaintainerRef.current.noteManualBottomResume(getActiveStreamingReplyId())
     } catch {
       // fail-closed: navigation below still runs
     }
@@ -4864,10 +4883,10 @@ const Messages = ({
   const autoScrollToBottom = useCallback(
     (payload?: { topicId?: string }) => {
       // A new send re-arms auto-stop for the incoming response. Unrelated
-      // topic sends keep the current response's bypass untouched.
+      // topic sends keep the current response's resume state untouched.
       if (!payload?.topicId || payload.topicId === topic.id) {
         try {
-          anchorMaintainerRef.current.clearAutoStopBypass()
+          anchorMaintainerRef.current.clearManualBottomResume()
         } catch {
           // fail-closed: send-bottom intent proceeds unchanged
         }
@@ -4918,6 +4937,13 @@ const Messages = ({
         getActiveInteractionGeneration: () => {
           try {
             return controller.activeInteractionDeclareGeneration
+          } catch {
+            return null
+          }
+        },
+        getLastInteractionDeclareGeneration: () => {
+          try {
+            return controller.lastUserIntentDeclareGeneration
           } catch {
             return null
           }
@@ -6828,12 +6854,12 @@ const Messages = ({
         opts?.bottomFollow === true ? { bottomFollow: true } : undefined
       )
       if (!out.taken) return out
-      // A genuine physical-bottom user scroll resumes follow and bypasses the
-      // streaming auto-stop cap for the remainder of THIS response. Click-pause
-      // (no bottomFollow) and scroll-away takeovers never arm the bypass.
+      // A genuine physical-bottom user scroll re-enters follow for THIS
+      // response; it does not bypass the auto-stop cap. Click-pause
+      // (no bottomFollow) and scroll-away takeovers never arm the resume state.
       if (opts?.bottomFollow === true) {
         try {
-          anchorMaintainerRef.current.bypassAutoStop(getActiveStreamingReplyId())
+          anchorMaintainerRef.current.noteManualBottomResume(getActiveStreamingReplyId())
         } catch {
           // fail-closed: takeover state already advanced above
         }

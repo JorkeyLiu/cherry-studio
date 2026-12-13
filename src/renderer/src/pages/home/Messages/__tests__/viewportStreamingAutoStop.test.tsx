@@ -1,8 +1,10 @@
 /**
  * Streaming auto-stop at the viewport level: the same sole keeper writer must
  * clamp bottom follow at the active assistant row start, hand the controller to
- * anchored reading, and never resume on passive growth. Manual intent and an
- * explicit bypass outrank the automatic stop.
+ * anchored reading, and never resume on passive growth. Manual intent is
+ * separate: an explicit resume only re-enters follow — the cap still fires at
+ * the top-edge arrival if it is still ahead, while a reply already taller than
+ * one screen follows to its end without an immediate yank.
  */
 import { act, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -367,30 +369,73 @@ describe('streaming auto-stop in the shared keeper', () => {
     keeper.unmount()
   })
 
-  it('an explicit bypass for the current response keeps following through growth', () => {
+  it('manual resume while the top-edge arrival is still ahead still auto-stops at arrival', () => {
     const controller = new RouteViewportController(TARGET)
     driveBottom(controller)
     const surface = buildSurface()
     const keeper = renderKeeper(controller, surface)
+
+    // At resume time the content bottom (600) is below the heading's arrival
+    // line (HEADER_DOC_TOP = 710): the arrival is still ahead.
     act(() => {
-      surface.maintainerRef.current?.bypassAutoStop(REPLY_ID)
+      surface.maintainerRef.current?.noteManualBottomResume(REPLY_ID)
       keeper.rerender(1)
     })
+    expect(surface.container.scrollTop).toBe(BOTTOM_INITIAL)
+    expect(controller.currentViewport).toBe('bottom')
+
+    // Later growth pushes the bottom past the arrival line: the cap fires
+    // exactly as on send-follow, despite the manual resume.
     act(() => {
       surface.setScrollHeight(HEIGHT_GROWN)
       keeper.rerender(2)
     })
-    expect(surface.container.scrollTop).toBe(HEIGHT_GROWN - CLIENT_HEIGHT)
-    expect(controller.currentViewport).toBe('bottom')
+    expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP)
+    expect(controller.currentViewport).toBe('anchored')
+    expect(controller.getAnchorFor(TARGET)).toEqual({ kind: 'message', messageId: REPLY_ID, offset: -HEADER_OFFSET })
 
-    // A new response (different id / cleared bypass) re-arms the cap.
-    act(() => {
-      surface.maintainerRef.current?.clearAutoStopBypass()
-      keeper.rerender(3)
-    })
+    // Passive growth afterwards never resumes follow.
     act(() => {
       surface.setScrollHeight(HEIGHT_MORE)
-      keeper.rerender(4)
+      keeper.rerender(3)
+    })
+    expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP)
+    expect(controller.currentViewport).toBe('anchored')
+    keeper.unmount()
+  })
+
+  it('manual resume after the top edge passed follows this reply to its end without a yank', () => {
+    const controller = new RouteViewportController(TARGET)
+    driveBottom(controller)
+    const surface = buildSurface()
+    const keeper = renderKeeper(controller, surface)
+
+    // The reply already spans more than one usable viewport at resume time.
+    act(() => {
+      surface.setScrollHeight(HEIGHT_GROWN)
+      surface.maintainerRef.current?.noteManualBottomResume(REPLY_ID)
+      keeper.rerender(1)
+    })
+    // The arrival is behind, so the resume settles to follow-to-end: no
+    // clamp and no anchored-reading transition, despite the tall reply.
+    expect(surface.container.scrollTop).toBe(HEIGHT_GROWN - CLIENT_HEIGHT)
+    expect(controller.currentViewport).toBe('bottom')
+    expect(controller.getAnchorFor(TARGET)).toBeNull()
+
+    // Further growth of the same reply keeps following; no immediate yank.
+    act(() => {
+      surface.setScrollHeight(HEIGHT_MORE)
+      keeper.rerender(2)
+    })
+    expect(surface.container.scrollTop).toBe(HEIGHT_MORE - CLIENT_HEIGHT)
+    expect(controller.currentViewport).toBe('bottom')
+
+    // Clearing the resume state (as a new send does) re-arms the cap: the
+    // harness keeps the same reply id, so the active reply now clamps at its
+    // own heading instead of continuing to follow.
+    act(() => {
+      surface.maintainerRef.current?.clearManualBottomResume()
+      keeper.rerender(3)
     })
     expect(surface.container.scrollTop).toBe(HEADER_DOC_TOP)
     expect(controller.currentViewport).toBe('anchored')

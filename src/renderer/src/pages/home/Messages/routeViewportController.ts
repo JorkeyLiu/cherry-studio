@@ -1825,6 +1825,16 @@ export class RouteViewportController {
   get activeInteractionDeclareGeneration(): number | null {
     return this.activeInteractionGeneration
   }
+  /**
+   * Monotonic declaration count for this controller, retained after a session
+   * closes. Send-bottom currency checks use it so that ending a gesture which
+   * began BEFORE the explicit send is not mistaken for new user intent; only a
+   * fresh `declareUserIntent()` after send entry advances it. Null until the
+   * first genuine input.
+   */
+  get lastUserIntentDeclareGeneration(): number | null {
+    return this.interactionDeclareSeq > 0 ? this.interactionDeclareSeq : null
+  }
 
   /** Explicit end (event-driven `scrollend` path and compatibility). */
   clearUserIntent(): void {

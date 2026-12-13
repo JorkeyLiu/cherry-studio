@@ -8,6 +8,9 @@
  * STOP: nothing here (or in the keeper) ever resumes following on passive
  * growth — only explicit back-to-bottom, a deliberate physical-bottom user
  * scroll, or a new send does that, through the existing controller paths.
+ * An explicit resume still obeys the cap: if the row-start arrival was
+ * already behind at resume time, that reply is followed to its end instead
+ * of pulling the viewport away from the bottom the user just chose.
  *
  * The usable viewport top is the scroll host's top clearance (its
  * scroll-padding-top), not the raw scrollport edge: the floating chat titlebar
@@ -28,6 +31,13 @@ export interface StreamingAutoStopInput {
   rowViewportTop: number
   /** Usable top clearance of the scroll host (its scroll-padding-top), >= 0. */
   viewportInset: number
+  /**
+   * True when bottom follow was just re-entered by an explicit back-to-bottom
+   * or a deliberate physical-bottom scroll. The cap still applies: this only
+   * lets the planner report that the row-start arrival was already behind at
+   * resume time, in which case following continues to this reply's end.
+   */
+  manualBottomResume?: boolean
 }
 
 export interface StreamingAutoStopDecision {
@@ -35,6 +45,8 @@ export interface StreamingAutoStopDecision {
   stop: boolean
   /** Clamped scrollTop that lands the row start on the usable top line (or the reachable edge). */
   clampedScrollTop: number
+  /** Manual resume found the arrival already behind; settle this reply to follow-to-end. */
+  boundaryAlreadyReached?: boolean
 }
 
 /**
@@ -57,7 +69,7 @@ export const planStreamingAutoStop = (
   input: StreamingAutoStopInput | null | undefined
 ): StreamingAutoStopDecision | null => {
   if (!input) return null
-  const { bottomTarget, scrollTop, rowViewportTop, viewportInset } = input
+  const { bottomTarget, scrollTop, rowViewportTop, viewportInset, manualBottomResume } = input
   if (!Number.isFinite(bottomTarget) || !Number.isFinite(scrollTop) || !Number.isFinite(rowViewportTop)) return null
   const inset = Number.isFinite(viewportInset) && viewportInset > 0 ? viewportInset : 0
   // Row top in content coordinates: growth below the row never moves it, so
@@ -67,6 +79,15 @@ export const planStreamingAutoStop = (
   // Scroll position at which the row start sits exactly on the usable top
   // line. Following any further would slide the row under the floating band.
   const stopAt = rowDocTop - inset
+  if (manualBottomResume === true && stopAt <= bottomTarget) {
+    // A manual back-to-bottom resume cannot re-create a past arrival. The
+    // reply already spans more than one usable viewport, so the row start is
+    // at or above the usable top line when following lands at the bottom.
+    // Continue to this reply's end instead of yanking away from the bottom
+    // the user just chose. Equality counts as already reached for the same
+    // reason. Checked before the normal clamp so it wins whenever both hold.
+    return { stop: false, clampedScrollTop: bottomTarget, boundaryAlreadyReached: true }
+  }
   if (bottomTarget > stopAt) {
     // Reachable scroll range only: never request a negative position, and
     // never exceed this frame's physical bottom.
