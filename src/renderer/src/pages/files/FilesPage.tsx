@@ -1,16 +1,14 @@
 import { ExclamationCircleOutlined } from '@ant-design/icons'
-import { loggerService } from '@logger'
-import { DeleteIcon, EditIcon } from '@renderer/components/Icons'
+import { DeleteIcon } from '@renderer/components/Icons'
 import db from '@renderer/databases'
 import { getFileFieldLabel } from '@renderer/i18n/label'
 import type { SortField, SortOrder } from '@renderer/services/FileAction'
-import { handleDelete, handleRename, sortFiles, tempFilesSort } from '@renderer/services/FileAction'
+import { handleDelete as deleteFile, handleRename as renameFile } from '@renderer/services/FileAction'
+import { sortFiles, tempFilesSort } from '@renderer/services/FileAction'
 import FileManager from '@renderer/services/FileManager'
 import type { FileMetadata } from '@renderer/types'
 import { FILE_TYPE } from '@renderer/types'
-import { formatFileSize } from '@renderer/utils'
-import { Button, Checkbox, Empty, Flex, Input, Popconfirm, Spin } from 'antd'
-import dayjs from 'dayjs'
+import { Button, Empty, Flex, Input, Popconfirm, Spin } from 'antd'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   ArrowDownNarrowWide,
@@ -19,37 +17,46 @@ import {
   FileImage,
   FileText,
   FileType as FileTypeIcon,
+  LayoutGrid,
+  List,
   Search
 } from 'lucide-react'
 import type { FC } from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 import FileList from './FileList'
-import { type FilesTabKey, getFilesSessionSnapshot, rememberFilesSession } from './filesSessionMemory'
-
-const logger = loggerService.withContext('FilesPage')
+import {
+  type FilesTabKey,
+  type FilesViewMode,
+  getFilesSessionSnapshot,
+  rememberFilesSession
+} from './filesSessionMemory'
 
 const FilesPage: FC = () => {
   const { t } = useTranslation()
   const [fileType, setFileType] = useState<FilesTabKey>(() => getFilesSessionSnapshot()?.fileType ?? 'document')
+  const [viewMode, setViewMode] = useState<FilesViewMode>(
+    () =>
+      getFilesSessionSnapshot()?.viewMode ?? (getFilesSessionSnapshot()?.fileType === FILE_TYPE.IMAGE ? 'grid' : 'list')
+  )
   const [sortField, setSortField] = useState<SortField>(() => getFilesSessionSnapshot()?.sortField ?? 'created_at')
   const [sortOrder, setSortOrder] = useState<SortOrder>(() => getFilesSessionSnapshot()?.sortOrder ?? 'desc')
   const [search, setSearch] = useState(() => getFilesSessionSnapshot()?.search ?? '')
-  const [selectedFileIds, setSelectedFileIds] = useState<string[]>([])
+  const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(() => new Set())
 
   // Selection never outlives the rows it was made on: switching the category
   // filter or narrowing the search clears it instead of keeping invisible ids.
   useEffect(() => {
-    setSelectedFileIds([])
+    setSelectedFileIds(new Set())
   }, [fileType, search])
 
   // The files page is a dialog that unmounts on close: remember the browsing
   // context so a reopen in this app session resumes where the user left off.
   useEffect(() => {
-    rememberFilesSession({ fileType, search, sortField, sortOrder })
-  }, [fileType, search, sortField, sortOrder])
+    rememberFilesSession({ fileType, viewMode, search, sortField, sortOrder })
+  }, [fileType, viewMode, search, sortField, sortOrder])
 
   // Tag the query result with the tab it belongs to: on a tab switch Dexie may
   // keep the previous result until the new query resolves, and a stale list
@@ -65,89 +72,50 @@ const FilesPage: FC = () => {
   const files = filesResult?.rows
   const filesReady = filesResult?.tab === fileType
 
-  const sortedFiles = useMemo(
-    () => (files ? sortFiles(files, sortField, sortOrder) : []),
-    [files, sortField, sortOrder]
-  )
-
+  // One data derivation: narrow the results first, then sort what remains.
+  // All JSX construction belongs to FileList; this layer only owns data.
   const visibleFiles = useMemo(() => {
     const query = search.trim().toLowerCase()
-    if (!query) {
-      return sortedFiles
-    }
-    return sortedFiles.filter((file) => {
-      const displayName = FileManager.formatFileName(file)
-      return displayName.toLowerCase().includes(query) || file.origin_name?.toLowerCase().includes(query)
+    const filtered = query
+      ? (files ?? []).filter((file) => {
+          const displayName = FileManager.formatFileName(file)
+          return displayName.toLowerCase().includes(query) || file.origin_name?.toLowerCase().includes(query)
+        })
+      : (files ?? [])
+    return sortFiles(filtered, sortField, sortOrder)
+  }, [files, search, sortField, sortOrder])
+
+  const handleBatchDelete = useCallback(async () => {
+    const ids = [...selectedFileIds]
+    await Promise.all(ids.map((id) => deleteFile(id, t)))
+    setSelectedFileIds(new Set())
+  }, [selectedFileIds, t])
+
+  const handleToggleSelect = useCallback((file: FileMetadata) => {
+    setSelectedFileIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(file.id)) next.delete(file.id)
+      else next.add(file.id)
+      return next
     })
-  }, [search, sortedFiles])
+  }, [])
 
-  const isImageTab = fileType === FILE_TYPE.IMAGE
-  const selectable = !isImageTab
+  const handleSelectAll = useCallback(
+    (checked: boolean) =>
+      setSelectedFileIds(checked ? new Set(visibleFiles.map((file) => file.id)) : new Set<string>()),
+    [visibleFiles]
+  )
 
-  const handleBatchDelete = async () => {
-    await Promise.all(selectedFileIds.map((fileId) => handleDelete(fileId, t)))
-    setSelectedFileIds([])
-  }
-
-  const handleSelectFile = (fileId: string, checked: boolean) => {
-    if (checked) {
-      setSelectedFileIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]))
-    } else {
-      setSelectedFileIds((prev) => prev.filter((id) => id !== fileId))
-    }
-  }
-
-  const handleSelectAll = (checked: boolean) => {
-    if (checked) {
-      setSelectedFileIds(visibleFiles.map((file) => file.id))
-    } else {
-      setSelectedFileIds([])
-    }
-  }
-
-  const rows = visibleFiles.map((file) => {
-    logger.debug('FileItem', file)
-    return {
-      key: file.id,
-      name: (
-        <FileNameLink onClick={() => window.api.file.openPath(FileManager.getFilePath(file))}>
-          {FileManager.formatFileName(file)}
-        </FileNameLink>
-      ),
-      size: formatFileSize(file.size),
-      count: file.count,
-      created_at: file.created_at ? dayjs(file.created_at).format('MM-DD HH:mm') : '—',
-      selected: selectedFileIds.includes(file.id),
-      onSelect: selectable ? (checked: boolean) => handleSelectFile(file.id, checked) : undefined,
-      actions: (
-        <Flex align="center" gap={0} style={{ opacity: 0.7 }}>
-          <Button
-            type="text"
-            size="small"
-            data-testid="file-action-rename"
-            icon={<EditIcon size={14} />}
-            onClick={() => handleRename(file.id)}
-          />
-          <Popconfirm
-            title={t('files.delete.title')}
-            description={t('files.delete.content')}
-            okText={t('common.confirm')}
-            cancelText={t('common.cancel')}
-            onConfirm={() => handleDelete(file.id, t)}
-            placement="left"
-            icon={<ExclamationCircleOutlined style={{ color: 'red' }} />}>
-            <Button
-              type="text"
-              size="small"
-              danger
-              data-testid="file-action-delete"
-              icon={<DeleteIcon size={14} className="lucide-custom" />}
-            />
-          </Popconfirm>
-        </Flex>
-      )
-    }
-  })
+  const handleOpen = useCallback((file: FileMetadata) => window.api.file.openPath(FileManager.getFilePath(file)), [])
+  const handleRename = useCallback((file: FileMetadata) => {
+    void renameFile(file.id)
+  }, [])
+  const handleDelete = useCallback(
+    (file: FileMetadata) => {
+      void deleteFile(file.id, t)
+    },
+    [t]
+  )
 
   const categories = [
     { key: FILE_TYPE.DOCUMENT, label: t('files.document'), icon: <FileIcon size={14} /> },
@@ -156,8 +124,7 @@ const FilesPage: FC = () => {
     { key: 'all', label: t('files.all'), icon: <FileText size={14} /> }
   ] as const
 
-  const allVisibleSelected = visibleFiles.length > 0 && selectedFileIds.length === visibleFiles.length
-  const someSelected = selectedFileIds.length > 0 && selectedFileIds.length < visibleFiles.length
+  const selectedCount = selectedFileIds.size
 
   return (
     <Container data-testid="files-page">
@@ -208,33 +175,43 @@ const FilesPage: FC = () => {
               </SortButton>
             ))}
           </Flex>
-          {selectable && (
-            <Flex align="center" gap={8}>
-              <Checkbox
-                checked={allVisibleSelected}
-                indeterminate={someSelected}
-                disabled={visibleFiles.length === 0}
-                onChange={(e) => handleSelectAll(e.target.checked)}>
-                {t('files.batch_operation')}
-              </Checkbox>
-              <Popconfirm
-                title={t('files.delete.title')}
-                description={t('files.delete.content')}
-                okText={t('common.confirm')}
-                cancelText={t('common.cancel')}
-                onConfirm={handleBatchDelete}
-                placement="bottom"
-                icon={<ExclamationCircleOutlined style={{ color: 'red' }} />}>
-                <Button
-                  size="small"
-                  danger
-                  disabled={selectedFileIds.length === 0}
-                  data-testid="files-batch-delete"
-                  icon={<DeleteIcon size={14} className="lucide-custom" />}>
-                  {`${t('files.batch_delete')}${selectedFileIds.length > 0 ? ` (${selectedFileIds.length})` : ''}`}
-                </Button>
-              </Popconfirm>
-            </Flex>
+          <ViewGroup role="group">
+            <ViewButton
+              size="small"
+              active={viewMode === 'list'}
+              aria-label={t('files.view_list')}
+              aria-pressed={viewMode === 'list'}
+              data-testid="files-view-list"
+              icon={<List size={14} />}
+              onClick={() => setViewMode('list')}
+            />
+            <ViewButton
+              size="small"
+              active={viewMode === 'grid'}
+              aria-label={t('files.view_grid')}
+              aria-pressed={viewMode === 'grid'}
+              data-testid="files-view-grid"
+              icon={<LayoutGrid size={14} />}
+              onClick={() => setViewMode('grid')}
+            />
+          </ViewGroup>
+          {selectedCount > 0 && (
+            <Popconfirm
+              title={t('files.delete.title')}
+              description={t('files.delete.content')}
+              okText={t('common.confirm')}
+              cancelText={t('common.cancel')}
+              onConfirm={handleBatchDelete}
+              placement="bottom"
+              icon={<ExclamationCircleOutlined style={{ color: 'red' }} />}>
+              <Button
+                size="small"
+                danger
+                data-testid="files-batch-delete"
+                icon={<DeleteIcon size={14} className="lucide-custom" />}>
+                {`${t('files.batch_delete')} (${selectedCount})`}
+              </Button>
+            </Popconfirm>
           )}
         </Flex>
       </Toolbar>
@@ -248,7 +225,18 @@ const FilesPage: FC = () => {
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common.no_results')} />
           </StateWrapper>
         ) : (
-          <FileList id={fileType} list={rows} files={visibleFiles} selectable={selectable} ready={filesReady} />
+          <FileList
+            id={fileType}
+            viewMode={viewMode}
+            files={visibleFiles}
+            selectedIds={selectedFileIds}
+            onToggleSelect={handleToggleSelect}
+            onSelectAll={handleSelectAll}
+            onOpen={handleOpen}
+            onRename={handleRename}
+            onDelete={handleDelete}
+            ready={filesReady}
+          />
         )}
       </ListArea>
     </Container>
@@ -286,6 +274,15 @@ const CategoryGroup = styled.div`
   border-radius: var(--list-item-border-radius);
 `
 
+const ViewGroup = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 0.5px solid var(--color-border);
+  border-radius: var(--list-item-border-radius);
+`
+
 const CategoryButton = styled(Button)<{ active?: boolean }>`
   display: flex;
   align-items: center;
@@ -301,6 +298,19 @@ const CategoryButton = styled(Button)<{ active?: boolean }>`
     background-color: var(--color-list-item-hover) !important;
     color: var(--color-text) !important;
   }
+`
+
+const ViewButton = styled(Button)<{ active?: boolean }>`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--list-item-border-radius);
+  border: 0.5px solid ${(props) => (props.active ? 'var(--color-border)' : 'transparent')};
+  background-color: ${(props) => (props.active ? 'var(--color-list-item)' : 'transparent')};
+  color: ${(props) => (props.active ? 'var(--color-text)' : 'var(--color-text-secondary)')};
 `
 
 const SearchInput = styled(Input)`
@@ -345,18 +355,6 @@ const StateWrapper = styled.div`
   flex: 1;
   min-height: 0;
   padding: 24px;
-`
-
-const FileNameLink = styled.span`
-  font-size: 13px;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-
-  &:hover {
-    color: var(--color-primary);
-  }
 `
 
 export default FilesPage

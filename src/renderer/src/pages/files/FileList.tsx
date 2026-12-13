@@ -1,49 +1,62 @@
 import { ExclamationCircleOutlined } from '@ant-design/icons'
-import { DeleteIcon } from '@renderer/components/Icons'
+import { DeleteIcon, EditIcon } from '@renderer/components/Icons'
 import { DynamicVirtualList, type DynamicVirtualListRef } from '@renderer/components/VirtualList'
-import { handleDelete } from '@renderer/services/FileAction'
 import FileManager from '@renderer/services/FileManager'
 import type { FileMetadata } from '@renderer/types'
 import { FILE_TYPE } from '@renderer/types'
 import { formatFileSize } from '@renderer/utils'
-import { Checkbox, Image, Spin } from 'antd'
-import React, { memo, useCallback, useEffect, useRef } from 'react'
+import { Button, Checkbox, Image, Popconfirm } from 'antd'
+import dayjs from 'dayjs'
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
-import { type FilesTabKey, getFilesTabScroll, rememberFilesTabScroll } from './filesSessionMemory'
-
-export interface FileRow {
-  key: string
-  name: React.ReactNode
-  size: string
-  count?: number
-  created_at: string
-  selected: boolean
-  onSelect?: (checked: boolean) => void
-  actions: React.ReactNode
-}
+import { getFileIcon } from './fileIcon'
+import { type FilesTabKey, type FilesViewMode, getFilesTabScroll, rememberFilesTabScroll } from './filesSessionMemory'
 
 interface FileListProps {
   id: FilesTabKey
-  list: FileRow[]
-  files?: FileMetadata[]
-  selectable?: boolean
-  /** The rows belong to `id`; a stale list from the previous tab must not restore into it. */
+  viewMode: FilesViewMode
+  files: FileMetadata[]
+  selectedIds: ReadonlySet<string>
+  onToggleSelect: (file: FileMetadata) => void
+  onSelectAll: (checked: boolean) => void
+  onOpen: (file: FileMetadata) => void
+  onRename: (file: FileMetadata) => void
+  onDelete: (file: FileMetadata) => void
+  /** The files belong to `id`; a stale list from the previous tab must not restore into it. */
   ready?: boolean
 }
 
+/** One virtual row is one file (list) or one row of tiles (grid). */
+type VirtualRow = FileMetadata | FileMetadata[]
+
 const RESTORE_MAX_FRAMES = 60
+const LIST_ROW_HEIGHT = 44
+const MIN_TILE_WIDTH = 120
+const GRID_GAP = 12
+const TILE_MEDIA_HEIGHT = 112
+const TILE_LABEL_HEIGHT = 40
+const GRID_ROW_HEIGHT = TILE_MEDIA_HEIGHT + TILE_LABEL_HEIGHT + GRID_GAP
+const DEFAULT_GRID_COLUMNS = 4
+const SCROLLER_HORIZONTAL_PADDING = 32
 
 /**
- * Restores and captures one tab's scroll offset.
+ * Restores and captures one tab/view's scroll offset.
  *
- * Restore applies once per ready target tab and never depends on the list
- * contents, so a search/sort/row change cannot force the viewport back. Capture
- * is continuous through scroll events and commits the last observed offset on
- * unmount, so an emptied result can never zero the remembered tab offset.
+ * Restore applies once per ready target tab and view and never depends on the
+ * list contents, so a search/sort/row change cannot force the viewport back.
+ * Capture is continuous through scroll events and commits the last observed
+ * offset on unmount, so an emptied result can never zero the remembered offset.
+ * Detached nodes (isConnected === false) report scrollTop 0 in Chromium; those
+ * events are ignored instead of overwriting the captured value.
  */
-const useFilesScrollMemory = (id: FilesTabKey, ready: boolean, getScrollElement: () => HTMLDivElement | null): void => {
+const useFilesScrollMemory = (
+  id: FilesTabKey,
+  viewMode: FilesViewMode,
+  ready: boolean,
+  getScrollElement: () => HTMLDivElement | null
+): void => {
   const lastScrollTopRef = useRef(0)
 
   useEffect(() => {
@@ -51,26 +64,27 @@ const useFilesScrollMemory = (id: FilesTabKey, ready: boolean, getScrollElement:
     const element = getScrollElement()
     if (!element) return
     lastScrollTopRef.current = element.scrollTop
-    const handleScroll = () => {
+    const handleScroll = (event: Event) => {
+      if (!(event.currentTarget as HTMLElement | null)?.isConnected) return
       const scrollTop = element.scrollTop
       lastScrollTopRef.current = scrollTop
       // A collapsed (empty) list clamps to 0; keep the previous offset then.
       if (element.scrollHeight > element.clientHeight || scrollTop > 0) {
-        rememberFilesTabScroll(id, scrollTop)
+        rememberFilesTabScroll(id, viewMode, scrollTop)
       }
     }
     element.addEventListener('scroll', handleScroll, { passive: true })
     return () => {
       element.removeEventListener('scroll', handleScroll)
-      rememberFilesTabScroll(id, lastScrollTopRef.current)
+      rememberFilesTabScroll(id, viewMode, lastScrollTopRef.current)
     }
-  }, [id, ready, getScrollElement])
+  }, [id, viewMode, ready, getScrollElement])
 
   useEffect(() => {
     if (!ready) return
     const element = getScrollElement()
     if (!element) return
-    const saved = getFilesTabScroll(id)
+    const saved = getFilesTabScroll(id, viewMode)
     let frame = 0
     let raf = 0
     const apply = () => {
@@ -89,117 +103,207 @@ const useFilesScrollMemory = (id: FilesTabKey, ready: boolean, getScrollElement:
     return () => {
       if (raf) cancelAnimationFrame(raf)
     }
-  }, [id, ready, getScrollElement])
+  }, [id, viewMode, ready, getScrollElement])
 }
 
-const FileList: React.FC<FileListProps> = ({ id, list, files, selectable = true, ready = true }) => {
+const FileList: React.FC<FileListProps> = ({
+  id,
+  viewMode,
+  files,
+  selectedIds,
+  onToggleSelect,
+  onSelectAll,
+  onOpen,
+  onRename,
+  onDelete,
+  ready = true
+}) => {
   const { t } = useTranslation()
-  const estimateSize = useCallback(() => 48, [])
-  const isImageGrid = id === FILE_TYPE.IMAGE && !!files?.length
+  const isGrid = viewMode === 'grid'
   const virtualListRef = useRef<DynamicVirtualListRef | null>(null)
-  const imageGridRef = useRef<HTMLDivElement | null>(null)
-  const getScrollElement = useCallback((): HTMLDivElement | null => {
-    if (isImageGrid) return imageGridRef.current
-    return virtualListRef.current?.scrollElement() ?? null
-  }, [isImageGrid])
-  useFilesScrollMemory(id, ready, getScrollElement)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const [columns, setColumns] = useState(DEFAULT_GRID_COLUMNS)
 
-  if (id === FILE_TYPE.IMAGE && files?.length && files?.length > 0) {
-    return (
-      <ImageGrid ref={imageGridRef}>
-        <Image.PreviewGroup>
-          <GridRow>
-            {files.map((file) => (
-              <ImageWrapper key={file.id}>
-                <LoadingWrapper>
-                  <Spin />
-                </LoadingWrapper>
-                <Image
-                  src={FileManager.getFileUrl(file)}
-                  style={{ height: '100%', objectFit: 'cover', cursor: 'pointer' }}
-                  preview={{ mask: false }}
-                  onLoad={(e) => {
-                    const img = e.target as HTMLImageElement
-                    img.parentElement?.classList.add('loaded')
-                  }}
+  const getScrollElement = useCallback((): HTMLDivElement | null => virtualListRef.current?.scrollElement() ?? null, [])
+  useFilesScrollMemory(id, viewMode, ready, getScrollElement)
+
+  // The scroller is shared by both views; only its row payload changes. Width
+  // measurement drives the number of tiles per virtual row in grid mode.
+  useEffect(() => {
+    if (!isGrid) return
+    const node = containerRef.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    const applyWidth = (width: number) => {
+      if (!width) return
+      const usable = Math.max(0, width - SCROLLER_HORIZONTAL_PADDING)
+      setColumns(Math.max(1, Math.floor((usable + GRID_GAP) / (MIN_TILE_WIDTH + GRID_GAP))))
+    }
+    applyWidth(node.clientWidth)
+    const observer = new ResizeObserver((entries) => applyWidth(entries[0]?.contentRect.width ?? 0))
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [isGrid])
+
+  const virtualRows = useMemo<VirtualRow[]>(() => {
+    if (!isGrid) return files
+    const rows: FileMetadata[][] = []
+    for (let index = 0; index < files.length; index += columns) {
+      rows.push(files.slice(index, index + columns))
+    }
+    return rows
+  }, [files, isGrid, columns])
+
+  const estimateSize = useCallback(() => (isGrid ? GRID_ROW_HEIGHT : LIST_ROW_HEIGHT), [isGrid])
+
+  const renderRow = (row: VirtualRow): React.ReactNode => {
+    if (isGrid) {
+      return (
+        <GridRow $columns={columns} data-testid="file-grid-row">
+          {(row as FileMetadata[]).map((file) => {
+            const selected = selectedIds.has(file.id)
+            const isImage = file.type === FILE_TYPE.IMAGE
+            return (
+              <TileWrapper key={file.id} data-testid="file-tile" data-file-id={file.id} $selected={selected}>
+                <TileSelect
+                  checked={selected}
+                  aria-label={t('common.select')}
+                  data-testid="file-row-select"
+                  onChange={() => onToggleSelect(file)}
                 />
-                <ImageInfo>
-                  <div>{formatFileSize(file.size)}</div>
-                </ImageInfo>
-                <DeleteButton
-                  title={t('files.delete.title')}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    window.modal.confirm({
-                      title: t('files.delete.title'),
-                      content: t('files.delete.content'),
-                      okText: t('common.confirm'),
-                      cancelText: t('common.cancel'),
-                      centered: true,
-                      onOk: () => {
-                        void handleDelete(file.id, t)
-                      },
-                      icon: <ExclamationCircleOutlined style={{ color: 'red' }} />
-                    })
-                  }}>
-                  <DeleteIcon size={14} className="lucide-custom" />
-                </DeleteButton>
-              </ImageWrapper>
-            ))}
-          </GridRow>
-        </Image.PreviewGroup>
-      </ImageGrid>
+                <TileMedia>
+                  {isImage ? (
+                    <TileImage
+                      src={FileManager.getFileUrl(file)}
+                      preview={{ mask: false }}
+                      onLoad={(event) => {
+                        const image = event.target as HTMLImageElement
+                        image.parentElement?.classList.add('loaded')
+                      }}
+                    />
+                  ) : (
+                    <TileIcon>{getFileIcon(file.ext)}</TileIcon>
+                  )}
+                  <TileHoverInfo>{formatFileSize(file.size)}</TileHoverInfo>
+                  <TileDelete
+                    className="file-tile-delete"
+                    title={t('files.delete.title')}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onDelete(file)
+                    }}>
+                    <DeleteIcon size={14} className="lucide-custom" />
+                  </TileDelete>
+                </TileMedia>
+                <TileLabel onClick={() => onOpen(file)}>{FileManager.formatFileName(file)}</TileLabel>
+              </TileWrapper>
+            )
+          })}
+        </GridRow>
+      )
+    }
+
+    const file = row as FileMetadata
+    const selected = selectedIds.has(file.id)
+    return (
+      <Row data-testid="file-row" data-row-key={file.id} $selected={selected} onClick={() => onToggleSelect(file)}>
+        <CheckboxCell>
+          <Checkbox
+            checked={selected}
+            aria-label={t('common.select')}
+            data-testid="file-row-select"
+            onChange={() => onToggleSelect(file)}
+            onClick={(event) => event.stopPropagation()}
+          />
+        </CheckboxCell>
+        <NameCell>
+          <FileNameLink
+            onClick={(event) => {
+              event.stopPropagation()
+              onOpen(file)
+            }}>
+            {FileManager.formatFileName(file)}
+          </FileNameLink>
+        </NameCell>
+        <MetaCell>{formatFileSize(file.size)}</MetaCell>
+        <MetaCell>{file.count}</MetaCell>
+        <MetaCell>{file.created_at ? dayjs(file.created_at).format('MM-DD HH:mm') : '—'}</MetaCell>
+        <ActionsCell onClick={(event) => event.stopPropagation()}>
+          <RowActions>
+            <Button
+              type="text"
+              size="small"
+              data-testid="file-action-rename"
+              icon={<EditIcon size={14} />}
+              onClick={() => onRename(file)}
+            />
+            <Popconfirm
+              title={t('files.delete.title')}
+              description={t('files.delete.content')}
+              okText={t('common.confirm')}
+              cancelText={t('common.cancel')}
+              onConfirm={() => onDelete(file)}
+              placement="left"
+              icon={<ExclamationCircleOutlined style={{ color: 'red' }} />}>
+              <Button
+                type="text"
+                size="small"
+                danger
+                data-testid="file-action-delete"
+                icon={<DeleteIcon size={14} className="lucide-custom" />}
+              />
+            </Popconfirm>
+          </RowActions>
+        </ActionsCell>
+      </Row>
     )
   }
 
+  const allVisibleSelected = files.length > 0 && selectedIds.size === files.length
+  const someSelected = selectedIds.size > 0 && selectedIds.size < files.length
+
   return (
-    <ListColumn>
-      <HeaderRow $selectable={selectable} data-testid="files-header-row">
-        <div />
-        <HeaderCell>{t('files.name')}</HeaderCell>
-        <HeaderCell>{t('files.size')}</HeaderCell>
-        <HeaderCell>{t('files.count')}</HeaderCell>
-        <HeaderCell>{t('files.created_at')}</HeaderCell>
-        <HeaderCell>{t('files.actions')}</HeaderCell>
-      </HeaderRow>
-      <DynamicVirtualList
-        ref={virtualListRef}
-        list={list}
-        estimateSize={estimateSize}
-        overscan={4}
-        autoHideScrollbar
-        scrollerStyle={{
-          flex: 1,
-          minHeight: 0,
-          height: 'auto',
-          padding: '0 16px 16px 16px'
-        }}>
-        {(item: FileRow) => (
-          <Row $selectable={selectable} data-testid="file-row" data-row-key={item.key} $selected={item.selected}>
-            <CheckboxCell>
-              {selectable && item.onSelect ? (
-                <Checkbox
-                  checked={item.selected}
-                  aria-label={t('common.select')}
-                  data-testid="file-row-select"
-                  onChange={(e) => item.onSelect?.(e.target.checked)}
-                />
-              ) : null}
-            </CheckboxCell>
-            <NameCell>{item.name}</NameCell>
-            <MetaCell>{item.size}</MetaCell>
-            <MetaCell>{item.count}</MetaCell>
-            <MetaCell>{item.created_at}</MetaCell>
-            <ActionsCell>{item.actions}</ActionsCell>
-          </Row>
-        )}
-      </DynamicVirtualList>
+    <ListColumn ref={containerRef}>
+      {!isGrid && (
+        <HeaderRow data-testid="files-header-row">
+          <CheckboxCell>
+            <Checkbox
+              checked={allVisibleSelected}
+              indeterminate={someSelected}
+              disabled={files.length === 0}
+              aria-label={t('files.batch_operation')}
+              data-testid="files-select-all"
+              onChange={(event) => onSelectAll(event.target.checked)}
+            />
+          </CheckboxCell>
+          <HeaderCell>{t('files.name')}</HeaderCell>
+          <HeaderCell>{t('files.size')}</HeaderCell>
+          <HeaderCell>{t('files.count')}</HeaderCell>
+          <HeaderCell>{t('files.created_at')}</HeaderCell>
+          <HeaderCell>{t('files.actions')}</HeaderCell>
+        </HeaderRow>
+      )}
+      <Image.PreviewGroup>
+        <DynamicVirtualList
+          ref={virtualListRef}
+          list={virtualRows}
+          estimateSize={estimateSize}
+          overscan={4}
+          autoHideScrollbar
+          data-testid="files-virtual-list"
+          scrollerStyle={{
+            flex: 1,
+            minHeight: 0,
+            height: 'auto',
+            padding: '0 16px 16px 16px'
+          }}>
+          {renderRow}
+        </DynamicVirtualList>
+      </Image.PreviewGroup>
     </ListColumn>
   )
 }
 
-const columnTemplate = (selectable: boolean) =>
-  selectable ? '32px minmax(0, 1fr) 90px 70px 110px 88px' : 'minmax(0, 1fr) 90px 70px 110px 88px'
+const columnTemplate = '32px minmax(0, 1fr) 90px 70px 110px 88px'
 
 const ListColumn = styled.div`
   display: flex;
@@ -209,9 +313,9 @@ const ListColumn = styled.div`
   overflow: hidden;
 `
 
-const HeaderRow = styled.div<{ $selectable: boolean }>`
+const HeaderRow = styled.div`
   display: grid;
-  grid-template-columns: ${(props) => columnTemplate(props.$selectable)};
+  grid-template-columns: ${columnTemplate};
   align-items: center;
   gap: 8px;
   padding: 6px 16px;
@@ -219,9 +323,9 @@ const HeaderRow = styled.div<{ $selectable: boolean }>`
   border-bottom: 0.5px solid var(--color-border);
 `
 
-const Row = styled.div<{ $selectable: boolean; $selected: boolean }>`
+const Row = styled.div<{ $selected: boolean }>`
   display: grid;
-  grid-template-columns: ${(props) => columnTemplate(props.$selectable)};
+  grid-template-columns: ${columnTemplate};
   align-items: center;
   gap: 8px;
   height: 44px;
@@ -262,35 +366,65 @@ const MetaCell = styled.div`
   text-overflow: ellipsis;
 `
 
+const RowActions = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  opacity: 0.7;
+`
+
 const ActionsCell = styled.div`
   display: flex;
   align-items: center;
   justify-content: flex-end;
 `
 
-const ImageGrid = styled.div`
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px;
-`
-
-const GridRow = styled.div`
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-  gap: 16px;
-`
-
-const ImageWrapper = styled.div`
-  position: relative;
-  aspect-ratio: 1;
+const FileNameLink = styled.span`
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+
+  &:hover {
+    color: var(--color-primary);
+  }
+`
+
+const GridRow = styled.div<{ $columns: number }>`
+  display: grid;
+  grid-template-columns: repeat(${(props) => props.$columns}, minmax(0, 1fr));
+  gap: ${GRID_GAP}px;
+  height: ${GRID_ROW_HEIGHT}px;
+`
+
+const TileWrapper = styled.div<{ $selected: boolean }>`
+  position: relative;
+  min-width: 0;
   border-radius: 8px;
+  overflow: hidden;
+  border: 0.5px solid ${(props) => (props.$selected ? 'var(--color-primary)' : 'var(--color-border)')};
   background-color: var(--color-background-soft);
+  height: ${GRID_ROW_HEIGHT}px;
+`
+
+const TileSelect = styled(Checkbox)`
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  margin: 0;
+`
+
+const TileMedia = styled.div`
+  position: relative;
+  height: ${TILE_MEDIA_HEIGHT}px;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 0.5px solid var(--color-border);
+  overflow: hidden;
 
   .ant-image {
     height: 100%;
@@ -305,52 +439,50 @@ const ImageWrapper = styled.div`
     }
   }
 
-  &:hover {
-    .ant-image.loaded {
-      transform: scale(1.05);
-    }
+  &:hover .ant-image.loaded {
+    transform: scale(1.05);
+  }
 
-    div:last-child {
-      opacity: 1;
-    }
+  &:hover .ant-image-info,
+  &:hover .file-tile-delete {
+    opacity: 1;
   }
 `
 
-const LoadingWrapper = styled.div`
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: var(--color-background-soft);
+const TileImage = styled(Image)`
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+  cursor: pointer;
 `
 
-const ImageInfo = styled.div`
+const TileIcon = styled.div`
+  font-size: 36px;
+  color: var(--color-text-3);
+  cursor: pointer;
+`
+
+const TileHoverInfo = styled.div`
   position: absolute;
   bottom: 0;
   left: 0;
   right: 0;
   background: rgba(0, 0, 0, 0.6);
   color: white;
-  padding: 5px 8px;
+  padding: 4px 6px;
+  font-size: 12px;
   opacity: 0;
   transition: opacity 0.3s ease;
-  font-size: 12px;
-
-  > div:first-child {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 `
 
-const DeleteButton = styled.div`
+const TileDelete = styled.div`
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 6px;
+  right: 6px;
   width: 24px;
   height: 24px;
   border-radius: 50%;
@@ -366,6 +498,20 @@ const DeleteButton = styled.div`
 
   &:hover {
     background-color: rgba(255, 0, 0, 0.8);
+  }
+`
+
+const TileLabel = styled.div`
+  height: ${TILE_LABEL_HEIGHT}px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &:hover {
+    color: var(--color-primary);
   }
 `
 

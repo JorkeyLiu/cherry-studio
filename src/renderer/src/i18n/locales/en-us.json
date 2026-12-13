@@ -1826,7 +1826,9 @@
     "size": "Size",
     "text": "Text",
     "title": "Files",
-    "type": "Type"
+    "type": "Type",
+    "view_grid": "Grid view",
+    "view_list": "List view"
   },
   "gpustack": {
     "keep_alive_time": {

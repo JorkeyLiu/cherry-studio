@@ -1826,7 +1826,9 @@
     "size": "大小",
     "text": "文本",
     "title": "文件",
-    "type": "类型"
+    "type": "类型",
+    "view_grid": "网格视图",
+    "view_list": "列表视图"
   },
   "gpustack": {
     "keep_alive_time": {

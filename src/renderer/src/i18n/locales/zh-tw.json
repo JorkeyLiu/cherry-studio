@@ -1826,7 +1826,9 @@
     "size": "大小",
     "text": "文字",
     "title": "檔案",
-    "type": "類型"
+    "type": "類型",
+    "view_grid": "網格檢視",
+    "view_list": "清單檢視"
   },
   "gpustack": {
     "keep_alive_time": {

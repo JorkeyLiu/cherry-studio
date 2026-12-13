@@ -1,22 +1,8 @@
-import {
-  FileExcelFilled,
-  FileImageFilled,
-  FileMarkdownFilled,
-  FilePdfFilled,
-  FilePptFilled,
-  FileTextFilled,
-  FileUnknownFilled,
-  FileWordFilled,
-  FileZipFilled,
-  FolderOpenFilled,
-  GlobalOutlined,
-  LinkOutlined,
-  VideoCameraFilled
-} from '@ant-design/icons'
-import { videoExts } from '@shared/config/constant'
 import { Flex } from 'antd'
 import React, { memo } from 'react'
 import styled from 'styled-components'
+
+import { getFileIcon } from './fileIcon'
 
 interface FileItemProps {
   fileInfo: {
@@ -27,58 +13,6 @@ interface FileItemProps {
     actions: React.ReactNode
   }
   style?: React.CSSProperties
-}
-
-const getFileIcon = (type?: string) => {
-  if (!type) return <FileUnknownFilled />
-
-  const ext = type.toLowerCase()
-
-  if (['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp'].includes(ext)) {
-    return <FileImageFilled />
-  }
-
-  if (['.doc', '.docx'].includes(ext)) {
-    return <FileWordFilled />
-  }
-  if (['.xls', '.xlsx'].includes(ext)) {
-    return <FileExcelFilled />
-  }
-  if (['.ppt', '.pptx'].includes(ext)) {
-    return <FilePptFilled />
-  }
-  if (ext === '.pdf') {
-    return <FilePdfFilled />
-  }
-  if (['.md', '.markdown'].includes(ext)) {
-    return <FileMarkdownFilled />
-  }
-
-  if (['.zip', '.rar', '.7z', '.tar', '.gz'].includes(ext)) {
-    return <FileZipFilled />
-  }
-
-  if (['.txt', '.json', '.log', '.yml', '.yaml', '.xml', '.csv'].includes(ext)) {
-    return <FileTextFilled />
-  }
-
-  if (['.url'].includes(ext)) {
-    return <LinkOutlined />
-  }
-
-  if (['.sitemap'].includes(ext)) {
-    return <GlobalOutlined />
-  }
-
-  if (['.folder'].includes(ext)) {
-    return <FolderOpenFilled />
-  }
-
-  if (videoExts.includes(ext)) {
-    return <VideoCameraFilled />
-  }
-
-  return <FileUnknownFilled />
 }
 
 const FileItem: React.FC<FileItemProps> = ({ fileInfo, style }) => {

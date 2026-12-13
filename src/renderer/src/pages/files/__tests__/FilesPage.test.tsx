@@ -12,7 +12,7 @@
  * - search narrows visible rows without re-querying;
  * - switching category or search clears row selection (no invisible ids);
  * - batch delete reflects the visible selection count;
- * - the image tab has no batch selection affordances.
+ * - list/grid view mode is remembered separately from per-tab scroll offsets.
  */
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -178,7 +178,13 @@ vi.mock('@renderer/components/VirtualList', async () => {
 })
 
 import FilesPage from '../FilesPage'
-import { getFilesSessionSnapshot, rememberFilesTabScroll, resetFilesSessionMemory } from '../filesSessionMemory'
+import {
+  type FilesSessionSnapshot,
+  getFilesSessionSnapshot,
+  rememberFilesSession,
+  rememberFilesTabScroll,
+  resetFilesSessionMemory
+} from '../filesSessionMemory'
 
 const originalApi = (window as unknown as { api?: unknown }).api
 
@@ -215,6 +221,9 @@ const scrollTo = (top: number) => {
 }
 const sortButton = (field: string) => screen.getByText(field).closest('button') as HTMLButtonElement
 const categoryButton = (key: string) => screen.getByText(key).closest('button') as HTMLButtonElement
+const switchView = (mode: 'list' | 'grid') => {
+  fireEvent.click(screen.getByTestId(`files-view-${mode}`))
+}
 
 describe('FilesPage — nullable imported rows (LOCK-BROWSE-1/2/3)', () => {
   it('typed tab (document, default) excludes null-type and source-string-type rows', async () => {
@@ -231,11 +240,9 @@ describe('FilesPage — nullable imported rows (LOCK-BROWSE-1/2/3)', () => {
     await act(async () => {
       fireEvent.click(screen.getByText('files.image'))
     })
-    // Image view renders thumbnails (no name text): exactly the image row.
-    const imgs = document.querySelectorAll('img')
-    expect(imgs.length).toBe(1)
-    expect(imgs[0]?.getAttribute('src')).toBe('file:///mock/files/f-img.png')
-    // Non-matching rows (null type, source-string type, other typed) are excluded.
+    // The view mode is global: switching tabs keeps the list view, so names
+    // remain visible (grid tiles are covered by the view-mode cases below).
+    expect(await screen.findByText('pic.png')).toBeInTheDocument()
     expect(document.body.textContent).not.toContain('imported.bin')
     expect(document.body.textContent).not.toContain('raw.png')
     expect(document.body.textContent).not.toContain('doc.txt')
@@ -333,9 +340,7 @@ describe('FilesPage — bounded dialog selection transitions', () => {
     })
     await screen.findByText('imported.bin')
 
-    const batch = screen.getByTestId('files-batch-delete')
-    expect(batch).toBeDisabled()
-
+    expect(screen.queryByTestId('files-batch-delete')).not.toBeInTheDocument()
     const boxes = screen.getAllByTestId('file-row-select')
     await act(async () => {
       fireEvent.click(boxes[0])
@@ -364,23 +369,96 @@ describe('FilesPage — bounded dialog selection transitions', () => {
       fireEvent.click(screen.getByText('files.document'))
     })
     await screen.findByText('doc.txt')
-    expect(screen.getByTestId('files-batch-delete')).toBeDisabled()
+    expect(screen.queryByTestId('files-batch-delete')).not.toBeInTheDocument()
   })
 
-  it('image tab exposes no batch selection affordances', async () => {
+  it('image rows are selectable in list view too', async () => {
     render(<FilesPage />)
     await screen.findByText('doc.txt')
     await act(async () => {
       fireEvent.click(screen.getByText('files.image'))
     })
+    await screen.findByText('pic.png')
+    expect(screen.queryByTestId('files-select-all')).toBeInTheDocument()
     expect(screen.queryByTestId('files-batch-delete')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('file-row-select')).not.toBeInTheDocument()
-    expect(screen.queryByText('files.batch_operation')).not.toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByTestId('file-row-select')[0])
+    })
+    expect(screen.getByTestId('files-batch-delete')).not.toBeDisabled()
   })
 })
 
-describe('FilesPage — in-memory session restore', () => {
-  it('restores tab, search, sort and scroll after unmount and reopen', async () => {
+describe('FilesPage — view modes and in-memory session restore', () => {
+  it('defaults to grid for an initially image tab and to list otherwise', async () => {
+    // A snapshot from an earlier session can predate viewMode: the initial
+    // file type still decides the first view.
+    rememberFilesSession({ fileType: 'image' } as FilesSessionSnapshot)
+    render(<FilesPage />)
+    await screen.findByTestId('file-grid-row')
+    expect(screen.getByTestId('files-view-grid')).toHaveAttribute('aria-pressed', 'true')
+    expect(document.querySelector('img')).toHaveAttribute('src', 'file:///mock/files/f-img.png')
+
+    cleanup()
+    resetFilesSessionMemory()
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    expect(screen.getByTestId('files-view-list')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('file-tile')).not.toBeInTheDocument()
+  })
+
+  it('persists viewMode in the snapshot and restores it after unmount', async () => {
+    const { unmount } = render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    await act(async () => {
+      switchView('grid')
+    })
+    expect(getFilesSessionSnapshot()?.viewMode).toBe('grid')
+    expect(screen.getAllByTestId('file-tile').length).toBeGreaterThan(0)
+    unmount()
+
+    render(<FilesPage />)
+    await screen.findByTestId('file-grid-row')
+    expect(screen.getByTestId('files-view-grid')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('keeps list and grid scroll offsets separate for the same tab', async () => {
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    scrollTo(120)
+
+    await act(async () => {
+      switchView('grid')
+    })
+    await screen.findByTestId('file-grid-row')
+    expect(scroller().scrollTop).toBe(0)
+    scrollTo(500)
+
+    await act(async () => {
+      switchView('list')
+    })
+    await screen.findByText('doc.txt')
+    expect(scroller().scrollTop).toBe(120)
+
+    await act(async () => {
+      switchView('grid')
+    })
+    await screen.findByTestId('file-grid-row')
+    expect(scroller().scrollTop).toBe(500)
+  })
+
+  it('allows selecting an image tile in grid view and shows the batch bar', async () => {
+    rememberFilesSession({ fileType: 'image' } as FilesSessionSnapshot)
+    render(<FilesPage />)
+    await screen.findByTestId('file-grid-row')
+    const tile = screen.getByTestId('file-tile')
+    await act(async () => {
+      fireEvent.click(within(tile).getByTestId('file-row-select'))
+    })
+    expect(screen.getByTestId('files-batch-delete').textContent).toContain('(1)')
+  })
+
+  it('restores tab, view, search, sort and scroll after unmount and reopen', async () => {
     const { unmount } = render(<FilesPage />)
     await screen.findByText('doc.txt')
 
@@ -401,6 +479,7 @@ describe('FilesPage — in-memory session restore', () => {
 
     expect(getFilesSessionSnapshot()).toEqual({
       fileType: 'all',
+      viewMode: 'list',
       search: 'imported',
       sortField: 'size',
       sortOrder: 'asc'
@@ -455,7 +534,7 @@ describe('FilesPage — in-memory session restore', () => {
 
     render(<FilesPage />)
     await screen.findByText('imported.bin')
-    expect(screen.getByTestId('files-batch-delete')).toBeDisabled()
+    expect(screen.queryByTestId('files-batch-delete')).not.toBeInTheDocument()
     screen.getAllByTestId('file-row-select').forEach((box) => expect(box).not.toBeChecked())
   })
 
@@ -465,6 +544,7 @@ describe('FilesPage — in-memory session restore', () => {
     expect(screen.getByPlaceholderText('common.search')).toHaveValue('')
     expect(categoryButton('files.document')).toHaveAttribute('aria-pressed', 'true')
     expect(sortButton('created_at')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('files-view-list')).toHaveAttribute('aria-pressed', 'true')
     expect(scroller().scrollTop).toBe(0)
   })
 
@@ -496,7 +576,7 @@ describe('FilesPage — in-memory session restore', () => {
     scrollTo(50)
     // A remembered value that differs from the live offset: a restore effect
     // that wrongly re-runs on the list change would jump to 400, not stay at 50.
-    rememberFilesTabScroll('document', 400)
+    rememberFilesTabScroll('document', 'list', 400)
     await act(async () => {
       fireEvent.click(sortButton('name'))
     })
@@ -504,7 +584,7 @@ describe('FilesPage — in-memory session restore', () => {
   })
 
   it('clamps a restored offset to the scrollable range', async () => {
-    rememberFilesTabScroll('document', 9999)
+    rememberFilesTabScroll('document', 'list', 9999)
     render(<FilesPage />)
     await screen.findByText('doc.txt')
     expect(scroller().scrollTop).toBe(700)
