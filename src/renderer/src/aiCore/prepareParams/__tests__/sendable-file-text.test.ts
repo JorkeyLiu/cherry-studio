@@ -22,7 +22,6 @@ vi.mock('../../provider/factory', () => ({
 
 vi.mock('../modelCapabilities', () => ({
   getFileSizeLimit: vi.fn(),
-  supportsImageInput: vi.fn(),
   supportsLargeFileUpload: vi.fn()
 }))
 

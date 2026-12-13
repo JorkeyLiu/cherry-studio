@@ -1,6 +1,9 @@
 /**
- * 模型能力检查模块
- * 检查不同模型支持的功能（PDF输入、图片输入、大文件上传等）
+ * 附件 MIME 可靠性与文件大小上限
+ *
+ * 只描述扩展名到可靠 MIME 的映射（音频 wav/mp3/ogg/flac/aac；视频
+ * mp4/mov/webm）与按协议推导的大小上限，不再维护 endpoint 编码矩阵。
+ * 方言可编码性由 AI SDK 转换器裁决，已编码内容的支持与否由上游裁决。
  */
 
 import { getProviderByModel } from '@renderer/services/AssistantService'
@@ -51,52 +54,15 @@ function modelSupportValidator(
 }
 
 /**
- * 检查模型是否支持原生图片输入
+ * Single source of truth for reliable audio MIME by extension.
  *
- * Unit B (user-intent lazy execution): image encodability is a protocol/endpoint
- * fact, not a model-capability grant. Every ordinary-chat adapter below can
- * encode AI SDK ImagePart/FilePart images; upstream rejection surfaces through
- * the existing APICallError chain instead of silent local omission.
+ * Adapter-independent: FilePart production never gates on the model metadata,
+ * model id or endpoint; the AI SDK dialect converter decides whether it can
+ * encode the part, and upstream adjudicates the encoded content.
+ * `.mpeg`/`.mpga` share audio/mpeg with `.mp3` but have no reliable mapping;
+ * `.m4a` and `.opus` are likewise not admitted here.
  */
-export function supportsImageInput(model: Model): boolean {
-  const provider = getProviderByModel(model)
-  if (!provider) {
-    return false
-  }
-  const aiSdkId = getAiSdkProviderId(provider)
-  return ['openai', 'openai-chat', 'openai-compatible', 'anthropic', 'google'].includes(aiSdkId)
-}
-
-/**
- * Single source of truth for audio/video encodability.
- *
- * - Official OpenAI Chat (`openai-chat`): strictly `.wav`/`.mp3` only.
- *   `.mp3` already resolves to `audio/mpeg`; `.mpeg`/`.mpga` extensions are
- *   never admitted even though they share the same MIME.
- * - Generic compatible (`openai-compatible`): `.wav`/`.mp3` plus `.ogg`/
- *   `.flac`/`.aac` with reliable MIME mappings. The maintained SDK patch maps
- *   them to `input_audio { data, format: 'ogg' | 'flac' | 'aac' }` per the
- *   Chat Completions audio shape; support is adjudicated upstream
- *   (MM-3/MM-4/MM-11: enrichment-only, lazy send, upstream-final; never
- *   metadata-gated, no transcode, no connection change).
- * - Gemini (`google`): only extensions with a reliable MIME mapping that the
- *   SDK can encode (wav/mp3/ogg/flac/aac audio, mp4/mov/webm video).
- * - Generic compatible (`openai-compatible`): video (mp4/mov/webm) is encoded
- *   as `video_url` and left for upstream to adjudicate (same governance).
- * - Responses (`openai`) and Anthropic (`anthropic`): no audio/video.
- * - Official OpenAI Chat (`openai-chat`): no video (unchanged).
- *
- * Authority: Chat Completions `input_audio` shape + common formats
- * (wav/mp3/aiff/aac/ogg/flac/m4a/pcm16/pcm24) per
- * https://openrouter.ai/docs/guides/overview/multimodal/audio.md
- * (verified 2026-10-08); official OpenAI stays wav/mp3-only.
- */
-export const OPENAI_AUDIO_MIME_BY_EXT: Record<string, string> = {
-  '.wav': 'audio/wav',
-  '.mp3': 'audio/mpeg'
-}
-
-export const COMPATIBLE_AUDIO_MIME_BY_EXT: Record<string, string> = {
+export const AUDIO_MIME_BY_EXT: Record<string, string> = {
   '.wav': 'audio/wav',
   '.mp3': 'audio/mpeg',
   '.ogg': 'audio/ogg',
@@ -104,65 +70,15 @@ export const COMPATIBLE_AUDIO_MIME_BY_EXT: Record<string, string> = {
   '.aac': 'audio/aac'
 }
 
-export const GEMINI_AUDIO_MIME_BY_EXT: Record<string, string> = {
-  '.wav': 'audio/wav',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
-  '.flac': 'audio/flac',
-  '.aac': 'audio/aac'
-}
-
-export const AUDIO_MIME_BY_EXT: Record<string, string> = OPENAI_AUDIO_MIME_BY_EXT
-
+/** Reliable video MIME by extension; only mp4/mov/webm are mapped. */
 export const VIDEO_MIME_BY_EXT: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.webm': 'video/webm'
 }
 
-function audioVideoAdapter(model: Model): string | null {
-  const provider = getProviderByModel(model)
-  if (!provider) return null
-  return getAiSdkProviderId(provider)
-}
-
-export function resolveAudioMime(ext?: string, aiSdkId?: string): string | undefined {
-  const normalized = (ext ?? '').toLowerCase()
-  if (aiSdkId === 'google') {
-    return GEMINI_AUDIO_MIME_BY_EXT[normalized]
-  }
-  if (aiSdkId === 'openai-compatible') {
-    return COMPATIBLE_AUDIO_MIME_BY_EXT[normalized]
-  }
-  if (aiSdkId === 'openai-chat') {
-    return OPENAI_AUDIO_MIME_BY_EXT[normalized]
-  }
-  if (aiSdkId === undefined) {
-    // Adapter-agnostic lookup (kept for tooling): OpenAI WAV/MP3 truth.
-    return OPENAI_AUDIO_MIME_BY_EXT[normalized]
-  }
-  // Responses (`openai`), Anthropic, and any other adapter encode no audio.
-  return undefined
-}
-
 export function resolveVideoMime(ext?: string): string | undefined {
   return VIDEO_MIME_BY_EXT[(ext ?? '').toLowerCase()]
-}
-
-export function supportsAudioInput(model: Model, ext?: string): boolean {
-  const aiSdkId = audioVideoAdapter(model)
-  if (!aiSdkId) return false
-  // Same mapping as the encoder: no fork between selector and FilePart path.
-  return resolveAudioMime(ext, aiSdkId) !== undefined
-}
-
-export function supportsVideoInput(model: Model, ext?: string): boolean {
-  const aiSdkId = audioVideoAdapter(model)
-  // Gemini and generic OpenAI-compatible encode video (mp4/mov/webm only);
-  // official OpenAI Chat / Responses / Anthropic encode no video.
-  if (aiSdkId !== 'google' && aiSdkId !== 'openai-compatible') return false
-  // Same mapping as the encoder: only mp4/mov/webm are reliably encodable.
-  return resolveVideoMime(ext) !== undefined
 }
 
 /**
