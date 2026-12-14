@@ -1817,7 +1817,7 @@
       "open_path": "无法打开路径: {{path}}"
     },
     "file": "文件",
-    "file_count": "文件数",
+    "file_count": "引用数",
     "image": "图片",
     "name": "文件名",
     "open": "打开",
