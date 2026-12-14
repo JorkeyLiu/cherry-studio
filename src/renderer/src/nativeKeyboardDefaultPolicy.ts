@@ -28,12 +28,10 @@
  */
 
 import { MESSAGE_SELECTION_ROOT_ATTRIBUTE } from '@renderer/utils/messageSelectionFocus'
+import { hasVisibleOverlay, OVERLAY_HOST_SELECTOR } from '@renderer/utils/overlayVisibility'
 
 const EDITABLE_SELECTOR =
   'input, textarea, select, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], .cm-editor, .ProseMirror'
-
-const OVERLAY_HOST_SELECTOR =
-  '.ant-popover, .ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-modal-root, .ant-drawer-open, .topview-fullscreen-container'
 
 const INPUTBAR_ROOT_SELECTOR = '#inputbar'
 
@@ -241,24 +239,6 @@ export function shouldSuppressKeyboardDefault(event: KeyboardEvent): boolean {
   return true
 }
 
-function hasOpenOverlay(): boolean {
-  const nodes = document.querySelectorAll(OVERLAY_HOST_SELECTOR)
-  for (const node of nodes) {
-    if (
-      node.classList.contains('ant-popover-hidden') ||
-      node.classList.contains('ant-dropdown-hidden') ||
-      node.classList.contains('ant-select-dropdown-hidden')
-    ) {
-      continue
-    }
-    if (node instanceof HTMLElement && window.getComputedStyle(node).display === 'none') {
-      continue
-    }
-    return true
-  }
-  return false
-}
-
 /** Pure predicate: is this focusin target a releasable pointer-focus landing? */
 export function shouldReleasePointerFocus(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -361,7 +341,7 @@ export function installNativeKeyboardDefaultPolicy(options: NativeKeyboardDefaul
     if (!el.isConnected) return
     if (document.activeElement !== el) return
     if (!shouldReleasePointerFocus(el)) return
-    if (hasOpenOverlay()) return
+    if (hasVisibleOverlay()) return
     el.blur()
   }
 
@@ -422,7 +402,7 @@ export function installNativeKeyboardDefaultPolicy(options: NativeKeyboardDefaul
       }
     }
     if (!closed) return
-    if (hasOpenOverlay()) return
+    if (hasVisibleOverlay()) return
     const active = document.activeElement
     if (!(active instanceof HTMLElement)) return
     if (active === document.body) return

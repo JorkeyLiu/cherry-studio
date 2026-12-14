@@ -324,6 +324,38 @@ describe('InputbarCore Dynamic Island dual-mode behavior', () => {
     })
     expect(island.classList.contains('is-collapsed')).toBe(true)
   })
+  it('collapses on outside click and Escape with a mounted-but-hidden keepAlive modal', () => {
+    render(<StatefulIslandHarness initialExpanded={true} />)
+    const island = document.getElementById('inputbar')!
+
+    const settingsActivity = document.createElement('div')
+    settingsActivity.setAttribute('data-settings-activity', '')
+    settingsActivity.style.display = 'none'
+    const hiddenModal = document.createElement('div')
+    hiddenModal.className = 'ant-modal-root'
+    hiddenModal.style.display = 'block'
+    settingsActivity.appendChild(hiddenModal)
+    document.body.appendChild(settingsActivity)
+
+    try {
+      expect(hiddenModal.isConnected).toBe(true)
+      expect(island.classList.contains('is-collapsed')).toBe(false)
+
+      // The hidden modal must not veto the outside-click collapse.
+      fireEvent.pointerDown(screen.getByTestId('outside-canvas'))
+      expect(island.classList.contains('is-collapsed')).toBe(true)
+
+      // Nor the Escape collapse after re-expanding.
+      fireEvent.click(island)
+      expect(island.classList.contains('is-collapsed')).toBe(false)
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      expect(island.classList.contains('is-collapsed')).toBe(true)
+    } finally {
+      settingsActivity.remove()
+    }
+  })
 
   it('expands on Space or Enter when collapsed, without hijacking external inputs or overlays', () => {
     const focusSpy = vi.fn()

@@ -1,4 +1,5 @@
 import { isMessageSelectionRoot } from '@renderer/utils/messageSelectionFocus'
+import { hasVisibleOverlay } from '@renderer/utils/overlayVisibility'
 import {
   INPUTBAR_ISLAND_ESCAPE_RESERVED,
   type MarkedKeyboardEvent,
@@ -8,9 +9,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 const INTERACTIVE_OVERLAY_SELECTOR =
   '.ant-popover, .ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-tooltip, .ant-modal-root, .ant-modal-wrap, .ant-drawer, .topview-fullscreen-container'
-
-const OVERLAY_HOST_SELECTOR =
-  '.ant-popover, .ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-modal-root, .ant-drawer-open, .topview-fullscreen-container'
 
 const CONTENT_SEARCH_SELECTOR = '[data-testid="content-search-host"]'
 
@@ -33,24 +31,6 @@ function isEditableElement(el: Element | null): boolean {
   if (!el) return false
   if (el instanceof HTMLElement && el.isContentEditable) return true
   return Boolean(el.closest(EDITABLE_SELECTOR))
-}
-
-function hasOpenOverlay(): boolean {
-  const nodes = document.querySelectorAll(OVERLAY_HOST_SELECTOR)
-  for (const node of nodes) {
-    if (
-      node.classList.contains('ant-popover-hidden') ||
-      node.classList.contains('ant-dropdown-hidden') ||
-      node.classList.contains('ant-select-dropdown-hidden')
-    ) {
-      continue
-    }
-    if (node instanceof HTMLElement && window.getComputedStyle(node).display === 'none') {
-      continue
-    }
-    return true
-  }
-  return false
 }
 
 function hasContentSearch(): boolean {
@@ -155,7 +135,7 @@ export function useInputbarIsland({
     // editing surface here would collapse the selection the user is making.
     // Evaluation resumes on the real release edge, never on a timer or retry.
     if (primaryPressPointerIdRef.current !== null) return
-    if (hasOpenOverlay() || hasContentSearch()) return
+    if (hasVisibleOverlay() || hasContentSearch()) return
     if (hasOutsideSelection()) return
     const active = document.activeElement instanceof Element ? document.activeElement : null
     // Unowned focus only. Buttons, inputs, editors, overlays and the reading
@@ -382,7 +362,7 @@ export function useInputbarIsland({
       const isEnter = event.key === 'Enter'
       if (!isSpace && !isEnter) return
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-      if (hasOpenOverlay() || hasContentSearch()) return
+      if (hasVisibleOverlay() || hasContentSearch()) return
       const target = event.target instanceof Element ? event.target : null
       // Only the editing surface's own keys: a real control keeps its own.
       if (!isEditableElement(target)) return
@@ -423,7 +403,7 @@ export function useInputbarIsland({
       if (target && target.closest(EDIT_MODE_ACTION_BAR_SELECTOR)) return
       // If an AntD popover/dropdown is open, let this outside click dismiss
       // the popover first rather than collapsing the whole composer at once.
-      if (hasOpenOverlay()) return
+      if (hasVisibleOverlay()) return
       collapse()
     }
 
@@ -487,7 +467,7 @@ export function useInputbarIsland({
       ) {
         return
       }
-      if (hasOpenOverlay()) return
+      if (hasVisibleOverlay()) return
       // A deliberate handoff to the message-selection root is not leaving
       // the composer: in edit mode the region is an explicit functional focus
       // owner, so blur to it must not collapse the island.
@@ -516,7 +496,7 @@ export function useInputbarIsland({
       if (event.key !== 'Escape' && event.key !== 'Esc') return false
       if (event.isComposing || event.keyCode === 229) return false
       if (!isExpandedRef.current) return false
-      if (hasOpenOverlay() || hasContentSearch()) return false
+      if (hasVisibleOverlay() || hasContentSearch()) return false
       const active = document.activeElement instanceof Element ? document.activeElement : null
       if (active && !islandRef.current?.contains(active) && isEditableElement(active)) return false
       return true
@@ -549,7 +529,7 @@ export function useInputbarIsland({
       const isEnter = event.key === 'Enter'
       if (!isSpace && !isEnter) return
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-      if (hasOpenOverlay() || hasContentSearch()) return
+      if (hasVisibleOverlay() || hasContentSearch()) return
       const active = document.activeElement instanceof Element ? document.activeElement : null
       const target = event.target instanceof Element ? event.target : null
       // Ordinary non-editable focus (buttons, triggers) never blocks the
