@@ -1,5 +1,6 @@
 import CustomCollapse from '@renderer/components/CustomCollapse'
 import { DynamicVirtualList, type DynamicVirtualListRef } from '@renderer/components/VirtualList'
+import { settingsGroupPanelCss } from '@renderer/pages/settings'
 import type { Model, Provider } from '@renderer/types'
 import type { ModelWithStatus } from '@renderer/types/healthCheck'
 import { Button, Flex, Tooltip } from 'antd'
@@ -73,19 +74,26 @@ const ModelListGroup: React.FC<ModelListGroupProps> = ({
             />
           </Tooltip>
         }
+        style={{ border: 'none', background: 'transparent' }}
         styles={{
           header: {
-            padding: '3px calc(6px + var(--scrollbar-width)) 3px 16px'
-          }
+            padding: '10px 16px 4px',
+            background: 'transparent',
+            borderTopLeftRadius: 'var(--surface-radius-lg)',
+            borderTopRightRadius: 'var(--surface-radius-lg)',
+            borderBottomLeftRadius: '0px',
+            borderBottomRightRadius: '0px'
+          },
+          body: { borderTop: 'none' }
         }}>
         <DynamicVirtualList
           ref={listRef}
           list={models}
-          estimateSize={useCallback(() => 52, [])} // 44px item + 8px padding
+          estimateSize={useCallback(() => 48, [])} // 40px item + 8px padding
           overscan={5}
           scrollerStyle={{
             maxHeight: `${MAX_SCROLLER_HEIGHT}px`,
-            padding: '4px 6px 4px 12px',
+            padding: '0px 6px 2px 12px',
             scrollbarGutter: 'stable'
           }}
           itemContainerStyle={{
@@ -119,7 +127,47 @@ const CustomCollapseWrapper = styled.div`
     opacity: 1;
   }
 
-  /* 移除 collapse 的 padding，转而在 scroller 内部调整 */
+  /* One group = one tonal panel containing header and model rows; no border
+     between the header and the first row, and the panel height hugs its
+     content (virtual-list scroller spacing lives inside the panel). */
+  && .ant-collapse,
+  && .ant-collapse-content,
+  && .ant-collapse-header {
+    border: none;
+    background: transparent;
+    border-radius: var(--surface-radius-lg);
+  }
+
+  && .ant-collapse-item {
+    ${settingsGroupPanelCss}
+  }
+
+  &&& .ant-collapse-content {
+    /* antd's borderBase on content survives both its borderless rule and the
+       styles.body borderTop (which lands on content-box); this one property
+       needs priority so the header does not read as a separate box. */
+    border-top: none !important;
+    border-radius: 0;
+  }
+
+  && .ant-collapse-header {
+    color: var(--color-text-1);
+    font-size: 15px;
+    font-weight: 600;
+    padding: 10px 16px 4px;
+  }
+
+  && .selectable {
+    border-radius: var(--surface-radius-sm);
+    padding: 8px 12px;
+    transition: background 0.16s ease;
+  }
+
+  && .selectable:hover {
+    background: var(--color-list-item-hover);
+  }
+
+  /* Remove collapse padding; spacing lives in the virtual-list scroller. */
   .ant-collapse-content-box {
     padding: 0 !important;
   }

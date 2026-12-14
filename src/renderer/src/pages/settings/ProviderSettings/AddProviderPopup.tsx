@@ -14,7 +14,7 @@ import {
 import ImageStorage from '@renderer/services/ImageStorage'
 import type { Provider, ProviderType } from '@renderer/types'
 import { compressImage, generateColorFromChar, getFirstCharacter, getForegroundColor } from '@renderer/utils'
-import { Divider, Dropdown, Form, Input, Modal, Select, Upload } from 'antd'
+import { Dropdown, Form, Input, Modal, Select, Upload } from 'antd'
 import type { ItemType } from 'antd/es/menu/interface'
 import React, { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -225,7 +225,7 @@ export const PopupContainer: React.FC<Props> = ({ provider, resolve }) => {
       centered
       title={t('settings.provider.add.title')}
       okButtonProps={{ disabled: buttonDisabled }}>
-      <Divider style={{ margin: '8px 0' }} />
+      <div style={{ height: 8 }} />
 
       <Center mt="10px" mb="20px">
         <VStack alignItems="center" gap="10px">

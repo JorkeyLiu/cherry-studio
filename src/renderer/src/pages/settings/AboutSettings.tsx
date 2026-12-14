@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next'
 import Markdown from 'react-markdown'
 import styled from 'styled-components'
 
-import { SettingContainer, SettingDivider, SettingGroup, SettingRow, SettingTitle } from '.'
+import { SettingContainer, SettingDivider, SettingGroup, SettingRow, settingsGroupPanelCss, SettingTitle } from '.'
 
 const AboutSettings: FC = () => {
   const [version, setVersion] = useState('')
@@ -162,9 +162,7 @@ const AboutSettings: FC = () => {
               <Description>{t('settings.about.description')}</Description>
               {/* LOCK-RELEASE-FREEZE: the version badge is static — it no longer
                   links to the Cherry Studio release feed. */}
-              <Tag color="cyan" style={{ marginTop: 8 }}>
-                v{version}
-              </Tag>
+              <VersionTag style={{ marginTop: 8 }}>v{version}</VersionTag>
               {buildId && (
                 <BuildIdentityText>
                   <span>
@@ -264,7 +262,7 @@ const AboutHeader = styled.div`
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 5px 0;
+  padding: 12px 16px;
 `
 
 const VersionWrapper = styled.div`
@@ -277,18 +275,32 @@ const VersionWrapper = styled.div`
 
 const Title = styled.div`
   font-size: 20px;
-  font-weight: bold;
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: -0.01em;
   color: var(--color-text-1);
-  margin-bottom: 5px;
+  margin-bottom: 6px;
 `
 
 const Description = styled.div`
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--color-text-2);
-  text-align: center;
+  max-width: 480px;
+  text-align: left;
 `
 
 const CheckUpdateButton = styled(Button)``
+const VersionTag = styled(Tag)`
+  &&& {
+    border: none;
+    border-radius: 999px;
+    background: var(--settings-control-bg);
+    color: var(--color-text-2);
+    font-size: 12px;
+    font-weight: 500;
+  }
+`
 
 const BuildIdentityText = styled.div`
   display: flex;
@@ -313,8 +325,9 @@ const ProgressCircle = styled(Progress)`
 `
 
 export const SettingRowTitle = styled.div`
-  font-size: 14px;
-  line-height: 18px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
   color: var(--color-text-1);
   display: flex;
   flex-direction: row;
@@ -327,12 +340,11 @@ export const SettingRowTitle = styled.div`
 `
 
 const UpdateNotesWrapper = styled.div`
-  padding: 12px 0;
+  padding: 12px 16px;
   margin: 8px 0;
-  background-color: var(--color-bg-2);
-  border-radius: 6px;
+  ${settingsGroupPanelCss}
   color: var(--color-text-2);
-  font-size: 14px;
+  font-size: 13px;
 
   p {
     margin: 0;

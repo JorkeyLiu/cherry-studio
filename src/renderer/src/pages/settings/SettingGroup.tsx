@@ -1,9 +1,11 @@
+import { settingsGroupPanelCss } from '@renderer/pages/settings'
 import type { ThemeMode } from '@renderer/types'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useState } from 'react'
 import styled from 'styled-components'
 
+/** Collapsible groups use the same single tonal panel as ordinary groups. */
 export const CollapsibleSettingGroup = styled(({ title, children, defaultExpanded = true, extra, ...rest }) => {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded)
 
@@ -36,27 +38,34 @@ export const CollapsibleSettingGroup = styled(({ title, children, defaultExpande
 `
 
 const SettingGroup = styled.div<{ theme?: ThemeMode }>`
-  padding: 0 5px;
   width: 100%;
   margin-top: 0;
-  border-radius: 8px;
+  ${settingsGroupPanelCss}
 `
 
 const GroupHeader = styled.div`
   display: flex;
   align-items: center;
   cursor: pointer;
-  padding: 8px 0;
-  padding-bottom: 12px;
+  padding: 11px 16px;
   user-select: none;
-  margin-bottom: 10px;
-  border-bottom: 0.5px solid var(--color-border);
+  color: var(--color-text-2);
+  svg {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+  }
+  &:hover {
+    color: var(--color-text-1);
+  }
 `
 
 const GroupTitle = styled.div`
-  font-weight: 500;
-  margin-left: 4px;
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  margin-left: 8px;
+  line-height: 20px;
+  color: var(--color-text-1);
 `
 
 const ContentContainer = styled(motion.div)`

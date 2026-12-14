@@ -61,7 +61,28 @@
   --color-list-item: rgba(255, 255, 255, 0.1);
   --color-list-item-hover: rgba(255, 255, 255, 0.05);
 
-  --modal-background: #111111;
+  /* Shared dialog + settings surfaces: one solid neutral surface, no stroked
+     cards or rule lines. Layer hierarchy comes from tonal steps and spacing. */
+  --surface-radius-lg: 12px;
+  --surface-radius-md: 10px;
+  --surface-radius-sm: 8px;
+  --surface-dialog-bg: #202020;
+  --surface-nav-hover: rgba(255, 255, 255, 0.055);
+  --surface-nav-active: rgba(255, 255, 255, 0.095);
+  /* A single, barely visible rim for true floating shells only. */
+  --surface-rim: rgba(255, 255, 255, 0.06);
+  --surface-divider: rgba(255, 255, 255, 0.07);
+  --surface-focus-ring: rgba(255, 255, 255, 0.72);
+  --surface-dialog-shadow: 0 20px 56px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --modal-background: var(--surface-dialog-bg);
+  --surface-group-bg: rgba(255, 255, 255, 0.035);
+
+  /* Settings is an app page: form controls are tonal surfaces derived from the
+     neutral text token (5% fill, one step darker on hover/focus), never
+     stroked boxes. */
+  --settings-control-bg: color-mix(in srgb, var(--color-text-1) 7%, transparent);
+  --settings-control-bg-hover: color-mix(in srgb, var(--color-text-1) 10%, transparent);
+  --settings-control-bg-active: color-mix(in srgb, var(--color-text-1) 13%, transparent);
 
   --color-highlight: rgba(0, 0, 0, 1);
   --color-background-highlight: rgba(255, 255, 0, 0.9);
@@ -165,7 +186,23 @@
   --color-list-item: #fff;
   --color-list-item-hover: #fafafa;
 
-  --modal-background: var(--color-white);
+  --surface-dialog-bg: #ffffff;
+  --surface-nav-hover: rgba(0, 0, 0, 0.045);
+  --surface-nav-active: rgba(0, 0, 0, 0.075);
+  /* A single, barely visible rim for true floating shells only. */
+  --surface-rim: rgba(0, 0, 0, 0.055);
+  --surface-divider: rgba(0, 0, 0, 0.07);
+  --surface-focus-ring: rgba(0, 0, 0, 0.65);
+  --surface-dialog-shadow: 0 20px 48px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --modal-background: var(--surface-dialog-bg);
+  --surface-group-bg: rgba(0, 0, 0, 0.025);
+
+  /* Settings is an app page: form controls are tonal surfaces derived from the
+     neutral text token (5% fill, one step darker on hover/focus), never
+     stroked boxes. */
+  --settings-control-bg: color-mix(in srgb, var(--color-text-1) 5%, transparent);
+  --settings-control-bg-hover: color-mix(in srgb, var(--color-text-1) 8%, transparent);
+  --settings-control-bg-active: color-mix(in srgb, var(--color-text-1) 11%, transparent);
 
   --color-highlight: initial;
   --color-background-highlight: rgba(255, 255, 0, 0.5);

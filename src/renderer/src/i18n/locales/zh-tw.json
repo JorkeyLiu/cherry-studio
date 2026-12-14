@@ -4389,6 +4389,9 @@
       "visible": "顯示的小程式"
     },
     "model": "預設模型",
+    "modelSettings": {
+      "label": "模型設定"
+    },
     "models": {
       "add": {
         "add_model": "新增模型",

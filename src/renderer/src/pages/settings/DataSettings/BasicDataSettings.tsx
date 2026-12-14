@@ -558,7 +558,8 @@ const CacheText = styled(Typography.Text)`
 `
 
 const PathText = styled(Typography.Text)`
-  flex: 1;
+  flex: 1 1 auto;
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -572,10 +573,14 @@ const PathText = styled(Typography.Text)`
 
 const PathRow = styled(HStack)`
   min-width: 0;
-  flex: 1;
-  width: 0;
+  flex: 1 1 auto;
   align-items: center;
   gap: 5px;
+  /* The path text shrinks and ellipsizes; icon and action buttons never
+     shrink, so they always stay inside the group panel. */
+  & > :not(:first-child) {
+    flex-shrink: 0;
+  }
 `
 
 // Add styled components for migration modal
@@ -603,13 +608,13 @@ const MigrationPathLabel = styled.div`
 `
 
 const MigrationPathValue = styled.div`
-  font-size: 14px;
+  font-size: 13px;
   color: var(--color-text-2);
-  background-color: var(--color-background-soft);
+  background: var(--settings-control-bg);
   padding: 8px 12px;
-  border-radius: 4px;
+  border: none;
+  border-radius: var(--surface-radius-md);
   word-break: break-all;
-  border: 1px solid var(--color-border);
 `
 
 export default BasicDataSettings

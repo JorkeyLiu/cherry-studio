@@ -450,7 +450,7 @@ const ShortcutSettings: FC = () => {
           showHeader={false}
         />
         <SettingDivider style={{ marginBottom: 0 }} />
-        <HStack justifyContent="flex-end" padding="16px 0">
+        <HStack justifyContent="flex-end" padding="16px">
           <Button onClick={handleResetAllShortcuts}>{t('settings.shortcuts.reset_defaults')}</Button>
         </HStack>
       </SettingGroup>
@@ -459,29 +459,63 @@ const ShortcutSettings: FC = () => {
 }
 
 const Table = styled(AntTable)`
-  .ant-table {
+  && .ant-table {
+    margin: 0 16px;
+    width: calc(100% - 32px);
+  }
+
+  && .ant-table,
+  && .ant-table-container,
+  && .ant-table-tbody,
+  && .ant-table-cell {
     background: transparent;
   }
 
-  .ant-table-cell {
-    padding: 14px 0 !important;
-    background: transparent !important;
+  && .ant-table-cell {
+    /* antd's cell padding rule (.ant-table-wrapper .ant-table-cell, without
+       backticks here) sets the inline padding to 8px and wins on equal
+       specificity/order, so priority is required to keep the rows flush
+       (verified: without it the computed inline padding becomes 8px). */
+    padding: 12px 0 !important;
+    border-color: var(--surface-divider);
   }
 
-  .ant-table-tbody > tr:last-child > td {
+  && .ant-table-tbody > tr:hover > td {
+    background: var(--color-list-item-hover);
+  }
+
+  && .ant-table-tbody > tr:last-child > td {
     border-bottom: none;
   }
 `
 
 const ShortcutInput = styled(Input)`
-  width: 120px;
+  width: 128px;
+  border: none;
+  border-radius: var(--surface-radius-md);
+  background: var(--settings-control-bg);
   text-align: center;
+  box-shadow: none;
+
+  &&:focus,
+  &&:focus-within {
+    border-color: var(--color-primary);
+    background: var(--settings-control-bg-hover);
+    box-shadow: none;
+  }
 `
 
 const ShortcutText = styled.span<{ isEditable: boolean }>`
+  padding: 6px 12px;
+  border-radius: var(--surface-radius-md);
+  background: var(--settings-control-bg);
+  color: var(--color-text-1);
+  font-size: 13px;
   cursor: ${({ isEditable }) => (isEditable ? 'pointer' : 'not-allowed')};
-  padding: 4px 11px;
   opacity: ${({ isEditable }) => (isEditable ? 1 : 0.5)};
+  transition: background 0.16s ease;
+
+  ${({ isEditable }) => isEditable && `&:hover { background: var(--settings-control-bg-hover); }`}
 `
 
 export default ShortcutSettings

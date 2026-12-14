@@ -139,7 +139,15 @@ const Selector = <V extends string | number>({
       placement={placement}
       open={open && !disabled}
       onOpenChange={handleOpenChange}>
-      <Label style={style} $size={size} $open={open} $disabled={disabled} $isPlaceholder={label === placeholder}>
+      <Label
+        data-selector-label=""
+        data-selector-disabled={disabled || undefined}
+        data-selector-placeholder={label === placeholder || undefined}
+        style={style}
+        $size={size}
+        $open={open}
+        $disabled={disabled}
+        $isPlaceholder={label === placeholder}>
         {label}
         <LabelIcon size={size + 3} />
       </Label>

@@ -213,7 +213,7 @@ const LocalBackupSettings: React.FC = () => {
             onChange={(e) => setLocalBackupDir(e.target.value)}
             onBlur={(e) => handleLocalBackupDirChange(e.target.value)}
             placeholder={t('settings.data.local.directory.placeholder')}
-            style={{ minWidth: 200, maxWidth: 400, flex: 1 }}
+            style={{ minWidth: 0, maxWidth: 400, flex: 1 }}
           />
           <Button icon={<FolderOpenOutlined />} onClick={handleBrowseDirectory}>
             {t('common.browse')}

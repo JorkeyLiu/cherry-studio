@@ -50,8 +50,23 @@ function SettingsScrollSurface({ testId }: { testId: string }) {
 vi.mock('../AboutSettings', () => ({
   default: () => <SettingsScrollSurface testId="about-settings-stub" />
 }))
+/**
+ * Data panel probe: the real DataSettings derives its active section and
+ * inner Routes from useLocation() beneath SettingsPage's per-panel Routes,
+ * so the location this probe observes is exactly what selects the panel.
+ */
+function DataSettingsProbe() {
+  const { pathname } = useLocation()
+  return (
+    <>
+      <SettingsScrollSurface testId="data-settings-stub" />
+      <div data-testid="data-panel-location">{pathname}</div>
+    </>
+  )
+}
+
 vi.mock('../DataSettings/DataSettings', () => ({
-  default: () => <SettingsScrollSurface testId="data-settings-stub" />
+  default: DataSettingsProbe
 }))
 vi.mock('../GeneralSettings', () => ({
   default: () => <SettingsScrollSurface testId="general-settings-stub" />
@@ -261,5 +276,228 @@ describe('SettingsPage session memory', () => {
     go('/settings/data/local-backup')
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/settings/data/local-backup'))
     expect(container.scrollTop).toBe(130)
+  })
+  it('switches the resident data panel on a single in-page navigation', () => {
+    renderAt('/settings/data')
+    expect(screen.getByTestId('data-settings-stub')).toBeInTheDocument()
+    expect(screen.getByTestId('data-panel-location')).toHaveTextContent('/settings/data')
+
+    // Exactly one navigation, as one click on a data-section tab: the global
+    // location and the panel's own location must agree on the same commit,
+    // with no waitFor and no second click to force a catch-up render.
+    go('/settings/data/webdav')
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/data/webdav')
+    expect(screen.getByTestId('data-panel-location')).toHaveTextContent('/settings/data/webdav')
+
+    go('/settings/data/s3')
+    expect(screen.getByTestId('data-panel-location')).toHaveTextContent('/settings/data/s3')
+  })
+  // Rail data branch: section links moved out of the data content surface into
+  // the settings rail. testid -> rail title key -> full path they must reach.
+  const DATA_SECTION_CASES: Array<[testId: string, titleKey: string, path: string]> = [
+    ['data-section-data', 'settings.data.data.title', '/settings/data'],
+    ['data-section-local_backup', 'settings.data.local.title', '/settings/data/local-backup'],
+    ['data-section-webdav', 'settings.data.webdav.title', '/settings/data/webdav'],
+    ['data-section-s3', 'settings.data.s3.title.label', '/settings/data/s3'],
+    ['data-section-export_options', 'settings.data.export_options.title', '/settings/data/export-options']
+  ]
+
+  it('expands the data branch in the rail with every retained section and marks the deep-linked one active', () => {
+    renderAt('/settings/data/webdav')
+
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'settings.data.title' })).toBeInTheDocument()
+    for (const [testId, titleKey] of DATA_SECTION_CASES) {
+      expect(screen.getByTestId(testId)).toBeInTheDocument()
+      expect(screen.getByText(titleKey)).toBeInTheDocument()
+    }
+    // The divider captions are gone from the rail branch too.
+    for (const divider of ['basic', 'cloud_storage', 'export_settings']) {
+      expect(screen.queryByText(`settings.data.divider.${divider}`)).toBeNull()
+    }
+
+    expect(screen.getByTestId('data-section-webdav').className).toContain('active')
+    for (const [testId] of DATA_SECTION_CASES) {
+      if (testId !== 'data-section-webdav') {
+        expect(screen.getByTestId(testId).className).not.toContain('active')
+      }
+    }
+    expect(screen.getByTestId('data-panel-location')).toHaveTextContent('/settings/data/webdav')
+  })
+
+  it('switches the data section on a single click of a rail sub-item', () => {
+    renderAt('/settings/data')
+    expect(screen.getByTestId('data-panel-location')).toHaveTextContent('/settings/data')
+
+    for (const [testId, , path] of DATA_SECTION_CASES) {
+      fireEvent.click(screen.getByTestId(testId))
+
+      // One click, same commit: global location, panel location and the
+      // active marker all agree with no waitFor and no second click.
+      expect(screen.getByTestId('location')).toHaveTextContent(path)
+      expect(screen.getByTestId('data-panel-location')).toHaveTextContent(path)
+      expect(screen.getByTestId(testId).className).toContain('active')
+      for (const [otherTestId] of DATA_SECTION_CASES) {
+        if (otherTestId !== testId) {
+          expect(screen.getByTestId(otherTestId).className).not.toContain('active')
+        }
+      }
+    }
+  })
+
+  it('opens both rail branches by default on a non-branch page', () => {
+    renderAt('/settings/general')
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('data-section-webdav')).toBeInTheDocument()
+    expect(screen.getByTestId('model-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('model-section-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('data-settings-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('model-settings-toggle')).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('collapses a default-open branch manually from another page without navigating', () => {
+    renderAt('/settings/general')
+    fireEvent.click(screen.getByTestId('data-settings-toggle'))
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/general')
+    expect(screen.queryByTestId('data-settings-nav')).toBeNull()
+    expect(screen.getByTestId('data-settings-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('model-settings-nav')).toBeInTheDocument()
+    // Re-opening is independent and also does not navigate.
+    fireEvent.click(screen.getByTestId('data-settings-toggle'))
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/general')
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('data-section-webdav')).toBeInTheDocument()
+  })
+
+  it('toggles both default-open rail branches independently', () => {
+    renderAt('/settings/general')
+    expect(screen.getByTestId('model-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/general')
+
+    fireEvent.click(screen.getByTestId('model-settings-toggle'))
+    expect(screen.queryByTestId('model-settings-nav')).toBeNull()
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/general')
+
+    fireEvent.click(screen.getByTestId('model-settings-toggle'))
+    expect(screen.getByTestId('model-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+  })
+
+  it('keeps a manual collapse across same-group switches and re-expands on re-entry', () => {
+    renderAt('/settings/data/webdav')
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('data-settings-toggle'))
+    expect(screen.queryByTestId('data-settings-nav')).toBeNull()
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/data/webdav')
+
+    go('/settings/data/s3')
+    expect(screen.queryByTestId('data-settings-nav')).toBeNull()
+
+    go('/settings/general')
+    go('/settings/data/webdav')
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+  })
+
+  it('never marks a branch parent active; only the actual sub-item is active', () => {
+    renderAt('/settings/data/webdav')
+    expect(screen.getByTestId('data-settings-toggle').className).not.toContain('active')
+    expect(screen.getByTestId('data-section-webdav').className).toContain('active')
+
+    go('/settings/provider')
+    expect(screen.getByTestId('model-settings-toggle').className).not.toContain('active')
+    expect(screen.getByTestId('model-section-provider').className).toContain('active')
+  })
+
+  it('renders branch parents as toggle buttons, never links', () => {
+    renderAt('/settings/general')
+    for (const testId of ['model-settings-toggle', 'data-settings-toggle']) {
+      const header = screen.getByTestId(testId)
+      expect(header.tagName).toBe('BUTTON')
+      expect(header.getAttribute('href')).toBeNull()
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+      expect(header.querySelector('a')).toBeNull()
+    }
+    expect(screen.getByTestId('data-section-data').closest('a')).toHaveAttribute('href', '/settings/data')
+    fireEvent.click(screen.getByTestId('data-settings-toggle'))
+    expect(screen.queryByTestId('data-settings-nav')).toBeNull()
+  })
+
+  it('toggles expansion from icon, label and chevron clicks without navigating', () => {
+    renderAt('/settings/general')
+    const header = screen.getByTestId('data-settings-toggle')
+    const svgs = header.querySelectorAll('svg')
+    expect(svgs.length).toBeGreaterThanOrEqual(2)
+
+    // Both branches start expanded; each whole-row surface toggles independently.
+    fireEvent.click(svgs[0])
+    expect(screen.queryByTestId('data-settings-nav')).toBeNull()
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/general')
+
+    fireEvent.click(screen.getByText('settings.data.title'))
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/general')
+
+    fireEvent.click(svgs[1])
+    expect(screen.queryByTestId('data-settings-nav')).toBeNull()
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/general')
+  })
+
+  it('keeps the active marker on a childless top-level item', () => {
+    renderAt('/settings/general')
+    expect(screen.getByText('settings.general.label').closest('li')?.className).toContain('active')
+  })
+
+  it('expands the model branch in the rail and marks only the active sub-item', () => {
+    renderAt('/settings/provider')
+    expect(screen.getByTestId('model-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('model-section-provider').className).toContain('active')
+    expect(screen.getByTestId('model-section-model').className).not.toContain('active')
+    expect(screen.getByText('settings.provider.title')).toBeInTheDocument()
+    expect(screen.getByText('settings.model')).toBeInTheDocument()
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+
+    go('/settings/model')
+    expect(screen.getByTestId('model-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('model-section-model').className).toContain('active')
+    expect(screen.getByTestId('model-section-provider').className).not.toContain('active')
+    expect(screen.getByTestId('model-settings-stub')).toBeInTheDocument()
+  })
+
+  it('switches to the provider sub-item on a single click', () => {
+    renderAt('/settings/model')
+    expect(screen.getByTestId('model-section-model').className).toContain('active')
+
+    fireEvent.click(screen.getByTestId('model-section-provider'))
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/provider')
+    expect(screen.getByTestId('provider-settings-stub')).toBeInTheDocument()
+    expect(screen.getByTestId('model-section-provider').className).toContain('active')
+    expect(screen.getByTestId('model-section-model').className).not.toContain('active')
+  })
+
+  it('keeps exactly one active rail item when both branch groups are expanded', () => {
+    renderAt('/settings/data')
+    expect(screen.getByTestId('data-section-data').className).toContain('active')
+
+    // Both groups start expanded, so no toggle click is needed here.
+    expect(screen.getByTestId('model-settings-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('data-settings-nav')).toBeInTheDocument()
+    expect(document.querySelectorAll('.active')).toHaveLength(1)
+
+    fireEvent.click(screen.getByTestId('model-section-provider'))
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/provider')
+    const actives = Array.from(document.querySelectorAll('.active'))
+    expect(actives).toHaveLength(1)
+    expect(actives[0]).toBe(screen.getByTestId('model-section-provider'))
+    expect(screen.getByTestId('data-section-data').className).not.toContain('active')
+
+    fireEvent.click(screen.getByTestId('data-section-data'))
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/data')
+    const activesAfterReturn = Array.from(document.querySelectorAll('.active'))
+    expect(activesAfterReturn).toHaveLength(1)
+    expect(activesAfterReturn[0]).toBe(screen.getByTestId('data-section-data'))
+    expect(screen.getByTestId('model-section-provider').className).not.toContain('active')
   })
 })

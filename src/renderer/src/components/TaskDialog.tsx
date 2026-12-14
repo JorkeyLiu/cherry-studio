@@ -187,6 +187,7 @@ const TaskDialogShell: FC<TaskDialogProps & { getContainer?: () => HTMLElement }
   return (
     <Modal
       centered
+      className="task-dialog-shell"
       closable={false}
       destroyOnHidden={!keepAlive}
       footer={null}

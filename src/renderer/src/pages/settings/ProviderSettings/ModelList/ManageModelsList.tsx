@@ -214,14 +214,18 @@ const ModelListItem: React.FC<ModelListItemProps> = memo(
 
 const GroupHeader = styled.div<{ isCollapsed: boolean }>`
   display: flex;
-  background-color: var(--color-background-mute);
-  border-radius: ${(props) => (props.isCollapsed ? '8px' : '8px 8px 0 0')};
+  background: ${(props) => (props.isCollapsed ? 'var(--settings-control-bg)' : 'transparent')};
+  border-radius: var(--surface-radius-md);
   align-items: center;
   justify-content: space-between;
-  padding: 0 13px;
+  padding: 0 12px;
   min-height: 38px;
-  color: var(--color-text);
+  color: var(--color-text-1);
   cursor: pointer;
+
+  &:hover {
+    background: var(--color-list-item-hover);
+  }
 `
 
 const GroupHeaderContainer = styled.div<{ isCollapsed: boolean }>`
@@ -229,12 +233,15 @@ const GroupHeaderContainer = styled.div<{ isCollapsed: boolean }>`
 `
 
 const ModelListItemContainer = styled.div<{ last?: boolean }>`
-  border: 1px solid var(--color-border);
   padding: 4px;
-  border-top: none;
-  border-radius: ${(props) => (props.last ? '0 0 8px 8px' : '0')};
-  border-bottom: ${(props) => (props.last ? '1px solid var(--color-border)' : 'none')};
-  margin-bottom: ${(props) => (props.last ? '8px' : '0')};
+  border: none;
+  border-radius: var(--surface-radius-md);
+  margin-bottom: ${(props) => (props.last ? '8px' : '4px')};
+  transition: background 0.16s ease;
+
+  &:hover {
+    background: var(--color-list-item-hover);
+  }
 `
 
 export default memo(ManageModelsList)

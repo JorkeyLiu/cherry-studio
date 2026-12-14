@@ -196,10 +196,10 @@ const TokenCount = styled.div`
 
 const RichEditorContainer = styled.div`
   height: calc(80vh - 202px);
-  border: 0.5px solid var(--color-border);
-  border-radius: 5px;
+  border: none;
+  border-radius: var(--surface-radius-md);
+  background: var(--settings-control-bg);
   overflow: hidden;
-
   .prompt-rich-editor {
     border: none;
     height: 100%;

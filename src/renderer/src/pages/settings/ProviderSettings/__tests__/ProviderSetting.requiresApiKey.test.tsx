@@ -80,6 +80,7 @@ vi.mock('@renderer/pages/settings', () => ({
   SettingHelpText: ({ children, id }: any) => <span id={id}>{children}</span>,
   SettingHelpTextRow: ({ children }: any) => <div>{children}</div>,
   SettingSubtitle: ({ children }: any) => <div>{children}</div>,
+  settingsGroupPanelCss: '',
   SettingTitle: ({ children }: any) => <div>{children}</div>
 }))
 

@@ -26,7 +26,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
-import { SettingHelpText, SettingHelpTextRow, SettingSubtitle } from '..'
+import { SettingHelpText, SettingHelpTextRow, settingsGroupPanelCss, SettingSubtitle } from '..'
 import CustomHeaderPopup from './CustomHeaderPopup'
 import SelectProviderModelPopup from './SelectProviderModelPopup'
 
@@ -412,6 +412,41 @@ const ConfigBody = styled.div`
   flex-direction: column;
   width: 100%;
   min-width: 0;
+  /* Full frame: the pane spacing above (ProviderSetting) keeps the top rim
+     reading as this panel's edge, at the same strength as every other group. */
+  ${settingsGroupPanelCss}
+
+  & > div {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  & > div:first-child {
+    padding-top: 12px;
+  }
+
+  & > div:last-child {
+    padding-bottom: 12px;
+  }
+
+  /* Compact API-key and host groups read as one tonal surface, not a row of
+     separately stroked boxes joined by hard borders. */
+  && .ant-space-compact {
+    overflow: hidden;
+    border-radius: var(--surface-radius-sm);
+  }
+
+  && .ant-space-compact > .ant-input,
+  && .ant-space-compact > .ant-input-affix-wrapper,
+  && .ant-space-compact > .ant-btn {
+    border-color: transparent;
+    box-shadow: none;
+  }
+
+  && .ant-space-compact > .ant-input-affix-wrapper:focus-within,
+  && .ant-space-compact > .ant-input:focus {
+    border-color: var(--color-primary);
+  }
 `
 
 export default ProviderConfigPane

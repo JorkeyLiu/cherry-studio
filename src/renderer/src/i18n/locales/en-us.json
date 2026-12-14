@@ -4389,6 +4389,9 @@
       "visible": "Visible Mini Apps"
     },
     "model": "Default Model",
+    "modelSettings": {
+      "label": "Model Settings"
+    },
     "models": {
       "add": {
         "add_model": "Add Model",

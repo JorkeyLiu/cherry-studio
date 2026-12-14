@@ -130,9 +130,18 @@ const ListItem = styled.div`
   flex-direction: row;
   align-items: center;
   gap: 10px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border-radius: var(--surface-radius-sm);
+  background: transparent;
   color: var(--color-text);
   font-size: 14px;
   line-height: 1;
+  transition: background 0.16s ease;
+
+  &:hover {
+    background: var(--color-list-item-hover);
+  }
 `
 
 export default memo(ModelListItem)

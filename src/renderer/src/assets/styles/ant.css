@@ -106,13 +106,12 @@
 .ant-select-dropdown,
 .ant-dropdown-menu-submenu-popup,
 .ant-popover .ant-popover-inner {
-  border-radius: 12px;
+  border-radius: var(--surface-radius-md);
   background: var(--glass-bg-popover);
   backdrop-filter: blur(22px) saturate(175%);
   -webkit-backdrop-filter: blur(22px) saturate(175%);
-  box-shadow:
-    inset 0 1px 0 0 var(--glass-rim-top),
-    var(--glass-shadow-popover);
+  /* Only the faint outer border draws an edge; no inset top rim line. */
+  box-shadow: var(--glass-shadow-popover);
 }
 
 body[theme-mode='light']
@@ -129,8 +128,8 @@ body[theme-mode='light']
 .ant-dropdown .ant-dropdown-menu,
 .ant-dropdown-menu-submenu-popup .ant-dropdown-menu {
   background: transparent;
-  border: 0.5px solid var(--color-border);
-  border-radius: 12px;
+  border: 1px solid var(--surface-rim);
+  border-radius: var(--surface-radius-md);
   box-shadow: none;
 }
 
@@ -164,7 +163,7 @@ body[theme-mode='light']
 }
 
 .ant-select-dropdown {
-  border: 0.5px solid var(--color-border);
+  border: 1px solid var(--surface-rim);
 }
 
 .ant-dropdown-menu-submenu-popup {
@@ -206,7 +205,7 @@ body[theme-mode='light']
 }
 
 .ant-popover .ant-popover-inner {
-  border: 0.5px solid var(--color-border);
+  border: 1px solid var(--surface-rim);
 }
 
 .ant-popover .ant-popover-inner .ant-popover-inner-content {
@@ -218,13 +217,85 @@ body[theme-mode='light']
   border: none;
 }
 
+/* Shared dialog shell: a solid elevated surface with a thin rim and soft
+   shadow. Applies to standard, confirm and nested modals; inner spacing stays
+   with the per-variant rules below. */
+.ant-modal .ant-modal-content {
+  border: 1px solid var(--surface-rim);
+  border-radius: var(--surface-radius-lg);
+  background: var(--surface-dialog-bg);
+  box-shadow: var(--surface-dialog-shadow);
+}
+
+/* Modal inputs use the same tonal language as settings rows. Scoped to the
+   modal subtree so composer and other application inputs keep their own skin. */
+.ant-modal .ant-modal-content .ant-input,
+.ant-modal .ant-modal-content .ant-input-affix-wrapper,
+.ant-modal .ant-modal-content .ant-input-number,
+.ant-modal .ant-modal-content .ant-select-selector,
+.ant-modal .ant-modal-content .ant-picker {
+  background: var(--settings-control-bg);
+  border-color: transparent;
+  border-radius: var(--surface-radius-sm);
+  box-shadow: none;
+  min-height: 32px;
+  color: var(--color-text-1);
+  font-size: 13.5px;
+}
+
+.ant-modal .ant-modal-content .ant-input-affix-wrapper .ant-input,
+.ant-modal .ant-modal-content .ant-input-number-input {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  min-height: 30px;
+  font-size: 13.5px;
+}
+
+.ant-modal .ant-modal-content input::placeholder,
+.ant-modal .ant-modal-content .ant-select-selection-placeholder {
+  color: var(--color-text-3);
+}
+
+.ant-modal .ant-modal-content .ant-input:hover,
+.ant-modal .ant-modal-content .ant-input-affix-wrapper:hover,
+.ant-modal .ant-modal-content .ant-input-number:hover,
+.ant-modal .ant-modal-content .ant-select:hover .ant-select-selector,
+.ant-modal .ant-modal-content .ant-picker:hover {
+  background: var(--settings-control-bg-hover);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ant-modal .ant-modal-content .ant-input:focus,
+.ant-modal .ant-modal-content .ant-input-affix-wrapper-focused,
+.ant-modal .ant-modal-content .ant-input-number-focused,
+.ant-modal .ant-modal-content .ant-select-focused .ant-select-selector,
+.ant-modal .ant-modal-content .ant-picker-focused {
+  background: var(--settings-control-bg-hover);
+  border-color: var(--color-primary);
+  box-shadow: none;
+  outline: none;
+}
+
+.ant-modal .ant-modal-content .ant-select-arrow,
+.ant-modal .ant-modal-content .ant-input-password-icon,
+.ant-modal .ant-modal-content .ant-input-clear-icon {
+  color: var(--color-text-2);
+}
+
+.ant-modal-content button:focus-visible,
+.ant-modal-content a:focus-visible,
+.ant-modal-content [tabindex]:focus-visible {
+  outline: 2px solid var(--surface-focus-ring);
+  outline-offset: 2px;
+}
+
 .ant-modal:not(.ant-modal-confirm) .ant-modal-confirm-body-has-title {
   padding: 16px 0 0 0;
 }
 
 .ant-modal:not(.ant-modal-confirm) .ant-modal-content {
-  border-radius: 10px;
-  border: 0.5px solid var(--color-border);
   padding: 0 0 8px 0;
 }
 
@@ -234,9 +305,9 @@ body[theme-mode='light']
 
 .ant-modal:not(.ant-modal-confirm) .ant-modal-content .ant-modal-header {
   padding: 16px 16px 0 16px;
-  border-radius: 10px;
+  border-bottom: none;
+  border-radius: var(--surface-radius-lg);
 }
-
 .ant-modal:not(.ant-modal-confirm) .ant-modal-content .ant-modal-body {
   /* 保持 body 在视口内，使用标准的最大高度 */
   max-height: 80vh;

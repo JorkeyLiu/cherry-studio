@@ -68,94 +68,103 @@ const ModelSettings: FC<ModelSettingsProps> = ({
 
   const containerStyle = compact ? { padding: 0, background: 'transparent' } : undefined
   const groupStyle = compact ? { padding: 0, border: 'none', background: 'transparent' } : undefined
+  const bodyStyle = compact ? { padding: 0 } : { padding: '12px 16px' }
 
   return (
     <SettingContainer theme={theme} style={containerStyle}>
-      <SettingGroup theme={theme} style={groupStyle}>
-        <SettingTitle style={{ marginBottom: 12 }}>
+      <SettingGroup theme={theme} plain={compact} style={groupStyle}>
+        <SettingTitle>
           <HStack alignItems="center" gap={10}>
             <MessageSquareMore size={18} color="var(--color-text)" />
             {t('settings.models.default_assistant_model')}
           </HStack>
         </SettingTitle>
-        <HStack alignItems="center">
-          <ModelSelector
-            providers={providers}
-            predicate={modelPredicate}
-            value={defaultModelValue}
-            defaultValue={defaultModelValue}
-            style={{ width: compact ? '100%' : 360 }}
-            size={compact ? 'large' : 'middle'}
-            onChange={(value) => setDefaultModel(find(allModels, JSON.parse(value)) as Model)}
-            placeholder={t('settings.models.empty')}
-          />
-          {showSettingsButton && (
-            <Button icon={<Settings2 size={16} />} style={{ marginLeft: 8 }} onClick={DefaultAssistantSettings.show} />
+        <div style={bodyStyle}>
+          <HStack alignItems="center" gap={8}>
+            <ModelSelector
+              providers={providers}
+              predicate={modelPredicate}
+              value={defaultModelValue}
+              defaultValue={defaultModelValue}
+              style={{ width: compact ? '100%' : 360 }}
+              size={compact ? 'large' : 'middle'}
+              onChange={(value) => setDefaultModel(find(allModels, JSON.parse(value)) as Model)}
+              placeholder={t('settings.models.empty')}
+            />
+            {showSettingsButton && <Button icon={<Settings2 size={16} />} onClick={DefaultAssistantSettings.show} />}
+          </HStack>
+          {showDescription && (
+            <SettingDescription style={{ margin: '6px 0 0' }}>
+              {t('settings.models.default_assistant_model_description')}
+            </SettingDescription>
           )}
-        </HStack>
-        {showDescription && (
-          <SettingDescription>{t('settings.models.default_assistant_model_description')}</SettingDescription>
-        )}
+        </div>
       </SettingGroup>
-      <SettingGroup theme={theme} style={groupStyle}>
-        <SettingTitle style={{ marginBottom: 12 }}>
+      <SettingGroup theme={theme} plain={compact} style={groupStyle}>
+        <SettingTitle>
           <HStack alignItems="center" gap={10}>
             <Rocket size={18} color="var(--color-text)" />
             {t('settings.models.quick_model.label')}
             <InfoTooltip title={t('settings.models.quick_model.tooltip')} />
           </HStack>
         </SettingTitle>
-        <HStack alignItems="center">
-          <ModelSelector
-            providers={providers}
-            predicate={modelPredicate}
-            value={defaultQuickModel}
-            defaultValue={defaultQuickModel}
-            style={{ width: compact ? '100%' : 360 }}
-            size={compact ? 'large' : 'middle'}
-            onChange={(value) => setQuickModel(find(allModels, JSON.parse(value)) as Model)}
-            placeholder={t('settings.models.empty')}
-          />
-          {showSettingsButton && (
-            <Button icon={<Settings2 size={16} />} style={{ marginLeft: 8 }} onClick={TopicNamingModalPopup.show} />
+        <div style={bodyStyle}>
+          <HStack alignItems="center" gap={8}>
+            <ModelSelector
+              providers={providers}
+              predicate={modelPredicate}
+              value={defaultQuickModel}
+              defaultValue={defaultQuickModel}
+              style={{ width: compact ? '100%' : 360 }}
+              size={compact ? 'large' : 'middle'}
+              onChange={(value) => setQuickModel(find(allModels, JSON.parse(value)) as Model)}
+              placeholder={t('settings.models.empty')}
+            />
+            {showSettingsButton && <Button icon={<Settings2 size={16} />} onClick={TopicNamingModalPopup.show} />}
+          </HStack>
+          {showDescription && (
+            <SettingDescription style={{ margin: '6px 0 0' }}>
+              {t('settings.models.quick_model.description')}
+            </SettingDescription>
           )}
-        </HStack>
-        {showDescription && <SettingDescription>{t('settings.models.quick_model.description')}</SettingDescription>}
+        </div>
       </SettingGroup>
-      <SettingGroup theme={theme} style={groupStyle}>
-        <SettingTitle style={{ marginBottom: 12 }}>
+      <SettingGroup theme={theme} plain={compact} style={groupStyle}>
+        <SettingTitle>
           <HStack alignItems="center" gap={10}>
             <Languages size={18} color="var(--color-text)" />
             {t('settings.models.translate_model')}
           </HStack>
         </SettingTitle>
-        <HStack alignItems="center">
-          <ModelSelector
-            providers={providers}
-            predicate={modelPredicate}
-            value={defaultTranslateModel}
-            defaultValue={defaultTranslateModel}
-            style={{ width: compact ? '100%' : 360 }}
-            size={compact ? 'large' : 'middle'}
-            onChange={(value) => setTranslateModel(find(allModels, JSON.parse(value)) as Model)}
-            placeholder={t('settings.models.empty')}
-          />
-          {showSettingsButton && (
-            <>
-              <Button
-                icon={<Settings2 size={16} />}
-                style={{ marginLeft: 8 }}
-                onClick={() => TranslateSettingsPopup.show()}
-              />
-              {translateModelPrompt !== TRANSLATE_PROMPT && (
-                <Tooltip title={t('common.reset')}>
-                  <Button icon={<RedoOutlined />} style={{ marginLeft: 8 }} onClick={onResetTranslatePrompt}></Button>
-                </Tooltip>
-              )}
-            </>
+        <div style={bodyStyle}>
+          <HStack alignItems="center" gap={8}>
+            <ModelSelector
+              providers={providers}
+              predicate={modelPredicate}
+              value={defaultTranslateModel}
+              defaultValue={defaultTranslateModel}
+              style={{ width: compact ? '100%' : 360 }}
+              size={compact ? 'large' : 'middle'}
+              onChange={(value) => setTranslateModel(find(allModels, JSON.parse(value)) as Model)}
+              placeholder={t('settings.models.empty')}
+            />
+            {showSettingsButton && (
+              <>
+                <Button icon={<Settings2 size={16} />} onClick={() => TranslateSettingsPopup.show()} />
+                {translateModelPrompt !== TRANSLATE_PROMPT && (
+                  <Tooltip title={t('common.reset')}>
+                    <Button icon={<RedoOutlined />} onClick={onResetTranslatePrompt}></Button>
+                  </Tooltip>
+                )}
+              </>
+            )}
+          </HStack>
+          {showDescription && (
+            <SettingDescription style={{ margin: '6px 0 0' }}>
+              {t('settings.models.translate_model_description')}
+            </SettingDescription>
           )}
-        </HStack>
-        {showDescription && <SettingDescription>{t('settings.models.translate_model_description')}</SettingDescription>}
+        </div>
       </SettingGroup>
     </SettingContainer>
   )

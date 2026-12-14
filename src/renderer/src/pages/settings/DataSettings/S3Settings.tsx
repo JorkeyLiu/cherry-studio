@@ -15,7 +15,15 @@ import type { FC } from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { SettingDivider, SettingGroup, SettingHelpText, SettingRow, SettingRowTitle, SettingTitle } from '..'
+import {
+  SettingDescription,
+  SettingDivider,
+  SettingGroup,
+  SettingHelpText,
+  SettingRow,
+  SettingRowTitle,
+  SettingTitle
+} from '..'
 
 const S3Settings: FC = () => {
   const { s3 = {} as S3Config } = useSettings()
@@ -108,7 +116,7 @@ const S3Settings: FC = () => {
   return (
     <SettingGroup theme={theme}>
       <SettingTitle style={{ justifyContent: 'flex-start', gap: 10 }}>{t('settings.data.s3.title.label')}</SettingTitle>
-      <SettingHelpText>{t('settings.data.s3.title.help')}</SettingHelpText>
+      <SettingDescription>{t('settings.data.s3.title.help')}</SettingDescription>
       <SettingDivider />
       <SettingRow>
         <SettingRowTitle>{t('settings.data.s3.endpoint.label')}</SettingRowTitle>

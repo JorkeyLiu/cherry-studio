@@ -12,7 +12,7 @@ import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 const OPTION_LIST_ID = 'provider-connection-option-list'
-const OPTION_ROW_HEIGHT = 38
+const OPTION_ROW_HEIGHT = 42
 const MAX_VISIBLE_OPTIONS = 5
 
 interface ConnectionSwitcherProps {
@@ -299,8 +299,8 @@ const ConnectionSwitcher: FC<ConnectionSwitcherProps> = ({
                 onDragStart={onDragStart}
                 onDragEnd={onDragEnd}
                 overscan={3}
-                itemContainerStyle={{ paddingBottom: 2 }}
-                scrollerStyle={{ padding: 4, height: `${optionListHeight}px` }}
+                itemContainerStyle={{ paddingBottom: 6 }}
+                scrollerStyle={{ padding: '4px 12px', height: `${optionListHeight}px` }}
                 style={{ width: '100%' }}>
                 {(provider, index) => (
                   <ConnectionOption
@@ -344,12 +344,43 @@ const ConnectionSwitcher: FC<ConnectionSwitcherProps> = ({
 }
 
 const AddFooter = styled.div`
-  padding: 6px 8px;
-  border-top: 0.5px solid var(--color-border);
+  position: relative;
+  padding: 14px 12px 12px;
+
+  /* One inset hairline separates the footer action from the option list. */
+  &::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 20px;
+    right: 20px;
+    height: 1px;
+    background: var(--surface-divider);
+  }
 `
 
 const AddFooterButton = styled(Button)`
-  width: 100%;
+  && {
+    width: 100%;
+    border: none;
+    box-shadow: none;
+    background: transparent;
+    color: var(--color-text-2);
+  }
+
+  /* Naked-text hover: lift text/icon contrast only, no full-width bar. Triple
+     ampersand beats antd's default white hover fill. */
+  &&&:hover,
+  &&&:active {
+    background: transparent;
+    border-color: transparent;
+    color: var(--color-text-1);
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--color-primary);
+    outline-offset: -1px;
+  }
 `
 
 const SwitcherHeader = styled.div`
@@ -358,7 +389,7 @@ const SwitcherHeader = styled.div`
   flex: 0 0 auto;
   width: 100%;
   min-width: 0;
-  padding: 12px 18px 10px;
+  padding: 28px 32px 4px;
   box-sizing: border-box;
 `
 
@@ -379,22 +410,22 @@ const TriggerButton = styled.button`
   gap: 10px;
   min-width: 0;
   max-width: 100%;
-  margin-left: -6px;
-  padding: 4px 8px 4px 6px;
+  margin-left: -10px;
+  padding: 6px 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--surface-radius-md);
   background: transparent;
   color: var(--color-text-1);
   text-align: left;
   cursor: pointer;
-  transition: background 0.2s ease-in-out;
+  transition: background 0.16s ease;
 
   &:hover:not(:disabled) {
-    background: var(--color-background-soft);
+    background: var(--color-list-item-hover);
   }
 
   &:focus-visible {
-    outline: 2px solid var(--color-primary);
+    outline: 1px solid var(--color-primary);
     outline-offset: 1px;
   }
 
@@ -407,7 +438,7 @@ const TriggerText = styled.span`
   min-width: 0;
   overflow: hidden;
   font-size: 14px;
-  font-weight: bold;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 `
@@ -425,26 +456,24 @@ const StatusToggle = styled.button`
   flex-direction: row;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  padding: 0 9px;
-  border: 0.5px solid var(--color-border);
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
   border-radius: 999px;
-  background: transparent;
-  color: var(--color-text-3);
-  font-size: 11px;
+  background: var(--settings-control-bg);
+  color: var(--color-text-2);
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    background 0.2s ease-in-out,
-    border-color 0.2s ease-in-out;
+  transition: background 0.16s ease;
 
   &:hover {
-    background: var(--color-background-soft);
-    border-color: var(--color-border);
+    background: var(--settings-control-bg-hover);
+    color: var(--color-text-1);
   }
 
   &:focus-visible {
-    outline: 2px solid var(--color-primary);
+    outline: 1px solid var(--color-primary);
     outline-offset: 1px;
   }
 `
@@ -461,44 +490,42 @@ const StatusDot = styled.span<{ $enabled?: boolean }>`
 const Popover = styled.div`
   position: absolute;
   top: 100%;
-  left: 18px;
+  left: 32px;
   z-index: 40;
-  width: min(360px, calc(100% - 36px));
+  width: min(360px, calc(100% - 64px));
   overflow: hidden;
-  border: 0.5px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-background);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  border: 1px solid var(--surface-rim);
+  border-radius: 12px;
+  background: var(--surface-dialog-bg);
+  box-shadow: var(--surface-dialog-shadow);
 `
 
 const PopoverSearch = styled.div`
-  padding: 8px;
-  border-bottom: 0.5px solid var(--color-border);
+  padding: 12px 12px 8px;
 `
 
 /**
- * Scoped neutral search field. The stock antd focus ring draws the primary
- * (green) glow, which reads far too loud inside the compact switcher header, so
- * the field keeps the neutral background/border tokens and shows focus as a
- * slightly stronger neutral border only. Scoped to this switcher search: no
- * global antd token or Input style is overridden.
+ * Scoped neutral search field: tonal fill, no stroked box, and a single
+ * primary focus ring. The switcher's Escape/focus contract is unchanged.
  */
 const SearchField = styled(Input)`
   &&& {
-    background: var(--color-background-soft);
-    border-color: var(--color-border-soft);
+    background: var(--settings-control-bg);
+    border-color: transparent;
+    border-radius: var(--surface-radius-md);
     box-shadow: none;
   }
 
   &&&:hover {
-    border-color: var(--color-border);
+    background: var(--settings-control-bg-hover);
+    border-color: transparent;
     box-shadow: none;
   }
 
   &&&.ant-input-affix-wrapper-focused,
   &&&:focus-within {
-    background: var(--color-background-soft);
-    border-color: var(--color-text-3);
+    background: var(--settings-control-bg-hover);
+    border-color: var(--color-primary);
     box-shadow: none;
     outline: none;
   }
@@ -520,15 +547,17 @@ const ConnectionOption = styled.div<{ $current?: boolean; $active?: boolean }>`
   min-height: 36px;
   padding: 2px 8px;
   box-sizing: border-box;
-  border-radius: 7px;
+  border-radius: var(--surface-radius-md);
   color: ${(props) => (props.$current ? 'var(--color-text-1)' : 'var(--color-text-2)')};
   cursor: pointer;
   user-select: none;
 
-  background: ${(props) => (props.$current || props.$active ? 'var(--color-background-soft)' : 'transparent')};
+  /* The current connection is the one soft pill; the keyboard/hover active
+     row is a lighter tonal fill, so selection never reads as a solid block. */
+  background: ${(props) => (props.$current ? 'var(--surface-nav-active)' : props.$active ? 'var(--surface-nav-hover)' : 'transparent')};
 
   &:hover {
-    background: var(--color-background-soft);
+    background: ${(props) => (props.$current ? 'var(--surface-nav-active)' : 'var(--surface-nav-hover)')};
   }
 `
 
@@ -536,7 +565,7 @@ const OptionName = styled.span`
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
+  font-size: 13.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 `

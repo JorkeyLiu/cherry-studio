@@ -83,7 +83,7 @@ const AssistantSettingPopupContainer: React.FC<Props> = ({ resolve, tab, ...prop
           padding: 0,
           overflow: 'hidden'
         },
-        header: { padding: '10px 15px', borderBottom: '0.5px solid var(--color-border)', margin: 0, borderRadius: 0 },
+        header: { padding: '24px 32px 8px', borderBottom: 'none', margin: 0, borderRadius: 0 },
         body: {
           padding: 0
         }
@@ -130,56 +130,75 @@ const AssistantSettingPopupContainer: React.FC<Props> = ({ resolve, tab, ...prop
 
 const LeftMenu = styled.div`
   height: calc(80vh - 20px);
-  border-right: 0.5px solid var(--color-border);
+  width: 220px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: none;
+  background: var(--sidebar-background, var(--color-background));
 `
 
 const Settings = styled.div`
   flex: 1;
-  padding: 16px 16px;
+  padding: 28px 32px;
   height: calc(80vh - 16px);
-  overflow-y: scroll;
+  overflow-y: auto;
+  box-sizing: border-box;
+  background: var(--color-background);
 `
 
 const StyledModal = styled(Modal)`
   .ant-modal-title {
-    font-size: 14px;
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 28px;
+    color: var(--color-text-1);
   }
   .ant-modal-close {
-    top: 4px;
-    right: 4px;
+    top: 20px;
+    right: 20px;
   }
-  .ant-menu-item {
+  && .ant-menu-item {
     height: 36px;
-    color: var(--color-text-2);
+    margin: 4px 0;
     display: flex;
     align-items: center;
-    border: 0.5px solid transparent;
-    border-radius: 6px;
-    .ant-menu-title-content {
-      line-height: 36px;
-    }
+    border: none;
+    border-radius: var(--surface-radius-md);
+    background: transparent;
+    color: var(--color-text-2);
   }
-  .ant-menu-item-active {
-    background-color: var(--color-background-soft) !important;
+  && .ant-menu-item .ant-menu-title-content {
+    line-height: 36px;
+  }
+  && .ant-menu-item-active {
+    background: var(--color-list-item-hover);
+    color: var(--color-text-1);
     transition: none;
   }
-  .ant-menu-item-selected {
-    background-color: var(--color-background-soft);
-    border: 0.5px solid var(--color-border);
-    .ant-menu-title-content {
-      color: var(--color-text-1);
-      font-weight: 500;
-    }
+  && .ant-menu-item-selected {
+    background: var(--color-list-item);
+    color: var(--color-text-1);
+    border: none;
+  }
+  && .ant-menu-item-selected .ant-menu-title-content {
+    color: var(--color-text-1);
+    font-weight: 500;
   }
 `
 
 const StyledMenu = styled(Menu)`
-  width: 220px;
-  padding: 5px;
+  width: 100%;
+  padding: 0;
   background: transparent;
-  margin-top: 2px;
+  margin-top: 0;
+  /* antd Menu's inline-menu border-inline-end rule is equal-specificity
+     and the styled class order is not guaranteed above it, so priority keeps
+     the menu edge off (removal was not live-verifiable in the disposable
+     harness, where this popup has no reliable trigger). */
+  border-inline-end: none !important;
   .ant-menu-item {
-    margin-bottom: 7px;
+    margin-bottom: 4px;
   }
 `
 

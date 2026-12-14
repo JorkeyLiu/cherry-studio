@@ -13,7 +13,7 @@ import { useSelector } from 'react-redux'
 import styled from 'styled-components'
 import { v4 as uuidv4 } from 'uuid'
 
-import { SettingContainer } from '../..'
+import { SettingContainer, settingsGroupPanelCss } from '../..'
 
 const { Text, Title } = Typography
 
@@ -196,6 +196,13 @@ const Container = styled(SettingContainer)`
   flex-direction: column;
   height: 100%;
   min-height: 0;
+
+  /* Keep the warning semantic but drop antd's boxed alert chrome. */
+  && .ant-alert {
+    border: none;
+    background: color-mix(in srgb, var(--color-status-warning) 12%, transparent);
+    border-radius: var(--surface-radius-md);
+  }
 `
 
 const HeaderSection = styled.div`
@@ -204,6 +211,19 @@ const HeaderSection = styled.div`
   align-items: center;
   justify-content: space-between;
   margin-bottom: 24px;
+
+  && .ant-typography {
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 28px;
+    color: var(--color-text-1);
+  }
+  && .ant-typography-secondary {
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+    color: var(--color-text-2);
+  }
 `
 
 const HeaderContent = styled.div`
@@ -214,12 +234,10 @@ const ServerControlPanel = styled.div<{ $status: boolean }>`
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 20px;
-  border-radius: 8px;
-  background: var(--color-background);
-  border: 1px solid ${(props) => (props.$status ? 'var(--color-status-success)' : 'var(--color-border)')};
-  transition: all 0.3s ease;
-  margin-bottom: 16px;
+  padding: 12px 16px;
+  ${settingsGroupPanelCss}
+  transition: background-color 0.2s ease;
+  margin-bottom: 20px;
 `
 
 const StatusSection = styled.div`
@@ -299,10 +317,15 @@ const RestartButton = styled.div<{ $loading: boolean }>`
 `
 
 const StyledInputNumber = styled(InputNumber)`
-  width: 80px;
-  border-radius: 6px;
-  border: 1.5px solid var(--color-border);
-  margin-right: 5px;
+  &&& {
+    width: 96px;
+    min-height: 32px;
+    border-radius: var(--surface-radius-sm);
+    border-color: transparent;
+    background: var(--settings-control-bg);
+    box-shadow: none;
+    margin-right: 8px;
+  }
 `
 
 const StartButton = styled.div<{ $loading: boolean }>`
@@ -334,16 +357,14 @@ const StopButton = styled.div<{ $loading: boolean }>`
 const ConfigurationField = styled.div`
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   padding: 16px;
-  background: var(--color-background);
-  border-radius: 8px;
-  border: 1px solid var(--color-border);
+  ${settingsGroupPanelCss}
 `
 
 const FieldLabel = styled.div`
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--color-text-1);
   margin: 0;
 `
@@ -355,9 +376,14 @@ const FieldDescription = styled.div`
 `
 
 const StyledInput = styled(Input)`
-  width: 100%;
-  border-radius: 6px;
-  border: 1.5px solid var(--color-border);
+  &&& {
+    width: 100%;
+    min-height: 32px;
+    border-radius: var(--surface-radius-sm);
+    border-color: transparent;
+    background: var(--settings-control-bg);
+    box-shadow: none;
+  }
 `
 
 const InputButtonContainer = styled.div`
