@@ -12,9 +12,15 @@ import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 import Markdown from '../../Markdown/Markdown'
-import { useMeasuredExpansion } from '../measuredHeightMotion'
+import {
+  DEFAULT_HEIGHT_MOTION_MS,
+  HEIGHT_SPACE_BALANCED_TIMING_FUNCTION,
+  heightSpaceBalancedEasing
+} from '../heightMotionDriver'
+import { detectHeightMotionAvailable, useMeasuredExpansion } from '../measuredHeightMotion'
 import { useOptionalRouteViewportCommands } from '../routeViewportContext'
 import { useExportThinkingExpansion } from './exportThinkingExpansion'
+import { firstChunkSegmentCount, splitThinkingSegments } from './thinkingSegments'
 
 const logger = loggerService.withContext('ThinkingBlock')
 interface Props {
@@ -44,6 +50,83 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
   const isThinking = useMemo(() => block.status === MessageBlockStatus.STREAMING, [block.status])
   const hasVisibleReasoning = useMemo(() => /\S/.test(block.content || ''), [block.content])
   const expanded = activeKey === 'thought'
+
+  // Chunked (segmented) mount for COMPLETED blocks: on expand the body
+  // mounts in the SAME click render with only the first slice of segments
+  // rendered (formatted Markdown, bounds at the body's own width), then one
+  // more segment is appended per animation frame so no single long parse
+  // can freeze the height animation. Streaming expands keep the live full
+  // mount (content is still arriving). Reduced motion mounts every segment
+  // immediately. The expand rising edge is captured during render so the
+  // first chunk is present in the first committed paint, never a frame late.
+  const segments = useMemo(() => splitThinkingSegments(block.content || ''), [block.content])
+  const motionAvailable = detectHeightMotionAvailable()
+  const initialChunked = expanded && !isThinking
+  const [chunkState, setChunkState] = useState(() => ({
+    chunked: initialChunked,
+    count: initialChunked ? (motionAvailable ? firstChunkSegmentCount(segments) : segments.length) : segments.length
+  }))
+  const [prevExpandedForChunk, setPrevExpandedForChunk] = useState(expanded)
+  if (prevExpandedForChunk !== expanded) {
+    setPrevExpandedForChunk(expanded)
+    if (expanded) {
+      const chunked = !isThinking
+      setChunkState({
+        chunked,
+        count: chunked ? (motionAvailable ? firstChunkSegmentCount(segments) : segments.length) : segments.length
+      })
+    }
+  }
+  const mountedSegmentCount = chunkState.chunked ? Math.min(chunkState.count, segments.length) : segments.length
+  const chunkingInProgress = expanded && chunkState.chunked && mountedSegmentCount < segments.length
+  useEffect(() => {
+    if (!chunkingInProgress || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      return
+    }
+    let cancelled = false
+    const raf = window.requestAnimationFrame(() => {
+      if (cancelled) return
+      setChunkState((prev) => (prev.chunked ? { ...prev, count: Math.min(prev.count + 1, segments.length) } : prev))
+    })
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(raf)
+    }
+  }, [chunkingInProgress, mountedSegmentCount, segments.length])
+  // Stable synthetic blocks per segment (memoized on the source block +
+  // segments) so appending later segments never re-parses earlier ones:
+  // Markdown is memoized on block identity, and each segment gets its own.
+  const segmentBlocks = useMemo(
+    () => segments.map((segment, i) => ({ ...block, id: `${block.id}-seg-${i}`, content: segment })),
+    [block, segments]
+  )
+
+  // Fixed expand target for the chunked completed path: an invisible plain-text
+  // measuring node (same typography as the body) is laid out at body width in
+  // the click render and measured in a layout effect BEFORE the height hook's
+  // layout effect runs, so the hook's expand edge can start its single tween
+  // to min(measured, cap) in that same commit. The node exists only while
+  // chunking is incomplete; reduced motion / no-rAF never mounts it (all
+  // segments mount at once as before). The ref mirrors the measured value for
+  // the same-commit edge; the state form keeps it observable to callers/tests.
+  const showMeasuringNode = expanded && !isThinking && motionAvailable && chunkingInProgress
+  const measureNodeRef = useRef<HTMLDivElement | null>(null)
+  const [fixedTargetPx, setFixedTargetPx] = useState<number | null>(null)
+  const fixedTargetRef = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    if (!showMeasuringNode) {
+      fixedTargetRef.current = null
+      if (fixedTargetPx !== null) setFixedTargetPx(null)
+      return
+    }
+    const el = measureNodeRef.current
+    if (!el) return
+    const measured = el.getBoundingClientRect().height
+    if (!Number.isFinite(measured) || measured <= 0) return
+    const target = Math.min(measured, THINKING_BODY_MAX_HEIGHT_PX)
+    fixedTargetRef.current = target
+    setFixedTargetPx((prev) => (prev === target ? prev : target))
+  }, [showMeasuringNode, fixedTargetPx, block.content, fontSize])
 
   useEffect(() => {
     setActiveKey(autoCollapse ? '' : 'thought')
@@ -121,29 +204,39 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
     }
   }, [block.content, setCopied, t])
 
-  // One owned body surface: the collapsed live preview and the expanded
-  // Markdown are mutually exclusive. Collapsing a STREAMING block mounts the
-  // preview in the same render, so the height owner retargets the one open
-  // frame from its live body height to the preview endpoint instead of closing
-  // to zero and growing the preview back as a second episode. Only a close to
-  // no content (terminal reasoning) keeps the outgoing body mounted for the
-  // whole close episode; its removal is driven by the height driver's own
-  // completion promise, never by a second timer or presence clock.
+  // One owned surface at a time: collapsed live preview or the expanded
+  // Markdown body (chunked for completed blocks, full for streaming).
+  // Collapsing a STREAMING block mounts the preview in the same render, so
+  // the height owner retargets the one open frame from its live height to
+  // the preview endpoint instead of closing to zero and growing the preview
+  // back as a second episode. Only a close to no content (terminal
+  // reasoning) keeps the outgoing body mounted for the whole close episode;
+  // its removal is driven by the height driver's own completion promise,
+  // never by a second timer or presence clock. Chunk progress stays as-is
+  // on that outgoing surface; the next expand resets it (render-phase edge
+  // capture above), and the scheduler stops because it requires `expanded`.
   const desiredContent: FoldContentKind = expanded ? 'body' : isThinking && hasVisibleReasoning ? 'preview' : null
   const [foldContent, setFoldContent] = useState<FoldContentKind>(desiredContent)
   const desiredRef = useRef(desiredContent)
   desiredRef.current = desiredContent
-  // The body must be in the DOM in the SAME render that opens the frame;
-  // otherwise the height owner measures an empty node and skips the motion.
-  const contentKind: FoldContentKind = expanded ? 'body' : desiredContent === 'preview' ? 'preview' : foldContent
+  // While expanded the body surface is in the DOM in the SAME render that
+  // opens the frame (first chunk for completed blocks), so the height owner
+  // always measures a real formatted node at the body's own width.
+  const contentKind: FoldContentKind = expanded
+    ? desiredContent
+    : desiredContent === 'preview'
+      ? 'preview'
+      : foldContent
   const frameOpen = expanded || contentKind === 'preview'
 
   useLayoutEffect(() => {
     if (expanded) {
-      if (foldContent !== 'body') setFoldContent('body')
+      if (foldContent !== desiredContent) setFoldContent(desiredContent)
       return
     }
-    if (foldContent !== 'body' && foldContent !== desiredContent) setFoldContent(desiredContent)
+    if (foldContent !== 'body' && foldContent !== desiredContent) {
+      setFoldContent(desiredContent)
+    }
   }, [expanded, desiredContent, foldContent])
 
   // One height owner for the whole folded surface: the fixed header stays
@@ -161,6 +254,11 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
     contentKey: contentKind,
     frameRef,
     contentRef,
+    // Deliberate fold: 200ms default window (no durationMs override) on the
+    // balanced curve — immediate first-frame movement with the stretch
+    // preserved. Streaming Markdown answers keep their own
+    // heightSpaceEasing follow untouched.
+    easing: heightSpaceBalancedEasing,
     onSettledLayout: () => {
       try {
         viewportCommands?.settleLayout?.('thinking-expand')
@@ -169,9 +267,18 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
     onFoldSettled: (landedOpen) => {
       if (!landedOpen) setFoldContent(desiredRef.current)
     },
-    // Streaming growth is observed for either open surface: expanded Markdown
-    // body or the collapsed streaming preview. Both settle at their own cap.
-    observeContentGrowth: frameOpen && isThinking
+    // Growth is observed for streaming surfaces (expanded Markdown body or
+    // collapsed preview) AND while a completed block is still chunk-mounting.
+    // On the fixed-target path the observer is armed but suppressed while
+    // chunking (the hook ignores its retargets): the expand edge tweens the
+    // frame to the measured fixed target over the single fold window, chunk
+    // appends fill in underneath, and completion corrects any estimator
+    // error. `contentKey` stays `'body'` throughout chunking, so no surface
+    // swap fires. Streaming keeps the live retarget behaviour unchanged.
+    observeContentGrowth: frameOpen && (isThinking || chunkingInProgress),
+    fixedTargetPx: showMeasuringNode ? fixedTargetPx : null,
+    fixedTargetRef,
+    chunkingInProgress
   })
 
   // Empty or whitespace-only reasoning never renders a shell: without visible
@@ -239,12 +346,29 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
             )}
             {contentKind === 'body' && (
               <ThinkingScrollArea data-testid="collapse-content-thought">
+                {showMeasuringNode && (
+                  <ThinkingMeasureNode
+                    ref={measureNodeRef}
+                    data-testid="thinking-measuring-node"
+                    aria-hidden="true"
+                    style={{ fontSize }}>
+                    {block.content}
+                  </ThinkingMeasureNode>
+                )}
                 <ThinkingContent
                   ref={thinkingBodyRef}
                   style={{
                     fontSize
                   }}>
-                  <Markdown block={block} heightFollow={false} />
+                  {chunkState.chunked ? (
+                    segmentBlocks.slice(0, mountedSegmentCount).map((segmentBlock) => (
+                      <div key={segmentBlock.id} data-testid="thinking-segment">
+                        <Markdown block={segmentBlock} heightFollow={false} />
+                      </div>
+                    ))
+                  ) : (
+                    <Markdown block={block} heightFollow={false} />
+                  )}
                 </ThinkingContent>
                 <EdgeFade $side="top" $visible={!scrollEdges.atTop} data-testid="thinking-edge-fade-top" />
                 <EdgeFade $side="bottom" $visible={!scrollEdges.atBottom} data-testid="thinking-edge-fade-bottom" />
@@ -426,7 +550,8 @@ const HeaderChevron = styled.span<{ $expanded: boolean }>`
   color: var(--color-text-2);
   opacity: 0.6;
   transform: rotate(${(props) => (props.$expanded ? 90 : 0)}deg);
-  transition: transform 0.2s cubic-bezier(0.65, 0, 0.35, 1), opacity 0.2s;
+  transition: transform ${DEFAULT_HEIGHT_MOTION_MS}ms ${HEIGHT_SPACE_BALANCED_TIMING_FUNCTION},
+    opacity ${DEFAULT_HEIGHT_MOTION_MS}ms;
 
   svg {
     width: 12px;
@@ -456,7 +581,7 @@ const FoldContent = styled.div`
   padding: 0;
   margin: 0;
   opacity: 0;
-  transition: opacity 0.2s cubic-bezier(0.65, 0, 0.35, 1);
+  transition: opacity ${DEFAULT_HEIGHT_MOTION_MS}ms ${HEIGHT_SPACE_BALANCED_TIMING_FUNCTION};
 
   &[data-thought-fold-content='true'][data-expanded='true'] {
     opacity: 1;
@@ -474,6 +599,26 @@ const ThinkingScrollArea = styled.div`
   box-sizing: border-box;
   padding: 0;
   margin: 0;
+`
+
+/**
+ * Invisible plain-text estimator for the fixed expand target: laid out at
+ * body width (absolute, zero visual impact) with the body's paddings and a
+ * slightly taller line-height (1.65 vs the Markdown 1.6) so the estimate
+ * errs a touch high rather than low. Only mounted while chunking.
+ */
+const ThinkingMeasureNode = styled.div`
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  box-sizing: border-box;
+  padding: 6px 0 4px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 `
 
 /** The capped body owns its scroll; the measured frame settles at this cap. */

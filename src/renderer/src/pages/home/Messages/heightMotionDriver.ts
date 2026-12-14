@@ -76,6 +76,24 @@ export function createCubicBezierEasing(x1: number, y1: number, x2: number, y2: 
 /** The default space curve shared by every height gesture. */
 export const heightSpaceEasing: (t: number) => number = createCubicBezierEasing(0.65, 0, 0.35, 1)
 
+/**
+ * Balanced deliberate-fold twin of {@link heightSpaceEasing}. The symmetric
+ * default spends its opening frames near zero progress (a dead zone right
+ * after the click) while a pure ease-out lands almost everything up front
+ * and loses the stretch. These points front-load just enough — roughly 14%
+ * of progress by 16ms and 73% by the 100ms midpoint of the 200ms window,
+ * settling at 200ms — so the first frame already moves yet the remainder
+ * still visibly stretches. One control-point tuple feeds both the JS easing
+ * the driver evaluates and the CSS timing function styled transitions
+ * interpolate, so height, opacity and rotation can never drift onto
+ * different curves. Streaming growth keeps the symmetric default.
+ */
+const HEIGHT_SPACE_BALANCED_POINTS = [0.3, 0.5, 0.4, 0.8] as const
+/** CSS `cubic-bezier(...)` spelling of {@link heightSpaceBalancedEasing}. */
+export const HEIGHT_SPACE_BALANCED_TIMING_FUNCTION = `cubic-bezier(${HEIGHT_SPACE_BALANCED_POINTS.join(', ')})`
+/** Balanced fold curve: immediate first-frame movement, preserved stretch. */
+export const heightSpaceBalancedEasing: (t: number) => number = createCubicBezierEasing(...HEIGHT_SPACE_BALANCED_POINTS)
+
 /** Frame clock. Defaults resolve lazily to the globals so tests can stub them. */
 export interface HeightMotionScheduler {
   requestFrame: (callback: (now: number) => void) => number

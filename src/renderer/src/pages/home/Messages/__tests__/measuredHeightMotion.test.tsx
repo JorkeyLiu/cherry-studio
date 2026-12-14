@@ -3,9 +3,11 @@ import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HeightMotionScheduler } from '../heightMotionDriver'
+import { heightSpaceBalancedEasing } from '../heightMotionDriver'
 import {
   BRISK_HEIGHT_MOTION_MS,
   createMeasuredHeightMotion,
+  FIXED_TARGET_CORRECTION_DURATION_RATIO,
   type MeasuredHeightResizeObserver,
   type ResizeObserverFactory,
   useMeasuredExpansion,
@@ -172,6 +174,165 @@ describe('createMeasuredHeightMotion', () => {
   })
 })
 
+describe('fixed-target episodes (createMeasuredHeightMotion)', () => {
+  const CORRECTION_MS = BRISK_HEIGHT_MOTION_MS * FIXED_TARGET_CORRECTION_DURATION_RATIO
+
+  it('tweens to the fixed target despite content growth, then corrects past epsilon before initial landing is not needed (completion after landing)', async () => {
+    const clock = makeScheduler()
+    const { frame, content } = makeFrame(240)
+    const controller = createMeasuredHeightMotion({
+      frame,
+      content,
+      durationMs: BRISK_HEIGHT_MOTION_MS,
+      scheduler: clock.scheduler
+    })
+    let landed = false
+    void controller.animateToFixedTarget(180, 0, 'auto').then(() => {
+      landed = true
+    })
+    expect(controller.isFixedTargetEpisodeActive()).toBe(true)
+    expect(frame.style.height).toBe('0px')
+    // Content grows during the tween (chunk appends): no retarget happens
+    // here because only completeFixedTarget re-measures, after landing.
+    content.dataset.testHeight = '260'
+    clock.advance(BRISK_HEIGHT_MOTION_MS)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    // Initial tween landed at the fixed target ('keep' held it), but the
+    // episode stays open until completion is signalled.
+    expect(frame.style.height).toBe('180px')
+    expect(landed).toBe(false)
+    expect(controller.isFixedTargetEpisodeActive()).toBe(true)
+
+    controller.completeFixedTarget()
+    // |260-180| >= snap threshold: one correction tween from live height.
+    expect(clock.pending()).toBe(1)
+    expect(frame.style.height).toBe('180px')
+    await act(async () => {
+      clock.advance(CORRECTION_MS)
+      await Promise.resolve()
+    })
+    expect(frame.style.height).toBe('') // finishMode 'auto' after correction
+    expect(landed).toBe(true)
+    expect(controller.isFixedTargetEpisodeActive()).toBe(false)
+    controller.dispose()
+  })
+
+  it('defers correction when completion arrives before the initial tween lands', async () => {
+    const clock = makeScheduler()
+    const { frame, content } = makeFrame(300)
+    const controller = createMeasuredHeightMotion({
+      frame,
+      content,
+      durationMs: BRISK_HEIGHT_MOTION_MS,
+      scheduler: clock.scheduler
+    })
+    let landed = false
+    void controller.animateToFixedTarget(200, 0, 'keep').then(() => {
+      landed = true
+    })
+    controller.completeFixedTarget()
+    clock.advance(BRISK_HEIGHT_MOTION_MS / 2)
+    await Promise.resolve()
+    expect(landed).toBe(false)
+    const midway = Number.parseFloat(frame.style.height)
+    expect(midway).toBeGreaterThan(0)
+    expect(midway).toBeLessThan(200)
+    await act(async () => {
+      clock.advance(BRISK_HEIGHT_MOTION_MS / 2)
+      await Promise.resolve()
+    })
+    expect(frame.style.height).toBe('200px')
+    expect(landed).toBe(false) // correction tween (300 vs 200) now running
+    expect(clock.pending()).toBe(1)
+    await act(async () => {
+      clock.advance(CORRECTION_MS)
+      await Promise.resolve()
+    })
+    expect(frame.style.height).toBe('300px')
+    expect(landed).toBe(true)
+    controller.dispose()
+  })
+
+  it('settles with no correction inside the 8px epsilon', async () => {
+    const clock = makeScheduler()
+    const { frame, content } = makeFrame(185)
+    const controller = createMeasuredHeightMotion({
+      frame,
+      content,
+      durationMs: BRISK_HEIGHT_MOTION_MS,
+      scheduler: clock.scheduler
+    })
+    let landed = false
+    void controller.animateToFixedTarget(180, 0, 'auto').then(() => {
+      landed = true
+    })
+    clock.advance(BRISK_HEIGHT_MOTION_MS)
+    await Promise.resolve()
+    controller.completeFixedTarget()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(clock.pending()).toBe(0)
+    expect(frame.style.height).toBe('') // auto: natural (185) shows, within epsilon
+    expect(landed).toBe(true)
+    controller.dispose()
+  })
+
+  it('snaps without a tween for deltas outside epsilon but below the snap threshold', async () => {
+    const clock = makeScheduler()
+    const { frame } = makeFrame(190)
+    const controller = createMeasuredHeightMotion({
+      frame,
+      content: frame.firstElementChild as HTMLElement,
+      durationMs: BRISK_HEIGHT_MOTION_MS,
+      scheduler: clock.scheduler
+    })
+    let landed = false
+    void controller.animateToFixedTarget(180, 0, 'keep').then(() => {
+      landed = true
+    })
+    clock.advance(BRISK_HEIGHT_MOTION_MS)
+    await Promise.resolve()
+    controller.completeFixedTarget()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(clock.pending()).toBe(0)
+    expect(frame.style.height).toBe('190px')
+    expect(landed).toBe(true)
+    controller.dispose()
+  })
+
+  it('collapse (animateTo) cancels the episode and never resolves it', async () => {
+    const clock = makeScheduler()
+    const { frame } = makeFrame(240)
+    const controller = createMeasuredHeightMotion({
+      frame,
+      content: frame.firstElementChild as HTMLElement,
+      durationMs: BRISK_HEIGHT_MOTION_MS,
+      scheduler: clock.scheduler
+    })
+    let landed = false
+    void controller.animateToFixedTarget(180, 0, 'keep').then(() => {
+      landed = true
+    })
+    clock.advance(50)
+    await Promise.resolve()
+    void controller.animateTo(0, undefined, 'keep')
+    expect(controller.isFixedTargetEpisodeActive()).toBe(false)
+    await act(async () => {
+      clock.advance(BRISK_HEIGHT_MOTION_MS)
+      await Promise.resolve()
+    })
+    expect(frame.style.height).toBe('0px')
+    expect(landed).toBe(false)
+    controller.dispose()
+  })
+})
+
 describe('useMeasuredExpansion', () => {
   const Harness = ({
     expanded,
@@ -334,6 +495,116 @@ describe('useMeasuredExpansion', () => {
     })
     expect(frame.style.height).toBe('')
     expect(clock.pending()).toBe(0)
+  })
+
+  it('fixed-target expand ignores growth retargets while chunking and corrects on completion', async () => {
+    const clock = makeScheduler()
+    let notify: (() => void) | null = null
+    const disconnect = vi.fn()
+    const factory: ResizeObserverFactory = (callback) => {
+      notify = callback
+      return { observe: vi.fn(), disconnect } as MeasuredHeightResizeObserver
+    }
+    const FixedHarness = ({
+      expanded,
+      chunkingInProgress,
+      fixedTargetPx
+    }: {
+      expanded: boolean
+      chunkingInProgress: boolean
+      fixedTargetPx: number | null
+    }) => {
+      const frameRef = useRef<HTMLDivElement | null>(null)
+      const contentRef = useRef<HTMLDivElement | null>(null)
+      useMeasuredExpansion({
+        expanded,
+        frameRef,
+        contentRef,
+        durationMs: BRISK_HEIGHT_MOTION_MS,
+        scheduler: clock.scheduler,
+        observeContentGrowth: true,
+        fixedTargetPx,
+        chunkingInProgress,
+        resizeObserverFactory: factory
+      })
+      return (
+        <div ref={frameRef}>
+          <div ref={contentRef} data-test-height="120">
+            body
+          </div>
+        </div>
+      )
+    }
+    const { container, rerender } = render(
+      <FixedHarness expanded={false} chunkingInProgress={false} fixedTargetPx={null} />
+    )
+    const frame = container.firstElementChild as HTMLElement
+    const content = frame.firstElementChild as HTMLElement
+    act(() => rerender(<FixedHarness expanded chunkingInProgress={true} fixedTargetPx={200} />))
+    expect(frame.style.height).toBe('0px')
+    expect(clock.pending()).toBe(1)
+    // Chunk appends grow the content: the observer must NOT retarget.
+    content.dataset.testHeight = '300'
+    act(() => notify?.())
+    clock.advance(BRISK_HEIGHT_MOTION_MS / 2)
+    await Promise.resolve()
+    const midway = Number.parseFloat(frame.style.height)
+    expect(midway).toBeGreaterThan(0)
+    expect(midway).toBeLessThan(200)
+    // Chunking completes after the tween lands: correction to true height.
+    await act(async () => {
+      clock.advance(BRISK_HEIGHT_MOTION_MS / 2)
+      await Promise.resolve()
+    })
+    expect(frame.style.height).toBe('200px')
+    act(() => rerender(<FixedHarness expanded chunkingInProgress={false} fixedTargetPx={200} />))
+    expect(clock.pending()).toBe(1) // correction tween running
+    await act(async () => {
+      clock.advance(300)
+      await Promise.resolve()
+    })
+    // Chunking episodes settle to natural auto (true height 300 shows).
+    expect(frame.style.height).toBe('')
+  })
+
+  it('reduced motion bypasses the fixed target (immediate endpoint, no episode)', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const clock = makeScheduler()
+    const FixedHarness = ({ expanded }: { expanded: boolean }) => {
+      const frameRef = useRef<HTMLDivElement | null>(null)
+      const contentRef = useRef<HTMLDivElement | null>(null)
+      useMeasuredExpansion({
+        expanded,
+        frameRef,
+        contentRef,
+        durationMs: BRISK_HEIGHT_MOTION_MS,
+        scheduler: clock.scheduler,
+        fixedTargetPx: 200,
+        chunkingInProgress: true
+      })
+      return (
+        <div ref={frameRef}>
+          <div ref={contentRef} data-test-height="100">
+            body
+          </div>
+        </div>
+      )
+    }
+    const { container, rerender } = render(<FixedHarness expanded={false} />)
+    const frame = container.firstElementChild as HTMLElement
+    act(() => rerender(<FixedHarness expanded />))
+    // Measured endpoint (100), not the fixed 200: no measuring-node episode.
+    expect(frame.style.height).toBe('')
+    expect(clock.pending()).toBe(0)
+  })
+
+  it('balanced fold curve moves in the first frame yet keeps its stretch', () => {
+    // 200ms window: >=~12% by 16ms, 65-80% by the 100ms midpoint, settled at 200ms.
+    expect(heightSpaceBalancedEasing(16 / 200)).toBeGreaterThanOrEqual(0.12)
+    const midway = heightSpaceBalancedEasing(0.5)
+    expect(midway).toBeGreaterThanOrEqual(0.65)
+    expect(midway).toBeLessThanOrEqual(0.8)
+    expect(heightSpaceBalancedEasing(1)).toBe(1)
   })
 })
 

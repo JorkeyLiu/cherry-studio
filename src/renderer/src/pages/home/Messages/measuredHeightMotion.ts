@@ -29,6 +29,19 @@ import {
 export const BRISK_HEIGHT_MOTION_MS = 140
 /** Ignore sub-pixel layout noise so a rewrap does not start a motion. */
 export const HEIGHT_MOTION_EPSILON_PX = 0.5
+/**
+ * Fixed-target completion tolerance: when the true settled height lands
+ * within this of the fixed expand target, the episode settles with no
+ * correction motion.
+ */
+export const FIXED_TARGET_SETTLE_EPSILON_PX = 8
+/**
+ * Outside the settle epsilon, a delta below this snaps straight to the true
+ * height instead of animating; larger deltas get one correction tween.
+ */
+export const FIXED_TARGET_CORRECTION_SNAP_PX = 16
+/** Correction window as a fraction of the fold window (120ms of the 200ms default). */
+export const FIXED_TARGET_CORRECTION_DURATION_RATIO = 0.6
 
 export interface MeasuredHeightResizeObserver {
   observe: (target: Element) => void
@@ -95,6 +108,26 @@ export interface MeasuredHeightMotionController {
   animateMeasured: (fromPx: number, finishMode?: HeightMotionFinishMode) => Promise<void>
   /** Interrupt the current motion and animate to an explicit endpoint. */
   animateTo: (targetPx: number, fromPx?: number, finishMode?: HeightMotionFinishMode) => Promise<void>
+  /**
+   * Fixed-target expand: animate from `fromPx` to a caller-fixed endpoint
+   * over the full fold window (`finishMode` applies at the endpoint), then,
+   * once the caller signals chunk completion via {@link FixedTargetCorrection},
+   * correct any estimator error in one short motion. The returned promise
+   * resolves only after the correction has landed (or when the caller never
+   * completes it, after the initial tween lands) so collapse can cancel both.
+   */
+  animateToFixedTarget: (
+    fixedTargetPx: number,
+    fromPx: number | undefined,
+    finishMode?: HeightMotionFinishMode
+  ) => Promise<void>
+  /** True while the fixed-target episode owns the frame (initial or correction). */
+  isFixedTargetEpisodeActive: () => boolean
+  /**
+   * Signal that chunked mounting finished: once the initial tween has also
+   * landed, correct the estimator error (settle / snap / short tween).
+   */
+  completeFixedTarget: () => void
   /** Apply an endpoint in the SAME pass (no frame clock): reduced-motion and
    * baseline/snap paths. `keep` writes an explicit height, `auto` clears it. */
   applyImmediate: (targetPx: number, finishMode?: HeightMotionFinishMode) => void
@@ -139,31 +172,44 @@ export function createMeasuredHeightMotion(options: MeasuredHeightMotionOptions)
       }
     }
   }
-  const cancel = (): void => {
+  const cancelHandle = (): void => {
     if (handle) {
       handle.cancel()
       handle = null
     }
   }
+  // A pending fixed-target episode: superseding/cancelling drops it without
+  // resolving (same never-resolves-after-cancel contract as the driver).
+  let fixedEpisode: {
+    targetPx: number
+    finishMode: HeightMotionFinishMode
+    initialLanded: boolean
+    completed: boolean
+    resolve: () => void
+    promise: Promise<void>
+  } | null = null
+  const cancelFixedEpisode = (): void => {
+    fixedEpisode = null
+  }
+  const cancel = (): void => {
+    cancelFixedEpisode()
+    cancelHandle()
+  }
   const measure = (): number => readHeight(content)
 
-  const animateTo = (targetPx: number, fromPx?: number, finishMode: HeightMotionFinishMode = 'auto'): Promise<void> => {
-    cancel()
-    if (!frame || !Number.isFinite(targetPx) || targetPx < 0 || !Number.isFinite(fromPx ?? 0)) {
-      settleKeeper()
-      return Promise.resolve()
-    }
-    const from = fromPx ?? readHeight(frame)
-    if (!Number.isFinite(from) || from < 0) {
-      settleKeeper()
-      return Promise.resolve()
-    }
+  const runTween = (
+    from: number,
+    targetPx: number,
+    tweenDurationMs: number,
+    finishMode: HeightMotionFinishMode
+  ): Promise<void> => {
+    cancelHandle()
     if (from === targetPx) {
       ownHeight(targetPx, finishMode)
       return Promise.resolve()
     }
     const driverOptions: HeightMotionOptions = {
-      durationMs,
+      durationMs: tweenDurationMs,
       easing,
       scheduler: options.scheduler,
       onSettledLayout: settleKeeper
@@ -180,10 +226,104 @@ export function createMeasuredHeightMotion(options: MeasuredHeightMotionOptions)
     })
   }
 
+  const animateTo = (targetPx: number, fromPx?: number, finishMode: HeightMotionFinishMode = 'auto'): Promise<void> => {
+    cancelFixedEpisode()
+    cancelHandle()
+    if (!frame || !Number.isFinite(targetPx) || targetPx < 0 || !Number.isFinite(fromPx ?? 0)) {
+      settleKeeper()
+      return Promise.resolve()
+    }
+    const from = fromPx ?? readHeight(frame)
+    if (!Number.isFinite(from) || from < 0) {
+      settleKeeper()
+      return Promise.resolve()
+    }
+    return runTween(from, targetPx, durationMs, finishMode)
+  }
+
+  const finishFixedEpisode = (episode: NonNullable<typeof fixedEpisode>, land: () => void): void => {
+    if (fixedEpisode === episode) fixedEpisode = null
+    land()
+    episode.resolve()
+  }
+
+  const maybeCorrectFixedEpisode = (episode: NonNullable<typeof fixedEpisode>): void => {
+    if (fixedEpisode !== episode || !episode.initialLanded || !episode.completed) return
+    const trueHeight = measure()
+    if (!Number.isFinite(trueHeight) || trueHeight < 0) {
+      finishFixedEpisode(episode, () => ownHeight(episode.targetPx, episode.finishMode))
+      return
+    }
+    const delta = trueHeight - episode.targetPx
+    if (Math.abs(delta) <= FIXED_TARGET_SETTLE_EPSILON_PX) {
+      finishFixedEpisode(episode, () => ownHeight(episode.targetPx, episode.finishMode))
+      return
+    }
+    if (Math.abs(delta) < FIXED_TARGET_CORRECTION_SNAP_PX) {
+      finishFixedEpisode(episode, () => ownHeight(trueHeight, episode.finishMode))
+      return
+    }
+    const from = readHeight(frame)
+    const correctionDurationMs = durationMs * FIXED_TARGET_CORRECTION_DURATION_RATIO
+    void runTween(from, trueHeight, correctionDurationMs, episode.finishMode).then(() => {
+      if (fixedEpisode !== episode) return
+      finishFixedEpisode(episode, () => undefined)
+    })
+  }
+
+  const animateToFixedTarget = (
+    fixedTargetPx: number,
+    fromPx: number | undefined,
+    finishMode: HeightMotionFinishMode = 'auto'
+  ): Promise<void> => {
+    cancelFixedEpisode()
+    cancelHandle()
+    if (!frame || !Number.isFinite(fixedTargetPx) || fixedTargetPx < 0 || !Number.isFinite(fromPx ?? 0)) {
+      settleKeeper()
+      return Promise.resolve()
+    }
+    const from = fromPx ?? readHeight(frame)
+    if (!Number.isFinite(from) || from < 0) {
+      settleKeeper()
+      return Promise.resolve()
+    }
+    let resolveEpisode: () => void = () => undefined
+    const promise = new Promise<void>((resolve) => {
+      resolveEpisode = resolve
+    })
+    const episode = {
+      targetPx: fixedTargetPx,
+      finishMode,
+      initialLanded: false,
+      completed: false,
+      resolve: resolveEpisode,
+      promise
+    }
+    fixedEpisode = episode
+    // 'keep' for the initial tween: the frame must hold the fixed endpoint
+    // even while chunked content is still short of it (finishMode lands only
+    // after the completion correction settles).
+    void runTween(from, fixedTargetPx, durationMs, 'keep').then(() => {
+      if (fixedEpisode !== episode) return
+      episode.initialLanded = true
+      if (episode.completed) {
+        maybeCorrectFixedEpisode(episode)
+      }
+    })
+    return promise
+  }
+
   return {
     measure,
     animateMeasured: (fromPx, finishMode = 'auto') => animateTo(measure(), fromPx, finishMode),
     animateTo,
+    animateToFixedTarget,
+    isFixedTargetEpisodeActive: () => fixedEpisode !== null,
+    completeFixedTarget: () => {
+      if (!fixedEpisode) return
+      fixedEpisode.completed = true
+      maybeCorrectFixedEpisode(fixedEpisode)
+    },
     applyImmediate: (targetPx, finishMode = 'auto') => {
       cancel()
       if (!Number.isFinite(targetPx) || targetPx < 0) {
@@ -288,6 +428,23 @@ export interface UseMeasuredExpansionOptions {
   onFoldSettled?: (expanded: boolean) => void
   /** Let natural content growth retarget the SAME owned frame (no inner height owner). */
   observeContentGrowth?: boolean
+  /**
+   * Fixed expand endpoint (completed chunked mount): on the expand edge the
+   * frame tweens over the fold window to this exact height and ignores
+   * content-growth retargets while `chunkingInProgress`. When chunking
+   * completes, the true settled height is re-measured and any estimator
+   * error beyond the settle epsilon is corrected in one short motion.
+   */
+  fixedTargetPx?: number | null
+  /**
+   * Live mirror of {@link fixedTargetPx} written by the caller's measuring
+   * layout effect in the same commit as the expand edge (a render prop
+   * cannot see a layout-measured value until the next commit). The expand
+   * edge prefers this ref over the prop when present.
+   */
+  fixedTargetRef?: RefObject<number | null>
+  /** True while chunked segments are still appending under a fixed target. */
+  chunkingInProgress?: boolean
   /** Injectable for deterministic growth-observer tests. */
   resizeObserverFactory?: ResizeObserverFactory
 }
@@ -312,6 +469,9 @@ export function useMeasuredExpansion({
   scheduler,
   onFoldSettled,
   observeContentGrowth = false,
+  fixedTargetPx = null,
+  fixedTargetRef,
+  chunkingInProgress = false,
   resizeObserverFactory
 }: UseMeasuredExpansionOptions): void {
   const controllerRef = useRef<MeasuredHeightMotionController | null>(null)
@@ -329,8 +489,13 @@ export function useMeasuredExpansion({
   expandedRef.current = expanded
   const observeGrowthRef = useRef(observeContentGrowth)
   observeGrowthRef.current = observeContentGrowth
+  const fixedTargetPropRef = useRef(fixedTargetPx)
+  fixedTargetPropRef.current = fixedTargetPx
+  const chunkingRef = useRef(chunkingInProgress)
+  chunkingRef.current = chunkingInProgress
   const observerRef = useRef<MeasuredHeightResizeObserver | null>(null)
   const growthBaselineRef = useRef<{ height: number; width: number } | null>(null)
+  const prevChunkingRef = useRef(false)
 
   const stopGrowthObservation = useCallback((): void => {
     observerRef.current?.disconnect()
@@ -348,6 +513,13 @@ export function useMeasuredExpansion({
       growthBaselineRef.current = { height: controller.measure(), width: readWidth(content) }
       const observer = factory(() => {
         if (!content.isConnected || !expandedRef.current || !observeGrowthRef.current) return
+        // Fixed-target episode: appended segments must never retarget the
+        // frame. Update the baseline silently so the correction measures
+        // from the true settled height afterwards.
+        if ((fixedTargetRef?.current ?? fixedTargetPropRef.current) !== null && chunkingRef.current) {
+          growthBaselineRef.current = { height: readHeight(content), width: readWidth(content) }
+          return
+        }
         const height = readHeight(content)
         const width = readWidth(content)
         const baseline = growthBaselineRef.current
@@ -402,6 +574,13 @@ export function useMeasuredExpansion({
     const controller = controllerRef.current
     const available = detectHeightMotionAvailable()
     const finishMode: HeightMotionFinishMode = observeContentGrowth ? 'keep' : 'auto'
+    // Chunking completion edge (fixed-target episodes only): signal the
+    // controller so it corrects once the initial tween has landed.
+    const chunkingCompletedNow = prevChunkingRef.current && !chunkingInProgress
+    prevChunkingRef.current = chunkingInProgress
+    if (expanded && chunkingCompletedNow && controller.isFixedTargetEpisodeActive()) {
+      controller.completeFixedTarget()
+    }
     if (expanded) {
       const natural = controller.measure()
       if (Number.isFinite(natural) && natural > 0) lastExpandedHeightRef.current = natural
@@ -443,6 +622,13 @@ export function useMeasuredExpansion({
         if (observeContentGrowth) startGrowthObservation(controller)
         return
       }
+      if (expanded && controller.isFixedTargetEpisodeActive()) {
+        // Chunk appends re-render with the same expanded state: the fixed
+        // tween (or a pending correction) owns the frame. Never settle it
+        // away and never re-arm growth retargets while chunking.
+        if (observeContentGrowth && !chunkingInProgress) startGrowthObservation(controller)
+        return
+      }
       if (expanded && observeContentGrowth) {
         startGrowthObservation(controller)
       } else if (expanded) {
@@ -462,8 +648,19 @@ export function useMeasuredExpansion({
     const from = readHeight(frame)
     let landed: Promise<void> | null = null
     if (expanded) {
-      landed = controller.animateMeasured(from, finishMode)
-      if (observeContentGrowth) startGrowthObservation(controller)
+      const fixedTarget = fixedTargetRef?.current ?? fixedTargetPx
+      if (fixedTarget !== null && Number.isFinite(fixedTarget) && fixedTarget > 0) {
+        // Single fixed tween: growth observation stays armed-but-suppressed
+        // while chunking (see observer guard) so no appended segment can
+        // retarget the frame; without it there is nothing to observe.
+        // While chunking, growth observation is only armed for suppression;
+        // the completed surface settles to natural `auto` after correction.
+        landed = controller.animateToFixedTarget(fixedTarget, from, chunkingInProgress ? 'auto' : finishMode)
+        if (observeContentGrowth) startGrowthObservation(controller)
+      } else {
+        landed = controller.animateMeasured(from, finishMode)
+        if (observeContentGrowth) startGrowthObservation(controller)
+      }
     } else {
       const settledAuto = frame.style.height === ''
       const collapseFrom = settledAuto ? (lastExpandedHeightRef.current ?? from) : from
@@ -478,6 +675,9 @@ export function useMeasuredExpansion({
     easing,
     scheduler,
     observeContentGrowth,
+    fixedTargetPx,
+    fixedTargetRef,
+    chunkingInProgress,
     contentKey,
     resizeObserverFactory,
     startGrowthObservation,
@@ -492,6 +692,7 @@ export function useMeasuredExpansion({
       prevExpandedRef.current = null
       lastExpandedHeightRef.current = null
       prevContentKeyRef.current = undefined
+      prevChunkingRef.current = false
     }
   }, [stopGrowthObservation])
 }
