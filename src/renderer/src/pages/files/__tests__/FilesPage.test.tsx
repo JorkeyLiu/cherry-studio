@@ -133,7 +133,23 @@ vi.mock('@renderer/services/FileManager', () => ({
 }))
 
 vi.mock('@renderer/services/FileAction', () => ({
-  sortFiles: (files: unknown[]) => files,
+  // Faithful port of the real comparators so header-sort order is assertable.
+  sortFiles: (
+    files: { size: number; origin_name: string; created_at: string | null }[],
+    field: string,
+    order: string
+  ) =>
+    [...files].sort((a, b) => {
+      let c = 0
+      if (field === 'size') c = a.size - b.size
+      else if (field === 'name') c = a.origin_name.localeCompare(b.origin_name)
+      else {
+        const ka = a.created_at ? new Date(a.created_at).getTime() : Number.MIN_SAFE_INTEGER
+        const kb = b.created_at ? new Date(b.created_at).getTime() : Number.MIN_SAFE_INTEGER
+        c = ka - kb
+      }
+      return order === 'asc' ? c : -c
+    }),
   tempFilesSort: (files: unknown[]) => files,
   handleDelete: vi.fn(),
   handleRename: vi.fn()
@@ -219,7 +235,10 @@ const scrollTo = (top: number) => {
   element.scrollTop = top
   fireEvent.scroll(element)
 }
-const sortButton = (field: string) => screen.getByText(field).closest('button') as HTMLButtonElement
+const SORT_TESTID = { created_at: 'files-sort-created', size: 'files-sort-size', name: 'files-sort-name' } as const
+const sortControl = (field: keyof typeof SORT_TESTID) => screen.getByTestId(SORT_TESTID[field]) as HTMLButtonElement
+// Row grid children: [checkbox, name, size, count, created, actions].
+const firstRowName = () => screen.getAllByTestId('file-row')[0]?.children[1]?.textContent
 const categoryButton = (key: string) => screen.getByText(key).closest('button') as HTMLButtonElement
 const switchView = (mode: 'list' | 'grid') => {
   fireEvent.click(screen.getByTestId(`files-view-${mode}`))
@@ -372,6 +391,22 @@ describe('FilesPage — bounded dialog selection transitions', () => {
     expect(screen.queryByTestId('files-batch-delete')).not.toBeInTheDocument()
   })
 
+  it('toolbar and row clicks produce no antd wave element', async () => {
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    await act(async () => {
+      fireEvent.click(screen.getByText('files.all'))
+    })
+    await screen.findByText('imported.bin')
+    await act(async () => {
+      fireEvent.click(screen.getAllByTestId('file-row-select')[0])
+    })
+    // antd 5.27 wave element is `.ant-wave` (motion classes `wave-motion-*`); with the
+    // page-root ConfigProvider disabled, neither button nor checkbox clicks create one.
+    expect(document.querySelectorAll('.ant-wave').length).toBe(0)
+    expect(document.querySelectorAll('[class*="wave-motion"]').length).toBe(0)
+  })
+
   it('image rows are selectable in list view too', async () => {
     render(<FilesPage />)
     await screen.findByText('doc.txt')
@@ -470,10 +505,10 @@ describe('FilesPage — view modes and in-memory session restore', () => {
       fireEvent.change(screen.getByPlaceholderText('common.search'), { target: { value: 'imported' } })
     })
     await act(async () => {
-      fireEvent.click(sortButton('size'))
+      fireEvent.click(sortControl('size'))
     })
     await act(async () => {
-      fireEvent.click(sortButton('size'))
+      fireEvent.click(sortControl('size'))
     })
     scrollTo(420)
 
@@ -490,7 +525,11 @@ describe('FilesPage — view modes and in-memory session restore', () => {
     await screen.findByText('imported.bin')
     expect(screen.getByPlaceholderText('common.search')).toHaveValue('imported')
     expect(categoryButton('files.all')).toHaveAttribute('aria-pressed', 'true')
-    expect(sortButton('size')).toHaveAttribute('aria-pressed', 'true')
+    expect(sortControl('size')).toBeInTheDocument()
+    expect(screen.getByTestId('files-sort-size').closest('[role="columnheader"]')).toHaveAttribute(
+      'aria-sort',
+      'ascending'
+    )
     expect(scroller().scrollTop).toBe(420)
   })
 
@@ -543,7 +582,15 @@ describe('FilesPage — view modes and in-memory session restore', () => {
     await screen.findByText('doc.txt')
     expect(screen.getByPlaceholderText('common.search')).toHaveValue('')
     expect(categoryButton('files.document')).toHaveAttribute('aria-pressed', 'true')
-    expect(sortButton('created_at')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('files-sort-created').closest('[role="columnheader"]')).toHaveAttribute(
+      'aria-sort',
+      'descending'
+    )
+    expect(screen.getByTestId('files-sort-size').closest('[role="columnheader"]')).not.toHaveAttribute('aria-sort')
+    // Toolbar sort buttons are gone: no button carries the old sort labels.
+    expect(screen.queryByRole('button', { name: 'created_at' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'size' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'name' })).not.toBeInTheDocument()
     expect(screen.getByTestId('files-view-list')).toHaveAttribute('aria-pressed', 'true')
     expect(scroller().scrollTop).toBe(0)
   })
@@ -571,16 +618,64 @@ describe('FilesPage — view modes and in-memory session restore', () => {
     scrollTo(250)
 
     await act(async () => {
-      fireEvent.click(sortButton('size'))
+      fireEvent.click(sortControl('size'))
     })
     scrollTo(50)
     // A remembered value that differs from the live offset: a restore effect
     // that wrongly re-runs on the list change would jump to 400, not stay at 50.
     rememberFilesTabScroll('document', 'list', 400)
     await act(async () => {
-      fireEvent.click(sortButton('name'))
+      fireEvent.click(sortControl('name'))
     })
     expect(scroller().scrollTop).toBe(50)
+  })
+
+  it('sorts by clicking header columns: field switch, direction toggle, arrow state', async () => {
+    render(<FilesPage />)
+    await screen.findByText('doc.txt')
+    await act(async () => {
+      fireEvent.click(screen.getByText('files.all'))
+    })
+    await screen.findByText('imported.bin')
+    // Default: created_at desc (null created_at sorts last) -> 2024-03 raw.png first.
+    expect(firstRowName()).toBe('raw.png')
+    expect(screen.getByTestId('files-sort-created').closest('[role="columnheader"]')).toHaveAttribute(
+      'aria-sort',
+      'descending'
+    )
+    expect(screen.getByTestId('files-sort-created').querySelector('[data-sort-arrow="desc"]')).not.toBeNull()
+
+    // Click Size (new field): desc by size -> raw.png (400) still first, arrow moves to Size.
+    await act(async () => {
+      fireEvent.click(sortControl('size'))
+    })
+    expect(screen.getByTestId('files-sort-size').closest('[role="columnheader"]')).toHaveAttribute(
+      'aria-sort',
+      'descending'
+    )
+    expect(screen.getByTestId('files-sort-size').querySelector('[data-sort-arrow="desc"]')).not.toBeNull()
+    expect(screen.getByTestId('files-sort-created').querySelector('[data-sort-arrow]')).toBeNull()
+
+    // Click Size again (current column): toggle to asc -> doc.txt (100) first, arrow flips.
+    await act(async () => {
+      fireEvent.click(sortControl('size'))
+    })
+    expect(firstRowName()).toBe('doc.txt')
+    expect(screen.getByTestId('files-sort-size').querySelector('[data-sort-arrow="asc"]')).not.toBeNull()
+
+    // Click Name (new field): desc by name -> raw.png first ('r' > 'p' > 'i' > 'd').
+    await act(async () => {
+      fireEvent.click(sortControl('name'))
+    })
+    expect(firstRowName()).toBe('raw.png')
+    expect(screen.getByTestId('files-sort-name').querySelector('[data-sort-arrow="desc"]')).not.toBeNull()
+    expect(screen.getByTestId('files-sort-size').querySelector('[data-sort-arrow]')).toBeNull()
+
+    // Keyboard reachability: the control is a native <button> (focusable;
+    // Enter/Space activation is native), so focus lands and click switches field.
+    sortControl('size').focus()
+    expect(document.activeElement).toBe(sortControl('size'))
+    expect(sortControl('size').tagName).toBe('BUTTON')
   })
 
   it('clamps a restored offset to the scrollable range', async () => {

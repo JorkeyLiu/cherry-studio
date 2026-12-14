@@ -51,15 +51,15 @@ const ListItemContainer = styled.div`
   justify-content: space-between;
   position: relative;
   cursor: pointer;
-  border: 1px solid transparent;
+  border: none;
 
   &:hover {
-    background-color: var(--color-background-soft);
+    background-color: var(--color-list-item-hover);
   }
 
   &.active {
-    background-color: var(--color-background-soft);
-    border: 1px solid var(--color-border-soft);
+    background-color: var(--color-list-item);
+    box-shadow: var(--list-item-active-shadow);
   }
 `
 

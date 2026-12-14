@@ -17,8 +17,7 @@ export const KnowledgeSourceToolbar = styled.div`
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 8px 16px;
-  border-bottom: 0.5px solid var(--color-border);
+  padding: 8px 16px 4px;
   flex-shrink: 0;
 `
 

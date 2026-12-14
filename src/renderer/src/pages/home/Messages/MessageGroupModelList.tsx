@@ -185,7 +185,8 @@ const SegmentedItem = styled.div<{ $isSelected: boolean }>`
   padding: 0 10px;
   border-radius: 999px;
   border: 0.5px solid ${({ $isSelected }) => ($isSelected ? 'var(--color-border-soft)' : 'transparent')};
-  background: ${({ $isSelected }) => ($isSelected ? 'var(--color-list-item-hover)' : 'transparent')};
+  background: ${({ $isSelected }) => ($isSelected ? 'var(--color-list-item)' : 'transparent')};
+  box-shadow: ${({ $isSelected }) => ($isSelected ? 'var(--list-item-active-shadow)' : 'none')};
   color: ${({ $isSelected }) => ($isSelected ? 'var(--color-text-1)' : 'var(--color-text-3)')};
   transition:
     background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
@@ -193,7 +194,7 @@ const SegmentedItem = styled.div<{ $isSelected: boolean }>`
     color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover {
-    background: ${({ $isSelected }) => ($isSelected ? 'var(--color-list-item-hover)' : 'var(--color-border-mute)')};
+    background: ${({ $isSelected }) => ($isSelected ? 'var(--color-list-item)' : 'var(--color-list-item-hover)')};
     color: ${({ $isSelected }) => ($isSelected ? 'var(--color-text-1)' : 'var(--color-text-2)')};
 
     ${SegmentedLabel} > *:first-child {

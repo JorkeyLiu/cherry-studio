@@ -80,9 +80,10 @@ export const createAntdThemeConfig = ({ themeMode }: { themeMode: ThemeMode }): 
         fontFamily: 'var(--code-font-family)'
       },
       Segmented: {
-        itemActiveBg: 'var(--color-background-soft)',
-        itemHoverBg: 'var(--color-background-soft)',
-        trackBg: 'rgba(153,153,153,0.15)'
+        itemActiveBg: 'var(--color-list-item)',
+        itemHoverBg: 'var(--color-list-item-hover)',
+        itemSelectedBg: 'var(--color-list-item)',
+        trackBg: 'var(--sidebar-background)'
       },
       Switch: {
         colorTextQuaternary: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.14)',

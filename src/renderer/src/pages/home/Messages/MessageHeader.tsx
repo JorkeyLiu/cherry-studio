@@ -15,7 +15,7 @@ import { getModelName } from '@renderer/services/ModelService'
 import type { Model, Topic } from '@renderer/types'
 import type { Message } from '@renderer/types/newMessage'
 import { firstLetter, isEmoji, removeLeadingEmoji } from '@renderer/utils'
-import { Avatar, Checkbox, Tooltip } from 'antd'
+import { Avatar, Checkbox, ConfigProvider, Tooltip } from 'antd'
 import dayjs from 'dayjs'
 import { Sparkle } from 'lucide-react'
 import type { FC } from 'react'
@@ -168,11 +168,13 @@ const MessageHeader: FC<Props> = memo(({ assistant, model, message, topic, isGro
         </UserWrap>
       )}
       {isMultiSelectMode && (
-        <Checkbox
-          checked={isSelected}
-          onChange={(e) => handleSelectMessage(message.id, e.target.checked)}
-          style={{ position: 'absolute', right: 0, top: 0 }}
-        />
+        <ConfigProvider wave={{ disabled: true }}>
+          <HeaderSelectCheckbox
+            checked={isSelected}
+            onChange={(e) => handleSelectMessage(message.id, e.target.checked)}
+            style={{ position: 'absolute', right: 0, top: 0 }}
+          />
+        </ConfigProvider>
       )}
     </Container>
   )
@@ -188,6 +190,23 @@ const Container = styled.div`
   position: relative;
   margin-bottom: 8px;
   user-select: none;
+`
+
+/* Wave is disabled by the local ConfigProvider at the use site; collapse
+   antd's check draw to a fast color switch so toggling never sweeps. */
+const HeaderSelectCheckbox = styled(Checkbox)`
+  .ant-checkbox-inner {
+    transition:
+      background-color 0.1s ease,
+      border-color 0.1s ease;
+
+    &::after {
+      transition:
+        background-color 0.1s ease,
+        border-color 0.1s ease,
+        opacity 0.1s ease;
+    }
+  }
 `
 
 const UserWrap = styled.div`

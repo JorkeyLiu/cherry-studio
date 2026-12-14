@@ -404,14 +404,14 @@ const MenuItemLink = styled(Link)`
   &:focus-visible {
     outline: 2px solid var(--surface-focus-ring);
     outline-offset: -2px;
-    border-radius: var(--surface-radius-md);
+    border-radius: var(--list-item-border-radius);
   }
 `
 
 /* Shared rail row base: geometry + ellipsis + transition. Per-variant
-   props below carry the deliberate differences (indent, type size, and the
-   distinct active fills --color-list-item for top-level vs
-   --surface-nav-active for branch sub-items; not unified). */
+   props below carry the deliberate differences (indent, type size); hover
+   and active fills are the shared list pair (--color-list-item-hover /
+   --color-list-item) at every rail level. */
 const railRowCss = css`
   display: flex;
   flex-direction: row;
@@ -419,7 +419,7 @@ const railRowCss = css`
   gap: 8px;
   box-sizing: border-box;
   cursor: pointer;
-  border-radius: var(--surface-radius-md);
+  border-radius: var(--list-item-border-radius);
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -451,6 +451,7 @@ const MenuItem = styled.li`
   }
   &.active {
     background: var(--color-list-item);
+    box-shadow: var(--list-item-active-shadow);
     color: var(--color-text-1);
     svg {
       color: var(--color-text-1);
@@ -501,7 +502,7 @@ const BranchHeaderButton = styled.button`
   box-sizing: border-box;
   cursor: pointer;
   border: none;
-  border-radius: var(--surface-radius-md);
+  border-radius: var(--list-item-border-radius);
   background: transparent;
   font-family: inherit;
   font-weight: 500;
@@ -552,12 +553,13 @@ const BranchSubItem = styled.div`
   }
 
   &:hover {
-    background: var(--surface-nav-hover);
+    background: var(--color-list-item-hover);
     color: var(--color-text-1);
   }
 
   &.active {
-    background: var(--surface-nav-active);
+    background: var(--color-list-item);
+    box-shadow: var(--list-item-active-shadow);
     color: var(--color-text-1);
   }
 `

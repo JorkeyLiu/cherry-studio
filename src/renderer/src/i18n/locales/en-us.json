@@ -1817,6 +1817,7 @@
       "open_path": "Failed to open path {{path}}"
     },
     "file": "File",
+    "file_count": "File count",
     "image": "Image",
     "name": "Name",
     "open": "Open",

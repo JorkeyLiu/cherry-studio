@@ -547,17 +547,18 @@ const ConnectionOption = styled.div<{ $current?: boolean; $active?: boolean }>`
   min-height: 36px;
   padding: 2px 8px;
   box-sizing: border-box;
-  border-radius: var(--surface-radius-md);
+  border-radius: var(--list-item-border-radius);
   color: ${(props) => (props.$current ? 'var(--color-text-1)' : 'var(--color-text-2)')};
   cursor: pointer;
   user-select: none;
 
   /* The current connection is the one soft pill; the keyboard/hover active
      row is a lighter tonal fill, so selection never reads as a solid block. */
-  background: ${(props) => (props.$current ? 'var(--surface-nav-active)' : props.$active ? 'var(--surface-nav-hover)' : 'transparent')};
+  background: ${(props) => (props.$current ? 'var(--color-list-item)' : props.$active ? 'var(--color-list-item-hover)' : 'transparent')};
+  box-shadow: ${(props) => (props.$current ? 'var(--list-item-active-shadow)' : 'none')};
 
   &:hover {
-    background: ${(props) => (props.$current ? 'var(--surface-nav-active)' : 'var(--surface-nav-hover)')};
+    background: ${(props) => (props.$current ? 'var(--color-list-item)' : 'var(--color-list-item-hover)')};
   }
 `
 

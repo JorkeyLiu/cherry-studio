@@ -1,6 +1,6 @@
 import { loggerService } from '@logger'
 import { type NodeViewProps, NodeViewWrapper } from '@tiptap/react'
-import { Checkbox, Dropdown, Input, type MenuProps } from 'antd'
+import { Checkbox, ConfigProvider, Dropdown, Input, type MenuProps } from 'antd'
 import { Calendar, Check, FileText, Hash, MoreHorizontal, Plus, Tag as TagIcon, Trash2, Type, X } from 'lucide-react'
 import React, { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -364,11 +364,13 @@ const YamlFrontMatterNodeView: React.FC<NodeViewProps> = ({ node, updateAttribut
 
     if (property.type === 'boolean') {
       return (
-        <Checkbox
-          style={{ paddingLeft: 8 }}
-          checked={property.value}
-          onChange={(e) => handlePropertyChange(property.key, e.target.checked)}
-        />
+        <ConfigProvider wave={{ disabled: true }}>
+          <YamlBooleanCheckbox
+            style={{ paddingLeft: 8 }}
+            checked={property.value}
+            onChange={(e) => handlePropertyChange(property.key, e.target.checked)}
+          />
+        </ConfigProvider>
       )
     }
 
@@ -508,6 +510,23 @@ const PropertiesContainer = styled.div<{ hasContent?: boolean }>`
   padding: 0;
   display: flex;
   flex-direction: column;
+`
+
+/* Wave is disabled by the local ConfigProvider at the boolean use site;
+   collapse antd's check draw to a fast color switch so toggling never sweeps. */
+const YamlBooleanCheckbox = styled(Checkbox)`
+  .ant-checkbox-inner {
+    transition:
+      background-color 0.1s ease,
+      border-color 0.1s ease;
+
+    &::after {
+      transition:
+        background-color 0.1s ease,
+        border-color 0.1s ease,
+        opacity 0.1s ease;
+    }
+  }
 `
 
 const PropertyRow = styled.div`

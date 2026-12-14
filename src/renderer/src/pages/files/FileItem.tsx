@@ -33,21 +33,15 @@ const FileItem: React.FC<FileItemProps> = ({ fileInfo, style }) => {
 }
 
 const FileItemCard = styled.div`
-  border-radius: 8px;
+  border-radius: var(--surface-radius-lg);
   overflow: hidden;
-  border: 0.5px solid var(--color-border);
+  border: 1px solid var(--surface-rim);
+  background: var(--surface-group-bg);
   flex-shrink: 0;
-  transition:
-    box-shadow 0.2s ease,
-    background-color 0.2s ease;
-  --shadow-color: rgba(0, 0, 0, 0.05);
+  transition: background-color 0.15s ease;
+
   &:hover {
-    box-shadow:
-      0 10px 15px -3px var(--shadow-color),
-      0 4px 6px -4px var(--shadow-color);
-  }
-  body[theme-mode='dark'] & {
-    --shadow-color: rgba(255, 255, 255, 0.02);
+    background: var(--color-list-item-hover);
   }
 `
 

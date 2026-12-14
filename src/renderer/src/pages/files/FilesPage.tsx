@@ -1,26 +1,15 @@
 import { ExclamationCircleOutlined } from '@ant-design/icons'
 import { DeleteIcon } from '@renderer/components/Icons'
 import db from '@renderer/databases'
-import { getFileFieldLabel } from '@renderer/i18n/label'
 import type { SortField, SortOrder } from '@renderer/services/FileAction'
 import { handleDelete as deleteFile, handleRename as renameFile } from '@renderer/services/FileAction'
 import { sortFiles, tempFilesSort } from '@renderer/services/FileAction'
 import FileManager from '@renderer/services/FileManager'
 import type { FileMetadata } from '@renderer/types'
 import { FILE_TYPE } from '@renderer/types'
-import { Button, Empty, Flex, Input, Popconfirm, Spin } from 'antd'
+import { Button, ConfigProvider, Empty, Flex, Input, Popconfirm, Spin } from 'antd'
 import { useLiveQuery } from 'dexie-react-hooks'
-import {
-  ArrowDownNarrowWide,
-  ArrowUpWideNarrow,
-  File as FileIcon,
-  FileImage,
-  FileText,
-  FileType as FileTypeIcon,
-  LayoutGrid,
-  List,
-  Search
-} from 'lucide-react'
+import { File as FileIcon, FileImage, FileText, FileType as FileTypeIcon, LayoutGrid, List, Search } from 'lucide-react'
 import type { FC } from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -126,120 +115,113 @@ const FilesPage: FC = () => {
 
   const selectedCount = selectedFileIds.size
 
+  /* Wave is disabled at this page root (not only inside FileList): the toolbar
+     antd Buttons (category/view/batch-delete/sort) sit outside FileList's local
+     ConfigProvider and kept rippling on click; a page-root provider covers both. */
   return (
-    <Container data-testid="files-page">
-      <Toolbar>
-        <Flex align="center" gap={8} wrap="wrap" style={{ minWidth: 0 }}>
-          <CategoryGroup role="group">
-            {categories.map((item) => (
-              <CategoryButton
-                key={item.key}
-                size="small"
-                active={fileType === item.key}
-                aria-pressed={fileType === item.key}
-                icon={item.icon}
-                onClick={() => setFileType(item.key)}>
-                {item.label}
-              </CategoryButton>
-            ))}
-          </CategoryGroup>
-          <SearchInput
-            allowClear
-            size="small"
-            value={search}
-            placeholder={t('common.search')}
-            prefix={<Search size={14} />}
-            aria-label={t('common.search')}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </Flex>
-        <Flex align="center" gap={8} wrap="wrap">
-          <Flex align="center" gap={4}>
-            {(['created_at', 'size', 'name'] as const).map((field) => (
-              <SortButton
-                key={field}
-                size="small"
-                active={sortField === field}
-                aria-pressed={sortField === field}
-                onClick={() => {
-                  if (sortField === field) {
-                    setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
-                  } else {
-                    setSortField(field)
-                    setSortOrder('desc')
-                  }
-                }}>
-                {getFileFieldLabel(field)}
-                {sortField === field &&
-                  (sortOrder === 'desc' ? <ArrowUpWideNarrow size={12} /> : <ArrowDownNarrowWide size={12} />)}
-              </SortButton>
-            ))}
+    <ConfigProvider wave={{ disabled: true }}>
+      <Container data-testid="files-page">
+        <Toolbar>
+          <Flex align="center" gap={8} wrap="wrap" style={{ minWidth: 0 }}>
+            <CategoryGroup role="group">
+              {categories.map((item) => (
+                <CategoryButton
+                  key={item.key}
+                  size="small"
+                  active={fileType === item.key}
+                  aria-pressed={fileType === item.key}
+                  icon={item.icon}
+                  onClick={() => setFileType(item.key)}>
+                  {item.label}
+                </CategoryButton>
+              ))}
+            </CategoryGroup>
+            <SearchInput
+              allowClear
+              size="small"
+              value={search}
+              placeholder={t('common.search')}
+              prefix={<Search size={14} />}
+              aria-label={t('common.search')}
+              onChange={(e) => setSearch(e.target.value)}
+            />
           </Flex>
-          <ViewGroup role="group">
-            <ViewButton
-              size="small"
-              active={viewMode === 'list'}
-              aria-label={t('files.view_list')}
-              aria-pressed={viewMode === 'list'}
-              data-testid="files-view-list"
-              icon={<List size={14} />}
-              onClick={() => setViewMode('list')}
-            />
-            <ViewButton
-              size="small"
-              active={viewMode === 'grid'}
-              aria-label={t('files.view_grid')}
-              aria-pressed={viewMode === 'grid'}
-              data-testid="files-view-grid"
-              icon={<LayoutGrid size={14} />}
-              onClick={() => setViewMode('grid')}
-            />
-          </ViewGroup>
-          {selectedCount > 0 && (
-            <Popconfirm
-              title={t('files.delete.title')}
-              description={t('files.delete.content')}
-              okText={t('common.confirm')}
-              cancelText={t('common.cancel')}
-              onConfirm={handleBatchDelete}
-              placement="bottom"
-              icon={<ExclamationCircleOutlined style={{ color: 'red' }} />}>
-              <Button
+          <Flex align="center" gap={8} wrap="wrap">
+            <ViewGroup role="group">
+              <ViewButton
                 size="small"
-                danger
-                data-testid="files-batch-delete"
-                icon={<DeleteIcon size={14} className="lucide-custom" />}>
-                {`${t('files.batch_delete')} (${selectedCount})`}
-              </Button>
-            </Popconfirm>
+                active={viewMode === 'list'}
+                aria-label={t('files.view_list')}
+                aria-pressed={viewMode === 'list'}
+                data-testid="files-view-list"
+                icon={<List size={14} />}
+                onClick={() => setViewMode('list')}
+              />
+              <ViewButton
+                size="small"
+                active={viewMode === 'grid'}
+                aria-label={t('files.view_grid')}
+                aria-pressed={viewMode === 'grid'}
+                data-testid="files-view-grid"
+                icon={<LayoutGrid size={14} />}
+                onClick={() => setViewMode('grid')}
+              />
+            </ViewGroup>
+            {selectedCount > 0 && (
+              <Popconfirm
+                title={t('files.delete.title')}
+                description={t('files.delete.content')}
+                okText={t('common.confirm')}
+                cancelText={t('common.cancel')}
+                onConfirm={handleBatchDelete}
+                placement="bottom"
+                icon={<ExclamationCircleOutlined style={{ color: 'var(--color-error)' }} />}>
+                <BatchDeleteButton
+                  size="small"
+                  data-testid="files-batch-delete"
+                  icon={<DeleteIcon size={14} className="lucide-custom" />}>
+                  {`${t('files.batch_delete')} (${selectedCount})`}
+                </BatchDeleteButton>
+              </Popconfirm>
+            )}
+          </Flex>
+        </Toolbar>
+        <ListArea>
+          {filesResult === undefined ? (
+            <StateWrapper data-testid="files-loading">
+              <Spin />
+            </StateWrapper>
+          ) : visibleFiles.length === 0 ? (
+            <StateWrapper data-testid="files-empty">
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common.no_results')} />
+            </StateWrapper>
+          ) : (
+            <FileList
+              id={fileType}
+              viewMode={viewMode}
+              files={visibleFiles}
+              selectedIds={selectedFileIds}
+              onToggleSelect={handleToggleSelect}
+              onSelectAll={handleSelectAll}
+              onOpen={handleOpen}
+              onRename={handleRename}
+              onDelete={handleDelete}
+              sortField={sortField}
+              sortOrder={sortOrder}
+              onSortChange={(field) => {
+                if (sortField === field) {
+                  setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
+                } else {
+                  setSortField(field)
+                  setSortOrder('desc')
+                }
+              }}
+              ready={filesReady}
+            />
           )}
-        </Flex>
-      </Toolbar>
-      <ListArea>
-        {filesResult === undefined ? (
-          <StateWrapper data-testid="files-loading">
-            <Spin />
-          </StateWrapper>
-        ) : visibleFiles.length === 0 ? (
-          <StateWrapper data-testid="files-empty">
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common.no_results')} />
-          </StateWrapper>
-        ) : (
-          <FileList
-            id={fileType}
-            viewMode={viewMode}
-            files={visibleFiles}
-            selectedIds={selectedFileIds}
-            onToggleSelect={handleToggleSelect}
-            onSelectAll={handleSelectAll}
-            onOpen={handleOpen}
-            onRename={handleRename}
-            onDelete={handleDelete}
-            ready={filesReady}
-          />
-        )}
-      </ListArea>
-    </Container>
+        </ListArea>
+      </Container>
+    </ConfigProvider>
   )
 }
 
@@ -260,8 +242,7 @@ const Toolbar = styled.div`
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 10px 16px;
-  border-bottom: 0.5px solid var(--color-border);
+  padding: 12px 16px 8px;
   flex-shrink: 0;
 `
 
@@ -269,34 +250,49 @@ const CategoryGroup = styled.div`
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border: 0.5px solid var(--color-border);
-  border-radius: var(--list-item-border-radius);
+  padding: 3px;
+  background: var(--sidebar-background);
+  border-radius: var(--surface-radius-md);
+
+  /* Page-scoped font convergence: antd small buttons default to 14px, one
+     step above row text (13px). Keep this toolbar on the row-text tier. */
+  .ant-btn {
+    font-size: 13px;
+    font-weight: 500;
+  }
 `
 
 const ViewGroup = styled.div`
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border: 0.5px solid var(--color-border);
-  border-radius: var(--list-item-border-radius);
+  padding: 3px;
+  background: var(--sidebar-background);
+  border-radius: var(--surface-radius-md);
+
+  .ant-btn {
+    font-size: 13px;
+  }
 `
 
 const CategoryButton = styled(Button)<{ active?: boolean }>`
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  height: 30px;
+  font-size: 13px;
+  font-weight: 500;
   padding: 0 8px;
-  border-radius: var(--list-item-border-radius);
-  border: 0.5px solid ${(props) => (props.active ? 'var(--color-border)' : 'transparent')};
+  border-radius: var(--surface-radius-sm);
+  border: none;
+  box-shadow: none;
   background-color: ${(props) => (props.active ? 'var(--color-list-item)' : 'transparent')};
-  color: ${(props) => (props.active ? 'var(--color-text)' : 'var(--color-text-secondary)')};
+  box-shadow: ${(props) => (props.active ? 'var(--list-item-active-shadow)' : 'none')};
+  color: ${(props) => (props.active ? 'var(--color-text-1)' : 'var(--color-text-2)')};
 
-  &:hover {
-    background-color: var(--color-list-item-hover) !important;
-    color: var(--color-text) !important;
+  &&.ant-btn:hover {
+    background-color: ${(props) => (props.active ? 'var(--color-list-item)' : 'var(--color-list-item-hover)')};
+    color: var(--color-text-1);
   }
 `
 
@@ -304,39 +300,60 @@ const ViewButton = styled(Button)<{ active?: boolean }>`
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 26px;
+  width: 32px;
+  min-width: 32px;
+  height: 30px;
+  font-size: 13px;
   padding: 0;
-  border-radius: var(--list-item-border-radius);
-  border: 0.5px solid ${(props) => (props.active ? 'var(--color-border)' : 'transparent')};
+  border-radius: var(--surface-radius-sm);
+  border: none;
+  box-shadow: none;
   background-color: ${(props) => (props.active ? 'var(--color-list-item)' : 'transparent')};
-  color: ${(props) => (props.active ? 'var(--color-text)' : 'var(--color-text-secondary)')};
+  box-shadow: ${(props) => (props.active ? 'var(--list-item-active-shadow)' : 'none')};
+  color: ${(props) => (props.active ? 'var(--color-text-1)' : 'var(--color-text-2)')};
+
+  &&.ant-btn:hover {
+    background-color: ${(props) => (props.active ? 'var(--color-list-item)' : 'var(--color-list-item-hover)')};
+    color: var(--color-text-1);
+  }
+
+  /* antd small icon-only buttons lock width to controlHeightSM (24px at the
+     app's 30px controlHeight) via a two-class selector; a same-specificity
+     width here loses. Restate width/min-width under the icon-only class so
+     the toggle renders at the intended 32px (same 30px height tier). */
+  &.ant-btn-icon-only {
+    width: 32px;
+    min-width: 32px;
+  }
 `
 
 const SearchInput = styled(Input)`
   width: 190px;
   max-width: 100%;
-  border-radius: var(--list-item-border-radius);
+  border-radius: var(--surface-radius-sm);
+
+  /* Toolbar tier is 13px; the input element itself stays at the modal
+     rule's 13.5px (ant.css scope), this only aligns the affix/placeholder. */
+  font-size: 13px;
 `
 
-const SortButton = styled(Button)<{ active?: boolean }>`
+const BatchDeleteButton = styled(Button)`
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 0 8px;
-  height: 26px;
-  border-radius: var(--list-item-border-radius);
-  border: 0.5px solid ${(props) => (props.active ? 'var(--color-border)' : 'transparent')};
-  background-color: ${(props) => (props.active ? 'var(--color-background-soft)' : 'transparent')};
-  color: ${(props) => (props.active ? 'var(--color-text)' : 'var(--color-text-secondary)')};
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  box-shadow: none;
+  border-radius: var(--surface-radius-md);
+  font-size: 13px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--color-error) 12%, transparent);
+  color: var(--color-error);
 
   &:hover {
-    background-color: var(--color-background-soft);
-    color: var(--color-text);
-  }
-
-  .anticon {
-    font-size: 12px;
+    background: color-mix(in srgb, var(--color-error) 18%, transparent);
+    color: var(--color-error);
   }
 `
 
@@ -355,6 +372,10 @@ const StateWrapper = styled.div`
   flex: 1;
   min-height: 0;
   padding: 24px;
+
+  .ant-empty-description {
+    color: var(--color-text-2);
+  }
 `
 
 export default FilesPage

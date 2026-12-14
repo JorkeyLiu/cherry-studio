@@ -1,12 +1,14 @@
 import { ExclamationCircleOutlined } from '@ant-design/icons'
 import { DeleteIcon, EditIcon } from '@renderer/components/Icons'
 import { DynamicVirtualList, type DynamicVirtualListRef } from '@renderer/components/VirtualList'
+import type { SortField, SortOrder } from '@renderer/services/FileAction'
 import FileManager from '@renderer/services/FileManager'
 import type { FileMetadata } from '@renderer/types'
 import { FILE_TYPE } from '@renderer/types'
 import { formatFileSize } from '@renderer/utils'
-import { Button, Checkbox, Image, Popconfirm } from 'antd'
+import { Button, Checkbox, ConfigProvider, Image, Popconfirm } from 'antd'
 import dayjs from 'dayjs'
+import { ArrowDown, ArrowUp } from 'lucide-react'
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
@@ -24,6 +26,10 @@ interface FileListProps {
   onOpen: (file: FileMetadata) => void
   onRename: (file: FileMetadata) => void
   onDelete: (file: FileMetadata) => void
+  /** Active sort, owned by FilesPage; header/grid controls only request a change. */
+  sortField?: SortField
+  sortOrder?: SortOrder
+  onSortChange?: (field: SortField) => void
   /** The files belong to `id`; a stale list from the previous tab must not restore into it. */
   ready?: boolean
 }
@@ -116,6 +122,9 @@ const FileList: React.FC<FileListProps> = ({
   onOpen,
   onRename,
   onDelete,
+  sortField,
+  sortOrder,
+  onSortChange,
   ready = true
 }) => {
   const { t } = useTranslation()
@@ -155,7 +164,7 @@ const FileList: React.FC<FileListProps> = ({
 
   const estimateSize = useCallback(() => (isGrid ? GRID_ROW_HEIGHT : LIST_ROW_HEIGHT), [isGrid])
 
-  const renderRow = (row: VirtualRow): React.ReactNode => {
+  const renderRow = (row: VirtualRow, index: number): React.ReactNode => {
     if (isGrid) {
       return (
         <GridRow $columns={columns} data-testid="file-grid-row">
@@ -205,7 +214,12 @@ const FileList: React.FC<FileListProps> = ({
     const file = row as FileMetadata
     const selected = selectedIds.has(file.id)
     return (
-      <Row data-testid="file-row" data-row-key={file.id} $selected={selected} onClick={() => onToggleSelect(file)}>
+      <Row
+        data-testid="file-row"
+        data-row-key={file.id}
+        $selected={selected}
+        $showDivider={index < files.length - 1}
+        onClick={() => onToggleSelect(file)}>
         <CheckboxCell>
           <Checkbox
             checked={selected}
@@ -243,7 +257,7 @@ const FileList: React.FC<FileListProps> = ({
               cancelText={t('common.cancel')}
               onConfirm={() => onDelete(file)}
               placement="left"
-              icon={<ExclamationCircleOutlined style={{ color: 'red' }} />}>
+              icon={<ExclamationCircleOutlined style={{ color: 'var(--color-error)' }} />}>
               <Button
                 type="text"
                 size="small"
@@ -262,44 +276,101 @@ const FileList: React.FC<FileListProps> = ({
   const someSelected = selectedIds.size > 0 && selectedIds.size < files.length
 
   return (
-    <ListColumn ref={containerRef}>
-      {!isGrid && (
-        <HeaderRow data-testid="files-header-row">
-          <CheckboxCell>
-            <Checkbox
-              checked={allVisibleSelected}
-              indeterminate={someSelected}
-              disabled={files.length === 0}
-              aria-label={t('files.batch_operation')}
-              data-testid="files-select-all"
-              onChange={(event) => onSelectAll(event.target.checked)}
-            />
-          </CheckboxCell>
-          <HeaderCell>{t('files.name')}</HeaderCell>
-          <HeaderCell>{t('files.size')}</HeaderCell>
-          <HeaderCell>{t('files.count')}</HeaderCell>
-          <HeaderCell>{t('files.created_at')}</HeaderCell>
-          <HeaderCell>{t('files.actions')}</HeaderCell>
-        </HeaderRow>
-      )}
-      <Image.PreviewGroup>
-        <DynamicVirtualList
-          ref={virtualListRef}
-          list={virtualRows}
-          estimateSize={estimateSize}
-          overscan={4}
-          autoHideScrollbar
-          data-testid="files-virtual-list"
-          scrollerStyle={{
-            flex: 1,
-            minHeight: 0,
-            height: 'auto',
-            padding: '0 16px 16px 16px'
-          }}>
-          {renderRow}
-        </DynamicVirtualList>
-      </Image.PreviewGroup>
-    </ListColumn>
+    <ConfigProvider wave={{ disabled: true }}>
+      <ListColumn ref={containerRef}>
+        <ListPanel>
+          {!isGrid ? (
+            <HeaderRow data-testid="files-header-row">
+              <CheckboxCell>
+                <Checkbox
+                  checked={allVisibleSelected}
+                  indeterminate={someSelected}
+                  disabled={files.length === 0}
+                  aria-label={t('files.batch_operation')}
+                  data-testid="files-select-all"
+                  onChange={(event) => onSelectAll(event.target.checked)}
+                />
+              </CheckboxCell>
+              <SortableHeaderCell
+                role="columnheader"
+                aria-sort={sortField === 'name' ? (sortOrder === 'desc' ? 'descending' : 'ascending') : undefined}>
+                <SortButtonControl
+                  $active={sortField === 'name'}
+                  data-testid="files-sort-name"
+                  onClick={() => onSortChange?.('name')}>
+                  {t('files.name')}
+                  {sortField === 'name' && <SortArrow $direction={sortOrder ?? 'desc'} />}
+                </SortButtonControl>
+              </SortableHeaderCell>
+              <SortableHeaderCell
+                role="columnheader"
+                aria-sort={sortField === 'size' ? (sortOrder === 'desc' ? 'descending' : 'ascending') : undefined}>
+                <SortButtonControl
+                  $active={sortField === 'size'}
+                  data-testid="files-sort-size"
+                  onClick={() => onSortChange?.('size')}>
+                  {t('files.size')}
+                  {sortField === 'size' && <SortArrow $direction={sortOrder ?? 'desc'} />}
+                </SortButtonControl>
+              </SortableHeaderCell>
+              <HeaderCell>{t('files.file_count')}</HeaderCell>
+              <SortableHeaderCell
+                role="columnheader"
+                aria-sort={
+                  sortField === 'created_at' ? (sortOrder === 'desc' ? 'descending' : 'ascending') : undefined
+                }>
+                <SortButtonControl
+                  $active={sortField === 'created_at'}
+                  data-testid="files-sort-created"
+                  onClick={() => onSortChange?.('created_at')}>
+                  {t('files.created_at')}
+                  {sortField === 'created_at' && <SortArrow $direction={sortOrder ?? 'desc'} />}
+                </SortButtonControl>
+              </SortableHeaderCell>
+              <HeaderCell>{t('files.actions')}</HeaderCell>
+            </HeaderRow>
+          ) : (
+            <GridSortRow data-testid="files-grid-sort-row">
+              {(
+                [
+                  ['name', t('files.name'), 'files-sort-name'],
+                  ['size', t('files.size'), 'files-sort-size'],
+                  ['created_at', t('files.created_at'), 'files-sort-created']
+                ] as const
+              ).map(([field, label, testId]) => (
+                <SortButtonControl
+                  key={field}
+                  $active={sortField === field}
+                  $compact
+                  data-testid={testId}
+                  aria-pressed={sortField === field}
+                  onClick={() => onSortChange?.(field)}>
+                  {label}
+                  {sortField === field && <SortArrow $direction={sortOrder ?? 'desc'} />}
+                </SortButtonControl>
+              ))}
+            </GridSortRow>
+          )}
+          <Image.PreviewGroup>
+            <DynamicVirtualList
+              ref={virtualListRef}
+              list={virtualRows}
+              estimateSize={estimateSize}
+              overscan={4}
+              autoHideScrollbar
+              data-testid="files-virtual-list"
+              scrollerStyle={{
+                flex: 1,
+                minHeight: 0,
+                height: 'auto',
+                padding: '0 8px 8px 8px'
+              }}>
+              {renderRow}
+            </DynamicVirtualList>
+          </Image.PreviewGroup>
+        </ListPanel>
+      </ListColumn>
+    </ConfigProvider>
   )
 }
 
@@ -311,30 +382,68 @@ const ListColumn = styled.div`
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  padding: 0 16px 16px;
+  box-sizing: border-box;
+`
+
+const ListPanel = styled.div`
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-group-bg);
+  border: 1px solid var(--surface-rim);
+  border-radius: var(--surface-radius-lg);
 `
 
 const HeaderRow = styled.div`
+  position: relative;
   display: grid;
   grid-template-columns: ${columnTemplate};
   align-items: center;
   gap: 8px;
-  padding: 6px 16px;
+  padding: 6px 24px;
   flex-shrink: 0;
-  border-bottom: 0.5px solid var(--color-border);
+
+  &::after {
+    content: '';
+    position: absolute;
+    left: 24px;
+    right: 24px;
+    bottom: 0;
+    height: 1px;
+    background: var(--surface-divider);
+  }
 `
 
-const Row = styled.div<{ $selected: boolean }>`
+const Row = styled.div<{ $selected: boolean; $showDivider: boolean }>`
+  position: relative;
   display: grid;
   grid-template-columns: ${columnTemplate};
   align-items: center;
   gap: 8px;
   height: 44px;
+  margin: 0 8px;
   padding: 0 16px;
-  border-bottom: 0.5px solid var(--color-border);
-  background-color: ${(props) => (props.$selected ? 'var(--color-background-soft)' : 'transparent')};
+  border-radius: var(--list-item-border-radius);
+  background-color: ${(props) => (props.$selected ? 'var(--color-list-item)' : 'transparent')};
+  box-shadow: ${(props) => (props.$selected ? 'var(--list-item-active-shadow)' : 'none')};
+  /* Short settle only: instant state flip read as a flash; keep sweep <=150ms. */
+  transition: background-color 0.15s ease;
 
   &:hover {
-    background-color: var(--color-background-soft);
+    background-color: ${(props) => (props.$selected ? 'var(--color-list-item)' : 'var(--color-list-item-hover)')};
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 0;
+    height: 1px;
+    background: ${(props) => (props.$showDivider ? 'var(--surface-divider)' : 'transparent')};
   }
 `
 
@@ -347,10 +456,80 @@ const HeaderCell = styled.div`
   text-overflow: ellipsis;
 `
 
+const SortableHeaderCell = styled.div`
+  min-width: 0;
+`
+
+/** Full-cell sort trigger: the whole column cell is the click target (native
+ *  button, so Enter/Space work); hover only lifts the label to text-1. */
+const SortButtonControl = styled.button<{ $active: boolean; $compact?: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: ${(props) => (props.$compact ? 'auto' : '100%')};
+  height: 100%;
+  min-height: ${(props) => (props.$compact ? '24px' : 'auto')};
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: ${(props) => (props.$active ? 'var(--color-text-1)' : 'var(--color-text-2)')};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--color-text-1);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--surface-focus-ring);
+    outline-offset: 2px;
+    border-radius: var(--surface-radius-sm);
+  }
+`
+
+const SortArrow = ({ $direction }: { $direction: SortOrder }) => (
+  <span
+    data-sort-arrow={$direction}
+    aria-hidden="true"
+    style={{ display: 'inline-flex', color: 'var(--color-text-3)' }}>
+    {$direction === 'desc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+  </span>
+)
+
+const GridSortRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 12px 24px 10px;
+  flex-shrink: 0;
+`
+
 const CheckboxCell = styled.div`
   display: flex;
   align-items: center;
   justify-content: center;
+
+  /* Files-page scope only (Row/HeaderRow render inside it): antd's default
+     checkbox check draws as scale/opacity motion (~0.2-0.3s) plus a wave
+     (wave itself is disabled by the local ConfigProvider in FileList).
+     Collapse the settle to a fast color switch; size/state semantics stay. */
+  .ant-checkbox-inner {
+    transition:
+      background-color 0.1s ease,
+      border-color 0.1s ease;
+
+    &::after {
+      transition:
+        background-color 0.1s ease,
+        border-color 0.1s ease,
+        opacity 0.1s ease;
+    }
+  }
 `
 
 const NameCell = styled.div`
@@ -402,10 +581,13 @@ const GridRow = styled.div<{ $columns: number }>`
 const TileWrapper = styled.div<{ $selected: boolean }>`
   position: relative;
   min-width: 0;
-  border-radius: 8px;
+  border-radius: var(--surface-radius-lg);
   overflow: hidden;
-  border: 0.5px solid ${(props) => (props.$selected ? 'var(--color-primary)' : 'var(--color-border)')};
-  background-color: var(--color-background-soft);
+  border: 1px solid var(--surface-rim);
+  background-color: ${(props) => (props.$selected ? 'var(--color-list-item)' : 'var(--surface-group-bg)')};
+  box-shadow: ${(props) => (props.$selected ? 'var(--list-item-active-shadow)' : 'none')};
+  /* Same short settle as list rows so select/deselect never sweeps. */
+  transition: background-color 0.15s ease;
   height: ${GRID_ROW_HEIGHT}px;
 `
 
@@ -415,6 +597,22 @@ const TileSelect = styled(Checkbox)`
   left: 6px;
   z-index: 2;
   margin: 0;
+
+  /* Same files-page checkbox settle as CheckboxCell (the transform/opacity
+     check draw is replaced by a fast color switch; wave is already off via
+     the local ConfigProvider). */
+  .ant-checkbox-inner {
+    transition:
+      background-color 0.1s ease,
+      border-color 0.1s ease;
+
+    &::after {
+      transition:
+        background-color 0.1s ease,
+        border-color 0.1s ease,
+        opacity 0.1s ease;
+    }
+  }
 `
 
 const TileMedia = styled.div`
@@ -467,8 +665,8 @@ const TileHoverInfo = styled.div`
   bottom: 0;
   left: 0;
   right: 0;
-  background: rgba(0, 0, 0, 0.6);
-  color: white;
+  background: color-mix(in srgb, var(--color-black) 62%, transparent);
+  color: var(--color-white);
   padding: 4px 6px;
   font-size: 12px;
   opacity: 0;
@@ -486,8 +684,8 @@ const TileDelete = styled.div`
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background-color: rgba(0, 0, 0, 0.6);
-  color: white;
+  background-color: color-mix(in srgb, var(--color-black) 62%, transparent);
+  color: var(--color-white);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -497,7 +695,7 @@ const TileDelete = styled.div`
   z-index: 1;
 
   &:hover {
-    background-color: rgba(255, 0, 0, 0.8);
+    background-color: color-mix(in srgb, var(--color-error) 85%, transparent);
   }
 `
 

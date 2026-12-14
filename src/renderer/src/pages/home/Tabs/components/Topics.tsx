@@ -1038,14 +1038,7 @@ const TopicListItem = styled.div`
 
   &.active {
     background-color: var(--color-list-item);
-    box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.06),
-      0 1px 2px 0 rgba(0, 0, 0, 0.05);
-    body[theme-mode='light'] & {
-      box-shadow:
-        inset 0 0 0 0.5px rgba(0, 0, 0, 0.05),
-        0 1px 2px 0 rgba(0, 0, 0, 0.04);
-    }
+    box-shadow: var(--list-item-active-shadow);
     .menu {
       opacity: 1;
 

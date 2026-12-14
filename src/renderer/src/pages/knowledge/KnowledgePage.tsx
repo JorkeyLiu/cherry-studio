@@ -215,8 +215,7 @@ const BaseBar = styled.div`
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px;
-  border-bottom: 0.5px solid var(--color-border);
+  padding: 12px 16px 8px;
   flex-shrink: 0;
 `
 

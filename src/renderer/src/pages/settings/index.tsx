@@ -230,23 +230,28 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
      below, and row width caps stay settings-scoped. */
   && .ant-segmented {
     padding: 3px;
-    background: var(--settings-control-bg);
+    background: var(--sidebar-background);
     border-radius: 8px;
   }
   && .ant-segmented-item-selected {
-    background: var(--settings-control-bg-active);
+    background: var(--color-list-item);
     color: var(--color-text-1);
-    box-shadow: none;
+    box-shadow: var(--list-item-active-shadow);
   }
   && .ant-radio-button-wrapper {
-    background: var(--settings-control-bg);
+    background: var(--sidebar-background);
     border-color: transparent;
     box-shadow: none;
     color: var(--color-text-2);
   }
+  && .ant-radio-button-wrapper:hover:not(.ant-radio-button-wrapper-checked) {
+    background: var(--color-list-item-hover);
+    color: var(--color-text-1);
+  }
   && .ant-radio-button-wrapper-checked,
-  && .ant-radio-button-wrapper:hover {
-    background: var(--settings-control-bg-active);
+  && .ant-radio-button-wrapper-checked:hover {
+    background: var(--color-list-item);
+    box-shadow: var(--list-item-active-shadow);
     color: var(--color-text-1);
   }
 

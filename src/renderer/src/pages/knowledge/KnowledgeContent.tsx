@@ -1,11 +1,10 @@
 import { RedoOutlined } from '@ant-design/icons'
 import { loggerService } from '@logger'
 import { HStack } from '@renderer/components/Layout'
-import CustomTag from '@renderer/components/Tags/CustomTag'
 import { useKnowledge } from '@renderer/hooks/useKnowledge'
 import { getProviderName } from '@renderer/services/ProviderService'
 import type { KnowledgeBase } from '@renderer/types'
-import { Button, Segmented, Tag, Tooltip } from 'antd'
+import { Button, Segmented, Tooltip } from 'antd'
 import { Book, Folder, Globe, Link, Notebook, Search, Settings, Video } from 'lucide-react'
 import type { FC } from 'react'
 import { useEffect, useRef, useState } from 'react'
@@ -142,11 +141,9 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
               <label>{t('models.embedding_model')}</label>
             </div>
             <Tooltip title={providerName} placement="bottom">
-              <div className="tag-column">
-                <Tag style={{ borderRadius: 20, margin: 0 }}>{base.model?.name ?? t('knowledge.not_set')}</Tag>
-              </div>
+              <ModelNamePill>{base.model?.name ?? t('knowledge.not_set')}</ModelNamePill>
             </Tooltip>
-            {base.rerankModel && <Tag style={{ borderRadius: 20, margin: 0 }}>{base.rerankModel.name}</Tag>}
+            {base.rerankModel && <ModelNamePill>{base.rerankModel.name}</ModelNamePill>}
           </div>
         </ModelInfo>
         <HStack gap={8} alignItems="center">
@@ -168,9 +165,7 @@ const KnowledgeContent: FC<KnowledgeContentProps> = ({ selectedBase }) => {
               <SourceLabel>
                 {item.icon}
                 <span>{item.title}</span>
-                <CustomTag size={10} color={item.items.length > 0 ? '#00b96b' : '#cccccc'}>
-                  {item.items.length}
-                </CustomTag>
+                <CountPill>{item.items.length}</CountPill>
               </SourceLabel>
             )
           }))}
@@ -210,14 +205,33 @@ const SourceLabel = styled.div`
 const SourceBar = styled.div`
   display: flex;
   align-items: center;
-  padding: 8px 16px;
-  border-bottom: 0.5px solid var(--color-border);
+  padding: 8px 16px 4px;
   flex-shrink: 0;
   overflow-x: auto;
 `
 
 const SourceSegmented = styled(Segmented)`
   max-width: 100%;
+  padding: 3px;
+  background: var(--sidebar-background);
+  border-radius: var(--surface-radius-sm);
+
+  .ant-segmented-item-selected {
+    background: var(--color-list-item);
+    color: var(--color-text-1);
+    box-shadow: var(--list-item-active-shadow);
+  }
+`
+
+const CountPill = styled.span`
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--settings-control-bg-active);
+  color: var(--color-text-2);
+  font-size: 10px;
+  line-height: 16px;
 `
 
 const SourceBody = styled(KnowledgeSourceBody)`
@@ -229,8 +243,22 @@ const HeaderContainer = styled.div`
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 16px;
-  border-bottom: 0.5px solid var(--color-border);
+  padding: 4px 16px 0;
+`
+
+const ModelNamePill = styled.span`
+  display: inline-flex;
+  align-items: center;
+  max-width: 320px;
+  padding: 2px 10px;
+  border-radius: 99px;
+  background: var(--settings-control-bg);
+  color: var(--color-text-1);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 `
 
 const ModelInfo = styled.div`
@@ -297,6 +325,7 @@ export const StatusIconWrapper = styled.div`
 `
 
 export const RefreshIcon = styled(RedoOutlined)`
+  /* !important: antd icon font-size is set on a more specific class after this styled component */
   font-size: 15px !important;
   color: var(--color-text-2);
 `

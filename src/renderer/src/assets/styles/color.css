@@ -1,4 +1,10 @@
 :root {
+  /* Surface gray tiers (primitive): semantic surface vars reference these
+     tiers; change a level in one place only, never re-hardcode a gray. */
+  --surface-gray-1: #1d1d1d;
+  --surface-gray-2: #212121;
+  --surface-gray-3: #323232;
+
   --color-white: #ffffff;
   --color-white-soft: rgba(255, 255, 255, 0.8);
   --color-white-mute: rgba(255, 255, 255, 0.94);
@@ -15,11 +21,10 @@
   --color-text-2: rgba(255, 255, 255, 0.62);
   --color-text-3: rgba(255, 255, 255, 0.4);
 
-  --color-background: var(--color-black);
+  --color-background: var(--surface-gray-2);
   --color-background-soft: var(--color-black-soft);
   --color-background-mute: var(--color-black-mute);
-  --color-background-opacity: rgba(34, 34, 34, 0.7);
-  --sidebar-background: #1d1d1d;
+  --sidebar-background: var(--surface-gray-1);
   --inner-glow-opacity: 0.3; /* For the glassmorphism effect in the dropdown menu */
 
   --color-primary: #e4e4e7;
@@ -38,7 +43,7 @@
   --color-border-mute: rgba(255, 255, 255, 0.025);
   --color-error: #ff4d50;
   --color-link: #338cff;
-  --color-code-background: #323232;
+  --color-code-background: var(--surface-gray-3);
   --color-inline-code-background: #323232;
   --color-inline-code-text: rgb(218, 97, 92);
 
@@ -52,7 +57,7 @@
   --color-hover: rgba(40, 40, 40, 1);
   --color-active: rgba(55, 55, 55, 1);
   --color-frame-border: #333;
-  --color-group-background: var(--color-background-soft);
+  --color-group-background: var(--surface-gray-2);
 
   --color-reference: #404040;
   --color-reference-text: #ffffff;
@@ -66,9 +71,7 @@
   --surface-radius-lg: 12px;
   --surface-radius-md: 10px;
   --surface-radius-sm: 8px;
-  --surface-dialog-bg: #202020;
-  --surface-nav-hover: rgba(255, 255, 255, 0.055);
-  --surface-nav-active: rgba(255, 255, 255, 0.095);
+  --surface-dialog-bg: var(--surface-gray-2);
   /* A single, barely visible rim for true floating shells only. */
   --surface-rim: rgba(255, 255, 255, 0.06);
   --surface-divider: rgba(255, 255, 255, 0.07);
@@ -89,7 +92,7 @@
   --color-background-highlight-accent: rgba(255, 150, 50, 0.9);
 
   --navbar-background-mac: rgba(20, 20, 20, 0.55);
-  --navbar-background: #1f1f1f;
+  --navbar-background: var(--surface-gray-1);
 
   --chat-background: transparent;
   --chat-background-user: rgba(255, 255, 255, 0.068);
@@ -117,6 +120,9 @@
   --glass-shadow-popover-focus: 0 10px 28px rgba(0, 0, 0, 0.26), 0 2px 6px rgba(0, 0, 0, 0.14);
 
   --list-item-border-radius: 10px;
+  /* Canonical list-item active elevation (Topics standard): inset highlight
+     plus a hairline drop, shared by every converged list row. */
+  --list-item-active-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
 
   --color-status-success: green;
   --color-status-error: var(--color-error);
@@ -124,6 +130,10 @@
 }
 
 [theme-mode='light'] {
+  --surface-gray-1: color-mix(in srgb, #ffffff 96%, #000000 4%);
+  --surface-gray-2: #ffffff;
+  --surface-gray-3: #e3e3e3;
+
   --color-white: #ffffff;
   --color-white-soft: rgba(0, 0, 0, 0.04);
   --color-white-mute: #eee;
@@ -140,11 +150,10 @@
   --color-text-2: rgba(0, 0, 0, 0.6);
   --color-text-3: rgba(0, 0, 0, 0.38);
 
-  --color-background: var(--color-white);
+  --color-background: var(--surface-gray-2);
   --color-background-soft: var(--color-white-soft);
   --color-background-mute: var(--color-white-mute);
-  --color-background-opacity: rgba(243, 243, 243, 1);
-  --sidebar-background: color-mix(in srgb, var(--color-background) 96%, #000000 4%);
+  --sidebar-background: var(--surface-gray-1);
   --inner-glow-opacity: 0.1;
 
   --color-primary: #18181b;
@@ -163,7 +172,7 @@
   --color-border-mute: rgba(0, 0, 0, 0.025);
   --color-error: #ff4d50;
   --color-link: #1677ff;
-  --color-code-background: #e3e3e3;
+  --color-code-background: var(--surface-gray-3);
   --color-inline-code-background: rgba(0, 0, 0, 0.06);
   --color-inline-code-text: rgba(235, 87, 87);
 
@@ -177,7 +186,7 @@
   --color-hover: var(--color-white-mute);
   --color-active: var(--color-white-soft);
   --color-frame-border: #ddd;
-  --color-group-background: var(--color-white);
+  --color-group-background: var(--surface-gray-2);
 
   --color-reference: #cfe1ff;
   --color-reference-text: #000000;
@@ -186,9 +195,7 @@
   --color-list-item: #fff;
   --color-list-item-hover: #fafafa;
 
-  --surface-dialog-bg: #ffffff;
-  --surface-nav-hover: rgba(0, 0, 0, 0.045);
-  --surface-nav-active: rgba(0, 0, 0, 0.075);
+  --surface-dialog-bg: var(--surface-gray-2);
   /* A single, barely visible rim for true floating shells only. */
   --surface-rim: rgba(0, 0, 0, 0.055);
   --surface-divider: rgba(0, 0, 0, 0.07);
@@ -203,13 +210,15 @@
   --settings-control-bg: color-mix(in srgb, var(--color-text-1) 5%, transparent);
   --settings-control-bg-hover: color-mix(in srgb, var(--color-text-1) 8%, transparent);
   --settings-control-bg-active: color-mix(in srgb, var(--color-text-1) 11%, transparent);
+  /* Canonical list-item active elevation (Topics standard), light variant. */
+  --list-item-active-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.05), 0 1px 2px 0 rgba(0, 0, 0, 0.04);
 
   --color-highlight: initial;
   --color-background-highlight: rgba(255, 255, 0, 0.5);
   --color-background-highlight-accent: rgba(255, 150, 50, 0.5);
 
   --navbar-background-mac: rgba(255, 255, 255, 0.55);
-  --navbar-background: rgba(244, 244, 244);
+  --navbar-background: var(--surface-gray-1);
 
   --chat-background: transparent;
   --chat-background-user: rgba(0, 0, 0, 0.045);
