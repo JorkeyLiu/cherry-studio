@@ -92,6 +92,10 @@ describe('ThinkingBlock fold presence', () => {
     mockUseSettings.mockReturnValue({ fontSize: 14, thoughtAutoCollapse: true })
     render(<ThinkingBlock block={block(MessageBlockStatus.STREAMING)} />)
     expect(document.querySelector('[data-thinking-effect="preview"]')).toBeTruthy()
+    // Collapsed streaming preview is a live growth surface: the same frame
+    // height controller observes it so 1->2 row growth tweens with the fold.
+    expect(motionState.options?.observeContentGrowth).toBe(true)
+    expect(motionState.options?.expanded).toBe(true)
     expect(screen.queryByTestId('mock-markdown')).toBeNull()
 
     fireEvent.click(screen.getByTestId('collapse-header-thought'))

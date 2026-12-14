@@ -1,5 +1,7 @@
 import { CheckOutlined } from '@ant-design/icons'
 import { loggerService } from '@logger'
+import { EdgeFade } from '@renderer/components/EdgeFade'
+import Scrollbar from '@renderer/components/Scrollbar'
 import ThinkingEffect from '@renderer/components/ThinkingEffect'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { useTemporaryValue } from '@renderer/hooks/useTemporaryValue'
@@ -20,6 +22,10 @@ interface Props {
 }
 
 type FoldContentKind = 'preview' | 'body' | null
+
+/** A capped body scrolls internally; follow resumes when the user returns to its bottom. */
+const THINKING_BODY_MAX_HEIGHT_PX = 420
+const THINKING_FOLLOW_THRESHOLD_PX = 24
 
 const ThinkingBlock: React.FC<Props> = ({ block }) => {
   const [copied, setCopied] = useTemporaryValue(false, 2000)
@@ -42,6 +48,63 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
   useEffect(() => {
     setActiveKey(autoCollapse ? '' : 'thought')
   }, [isThinking, autoCollapse])
+
+  // The capped body owns its own scroll. Follow the newest streamed text only
+  // while the reader is already at (or near) the bottom; a deliberate scroll up
+  // suspends following until they return.
+  const thinkingBodyRef = useRef<HTMLDivElement | null>(null)
+  const followBottomRef = useRef(true)
+  const followSessionRef = useRef('')
+  const [scrollEdges, setScrollEdges] = useState({ atTop: true, atBottom: true })
+
+  // Edge state changes only when a scroll crosses a boundary, so streaming
+  // scroll ticks do not re-render the fold on every pixel.
+  const updateScrollEdges = useCallback((el: HTMLDivElement) => {
+    const atTop = el.scrollTop <= 2
+    const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 2
+    setScrollEdges((prev) => (prev.atTop === atTop && prev.atBottom === atBottom ? prev : { atTop, atBottom }))
+  }, [])
+
+  useEffect(() => {
+    const el = thinkingBodyRef.current
+    if (!el) return
+    const onScroll = (event: Event) => {
+      // Edge state follows every scroll, including the programmatic one below.
+      updateScrollEdges(el)
+      // Only a real user gesture suspends following. The programmatic scroll
+      // below emits an untrusted event after the inner height has changed.
+      if (!event.isTrusted) return
+      const distance = el.scrollHeight - el.clientHeight - el.scrollTop
+      followBottomRef.current = distance <= THINKING_FOLLOW_THRESHOLD_PX
+    }
+    el.addEventListener('scroll', onScroll)
+    return () => el.removeEventListener('scroll', onScroll)
+  }, [expanded, updateScrollEdges])
+
+  useLayoutEffect(() => {
+    const session = `${expanded}:${isThinking}`
+    if (session !== followSessionRef.current) {
+      followSessionRef.current = session
+      followBottomRef.current = true
+    }
+    const el = thinkingBodyRef.current
+    if (!el) return
+    const follow = () => {
+      if (expanded && isThinking && followBottomRef.current) {
+        el.scrollTop = el.scrollHeight
+      }
+      updateScrollEdges(el)
+    }
+    follow()
+    // Markdown can commit its taller DOM after this layout effect. Observing
+    // the inner surface keeps newly streamed text in view without overriding
+    // a reader who deliberately scrolled up inside the capped body.
+    const inner = el.firstElementChild
+    if (!inner || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(follow)
+    observer.observe(inner)
+    return () => observer.disconnect()
+  }, [block.content, expanded, isThinking, updateScrollEdges])
 
   const copyThought = useCallback(() => {
     if (block.content) {
@@ -86,8 +149,10 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
   // One height owner for the whole folded surface: the fixed header stays
   // chrome and every changing surface below it is measured and driven by the
   // shared retraceable fold clock. While reasoning streams into the expanded
-  // body, the SAME frame retargets from its live height; Markdown's inner
-  // height follow is explicitly disabled below.
+  // body, OR into the collapsed three-row preview, the SAME frame retargets from
+  // its live height (1->2 rows grows instead of jumping); the preview owns only
+  // its own scrollTop follow, a separate property on a separate element, so
+  // there is no second height controller. Markdown's inner follow stays off.
   const frameRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const viewportCommands = useOptionalRouteViewportCommands()
@@ -104,7 +169,9 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
     onFoldSettled: (landedOpen) => {
       if (!landedOpen) setFoldContent(desiredRef.current)
     },
-    observeContentGrowth: expanded && isThinking
+    // Streaming growth is observed for either open surface: expanded Markdown
+    // body or the collapsed streaming preview. Both settle at their own cap.
+    observeContentGrowth: frameOpen && isThinking
   })
 
   // Empty or whitespace-only reasoning never renders a shell: without visible
@@ -122,23 +189,39 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
       data-size="small"
       $thinking={isThinking}>
       <div data-testid="collapse-item-thought">
-        <FoldHeader
-          type="button"
-          className="thinking-fold-header"
-          data-testid="collapse-header-thought"
-          aria-expanded={expanded}
-          aria-controls={`thinking-fold-${block.id}`}
-          onClick={() => setActiveKey((key) => (key ? '' : 'thought'))}>
-          <ThinkingEffect
-            expanded={expanded}
-            isThinking={isThinking}
-            thinkingTimeText={
-              <ThinkingTimeSeconds blockThinkingTime={block.thinking_millsec} isThinking={isThinking} />
-            }
-            content={block.content}
-          />
-          <HeaderChevron $expanded={expanded} aria-hidden="true" />
-        </FoldHeader>
+        <HeaderRow>
+          <FoldHeader
+            type="button"
+            className="thinking-fold-header"
+            data-testid="collapse-header-thought"
+            aria-expanded={expanded}
+            aria-controls={`thinking-fold-${block.id}`}
+            onClick={() => setActiveKey((key) => (key ? '' : 'thought'))}>
+            <ThinkingEffect
+              expanded={expanded}
+              isThinking={isThinking}
+              thinkingTimeText={
+                <ThinkingTimeSeconds blockThinkingTime={block.thinking_millsec} isThinking={isThinking} />
+              }
+              content={block.content}
+            />
+            <HeaderChevron $expanded={expanded} aria-hidden="true" />
+          </FoldHeader>
+          {!isThinking && (
+            <Tooltip title={t('common.copy')} mouseEnterDelay={0.8}>
+              <ActionButton
+                className="message-action-button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  copyThought()
+                }}
+                aria-label={t('common.copy')}>
+                {!copied && <i className="iconfont icon-copy"></i>}
+                {copied && <CheckOutlined style={{ color: 'var(--color-text-1)' }} />}
+              </ActionButton>
+            </Tooltip>
+          )}
+        </HeaderRow>
         <FoldFrame
           ref={frameRef}
           id={`thinking-fold-${block.id}`}
@@ -155,28 +238,17 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
               />
             )}
             {contentKind === 'body' && (
-              <div data-testid="collapse-content-thought">
+              <ThinkingScrollArea data-testid="collapse-content-thought">
                 <ThinkingContent
+                  ref={thinkingBodyRef}
                   style={{
                     fontSize
                   }}>
-                  {!isThinking && (
-                    <Tooltip title={t('common.copy')} mouseEnterDelay={0.8}>
-                      <ActionButton
-                        className="message-action-button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          copyThought()
-                        }}
-                        aria-label={t('common.copy')}>
-                        {!copied && <i className="iconfont icon-copy"></i>}
-                        {copied && <CheckOutlined style={{ color: 'var(--color-text-1)' }} />}
-                      </ActionButton>
-                    </Tooltip>
-                  )}
                   <Markdown block={block} heightFollow={false} />
                 </ThinkingContent>
-              </div>
+                <EdgeFade $side="top" $visible={!scrollEdges.atTop} data-testid="thinking-edge-fade-top" />
+                <EdgeFade $side="bottom" $visible={!scrollEdges.atBottom} data-testid="thinking-edge-fade-bottom" />
+              </ThinkingScrollArea>
             )}
           </FoldContent>
         </FoldFrame>
@@ -188,8 +260,12 @@ const ThinkingBlock: React.FC<Props> = ({ block }) => {
 const normalizeThinkingTime = (value?: number) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
 
 const splitThinkingLabel = (label: string) => {
-  const match = label.match(/^(.*?)(\s*[\uFF08(].*[\uFF09)])$/)
-  return match ? { title: match[1], meta: match[2] } : { title: label, meta: '' }
+  const match = label.match(/^(.*?)(\s*)([\uFF08(].*[\uFF09)])$/)
+  if (!match) return { title: label, separator: '', meta: '' }
+  // Whitespace before the localized parenthesis is part of the source string:
+  // keep a gap only when the template had one (English), never for fullwidth
+  // Chinese brackets.
+  return { title: match[1], separator: match[2] ? ' ' : '', meta: match[3] }
 }
 
 const ThinkingTimeSeconds = memo(
@@ -259,7 +335,7 @@ const ThinkingTimeSeconds = memo(
       : t('chat.deeply_thought', {
           seconds: thinkingTimeSeconds
         })
-    const { title, meta } = splitThinkingLabel(label)
+    const { title, separator, meta } = splitThinkingLabel(label)
 
     if (!meta) {
       return label
@@ -268,7 +344,7 @@ const ThinkingTimeSeconds = memo(
     return (
       <>
         <span className="thinking-title-main">{title}</span>
-        {meta && <span className="thinking-title-meta">{meta}</span>}
+        <span className="thinking-title-meta">{`${separator}${meta}`}</span>
       </>
     )
   }
@@ -280,12 +356,14 @@ const CollapseContainer = styled.div<{ $thinking: boolean }>`
   width: 100%;
   box-sizing: border-box;
   margin-bottom: 10px;
-  padding-left: 10px;
+  /* No horizontal padding: the reasoning body starts at the same text edge
+     as the answer body, which already gets its inset from the message container. */
+  padding-left: 0;
 
   &::before {
     content: '';
     position: absolute;
-    left: 0;
+    left: -10px;
     top: 0;
     bottom: 0;
     width: 1.5px;
@@ -296,11 +374,20 @@ const CollapseContainer = styled.div<{ $thinking: boolean }>`
   }
 `
 
+/** Chrome row: the header and its copy button share one fixed-height line. */
+const HeaderRow = styled.div`
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 24px;
+`
+
 /** Fixed chrome row: identical box in both states, never depends on the owned height. */
 const FoldHeader = styled.button`
   display: flex;
   align-items: center;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   min-height: 24px;
   padding: 0;
   margin: 0;
@@ -380,12 +467,76 @@ const FoldContent = styled.div`
   }
 `
 
-const ThinkingContent = styled.div`
+/** Capped scroll viewport: overlays pin to its visible edges, never to scrolled content. */
+const ThinkingScrollArea = styled.div`
   position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+`
+
+/** The capped body owns its scroll; the measured frame settles at this cap. */
+const ThinkingContent = styled(Scrollbar)`
+  position: relative;
+  box-sizing: border-box;
   padding: 6px 0 4px;
   background: transparent;
   border: none;
   color: var(--color-text-2);
+  max-height: ${THINKING_BODY_MAX_HEIGHT_PX}px;
+  overflow-y: auto;
+
+  /* Shared Markdown styling sets text-1 on .markdown and its headings; scope
+     every override under this body so the answer keeps its stronger text-1. */
+  & .markdown {
+    color: var(--color-text-2);
+    line-height: 1.6;
+  }
+
+  & .markdown h1,
+  & .markdown h2,
+  & .markdown h3,
+  & .markdown h4,
+  & .markdown h5,
+  & .markdown h6,
+  & .markdown strong,
+  & .markdown b,
+  & .markdown blockquote {
+    color: var(--color-text-2);
+  }
+
+  & .markdown a,
+  & .markdown .link {
+    color: color-mix(in srgb, var(--color-link) 62%, var(--color-text-2));
+  }
+
+  & .markdown :not(pre):not(.code-block) > code {
+    color: var(--color-text-2);
+  }
+
+  & .markdown th,
+  & .markdown td {
+    border-bottom-color: color-mix(in srgb, var(--color-text-3) 40%, transparent);
+  }
+
+  & .markdown p {
+    margin: 0.6em 0;
+    line-height: 1.6;
+  }
+
+  & .markdown ul,
+  & .markdown ol {
+    margin: 0.52em 0;
+  }
+
+  & .markdown li {
+    margin-bottom: 0.25em;
+  }
+
+  & .markdown li > p {
+    margin: 0.28em 0;
+  }
 `
 
 const ActionButton = styled.button`
@@ -393,16 +544,15 @@ const ActionButton = styled.button`
   border: none;
   color: var(--color-text-2);
   cursor: pointer;
-  padding: 4px;
+  height: 24px;
+  padding: 0;
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  margin-left: auto;
+  margin-left: 6px;
   opacity: 0.6;
   transition: all 0.3s;
-  position: absolute;
-  right: 0;
-  top: 0;
 
   &:hover {
     opacity: 1;

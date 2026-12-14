@@ -1,18 +1,58 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
+.c8 {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.c8::-webkit-scrollbar-thumb {
+  transition: background 2s ease;
+  background: var(--scrollbar-thumb-color, transparent);
+}
+
+.c8::-webkit-scrollbar-thumb:hover {
+  background: var(--color-scrollbar-thumb-hover);
+}
+
+.c10 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 20px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--color-background) 88%, transparent), transparent);
+}
+
+.c11 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 20px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  background: linear-gradient(to top, color-mix(in srgb, var(--color-background) 88%, transparent), transparent);
+}
+
 .c0 {
   position: relative;
   width: 100%;
   box-sizing: border-box;
   margin-bottom: 10px;
-  padding-left: 10px;
+  padding-left: 0;
 }
 
 .c0::before {
   content: '';
   position: absolute;
-  left: 0;
+  left: -10px;
   top: 0;
   bottom: 0;
   width: 1.5px;
@@ -25,6 +65,14 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   display: flex;
   align-items: center;
   width: 100%;
+  height: 24px;
+}
+
+.c2 {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
   min-height: 24px;
   padding: 0;
   margin: 0;
@@ -36,27 +84,27 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   user-select: none;
 }
 
-.c1 .thinking-title-main {
+.c2 .thinking-title-main {
   color: var(--color-text-2);
   transition: color 0.2s;
 }
 
-.c1:hover .thinking-title-main,
-.c1:focus-visible .thinking-title-main {
+.c2:hover .thinking-title-main,
+.c2:focus-visible .thinking-title-main {
   color: var(--color-text-1);
 }
 
-.c1:hover svg,
-.c1:focus-visible svg {
+.c2:hover svg,
+.c2:focus-visible svg {
   opacity: 1;
 }
 
-.c1:focus-visible {
+.c2:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 
-.c2 {
+.c3 {
   display: inline-flex;
   align-items: center;
   margin-left: 6px;
@@ -66,12 +114,12 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   transition: transform 0.2s cubic-bezier(0.65, 0, 0.35, 1),opacity 0.2s;
 }
 
-.c2 svg {
+.c3 svg {
   width: 12px;
   height: 12px;
 }
 
-.c3 {
+.c5 {
   position: relative;
   display: block;
   width: 100%;
@@ -82,7 +130,7 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   overflow: hidden;
 }
 
-.c4 {
+.c6 {
   position: relative;
   display: block;
   width: 100%;
@@ -94,51 +142,122 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   transition: opacity 0.2s cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-.c4[data-thought-fold-content='true'][data-expanded='true'] {
+.c6[data-thought-fold-content='true'][data-expanded='true'] {
   opacity: 1;
 }
 
-.c5 {
+.c7 {
   position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+}
+
+.c9 {
+  position: relative;
+  box-sizing: border-box;
   padding: 6px 0 4px;
   background: transparent;
   border: none;
   color: var(--color-text-2);
+  max-height: 420px;
+  overflow-y: auto;
 }
 
-.c6 {
+.c9 .markdown {
+  color: var(--color-text-2);
+  line-height: 1.6;
+}
+
+.c9 .markdown h1,
+.c9 .markdown h2,
+.c9 .markdown h3,
+.c9 .markdown h4,
+.c9 .markdown h5,
+.c9 .markdown h6,
+.c9 .markdown strong,
+.c9 .markdown b,
+.c9 .markdown blockquote {
+  color: var(--color-text-2);
+}
+
+.c9 .markdown a,
+.c9 .markdown .link {
+  color: color-mix(in srgb, var(--color-link) 62%, var(--color-text-2));
+}
+
+.c9 .markdown :not(pre):not(.code-block)>code {
+  color: var(--color-text-2);
+}
+
+.c9 .markdown th,
+.c9 .markdown td {
+  border-bottom-color: color-mix(in srgb, var(--color-text-3) 40%, transparent);
+}
+
+.c9 .markdown p {
+  margin: 0.6em 0;
+  line-height: 1.6;
+}
+
+.c9 .markdown ul,
+.c9 .markdown ol {
+  margin: 0.52em 0;
+}
+
+.c9 .markdown li {
+  margin-bottom: 0.25em;
+}
+
+.c9 .markdown li>p {
+  margin: 0.28em 0;
+}
+
+.c4 {
   background: none;
   border: none;
   color: var(--color-text-2);
   cursor: pointer;
-  padding: 4px;
+  height: 24px;
+  padding: 0;
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  margin-left: auto;
+  margin-left: 6px;
   opacity: 0.6;
   transition: all 0.3s;
-  position: absolute;
-  right: 0;
-  top: 0;
 }
 
-.c6:hover {
+.c4:hover {
   opacity: 1;
   color: var(--color-text);
 }
 
-.c6:focus-visible {
+.c4:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 
-.c6 .iconfont {
+.c4 .iconfont {
   font-size: 14px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .c4 {
+  .c10 {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .c11 {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .c6 {
     transition: none;
   }
 }
@@ -152,61 +271,66 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
   <div
     data-testid="collapse-item-thought"
   >
-    <button
-      aria-controls="thinking-fold-test-thinking-block-1"
-      aria-expanded="true"
-      class="c1 thinking-fold-header"
-      data-testid="collapse-header-thought"
-      type="button"
+    <div
+      class="c1"
     >
-      <div
-        data-content="I need to think about this carefully..."
-        data-expanded="true"
-        data-is-thinking="false"
-        data-testid="mock-marquee-component"
+      <button
+        aria-controls="thinking-fold-test-thinking-block-1"
+        aria-expanded="true"
+        class="c2 thinking-fold-header"
+        data-testid="collapse-header-thought"
+        type="button"
       >
         <div
-          data-testid="thinking-time-text"
+          data-content="I need to think about this carefully..."
+          data-expanded="true"
+          data-is-thinking="false"
+          data-testid="mock-marquee-component"
         >
-          Thought for 5.0s
+          <div
+            data-testid="thinking-time-text"
+          >
+            Thought for 5.0s
+          </div>
         </div>
+        <span
+          aria-hidden="true"
+          class="c3"
+        />
+      </button>
+      <div
+        data-mouse-enter-delay="0.8"
+        data-testid="tooltip"
+        title="Copy"
+      >
+        <button
+          aria-label="Copy"
+          class="c4 message-action-button"
+        >
+          <i
+            class="iconfont icon-copy"
+          />
+        </button>
       </div>
-      <span
-        aria-hidden="true"
-        class="c2"
-      />
-    </button>
+    </div>
     <div
-      class="c3"
+      class="c5"
       data-thought-fold-frame="true"
       id="thinking-fold-test-thinking-block-1"
     >
       <div
-        class="c4"
+        class="c6"
         data-expanded="true"
         data-thought-fold-content="true"
       >
         <div
+          class="c7"
           data-testid="collapse-content-thought"
         >
           <div
-            class="c5"
-            style="font-size: 14px;"
+            class="c8 c9"
+            style="font-size: 14px; --scrollbar-thumb-color: transparent;"
           >
-            <div
-              data-mouse-enter-delay="0.8"
-              data-testid="tooltip"
-              title="Copy"
-            >
-              <button
-                aria-label="Copy"
-                class="c6 message-action-button"
-              >
-                <i
-                  class="iconfont icon-copy"
-                />
-              </button>
-            </div>
             <div
               data-block-id="test-thinking-block-1"
               data-testid="mock-markdown"
@@ -214,6 +338,14 @@ exports[`ThinkingBlock > basic rendering > should match snapshot 1`] = `
               Markdown: I need to think about this carefully...
             </div>
           </div>
+          <div
+            class="c10"
+            data-testid="thinking-edge-fade-top"
+          />
+          <div
+            class="c11"
+            data-testid="thinking-edge-fade-bottom"
+          />
         </div>
       </div>
     </div>

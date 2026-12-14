@@ -171,8 +171,8 @@ test.describe('Combined thinking UI contract — interval-driven reasoning', () 
       )
     })
 
-    // 2) collapsed half-state shows current incomplete reasoning text
-    await test.step('collapsed half-state shows incomplete reasoning', async () => {
+    // 2) collapsed half-state shows the tail of the latest reasoning text
+    await test.step('collapsed half-state shows reasoning tail', async () => {
       await page.waitForFunction(
         () => {
           const s = (window as any).store.getState()
@@ -180,21 +180,44 @@ test.describe('Combined thinking UI contract — interval-driven reasoning', () 
           const th = blocks.find((b: any) => b.type === 'thinking' && b.status === 'streaming')
           if (!th) return false
           const c = th.content || ''
-          return c.includes('Combined thinking line 1') || c.includes('Combined thinking line 2')
+          return c.includes('Combined thinking line')
         },
         undefined,
         { timeout: 10000 }
       )
-      // DOM preview must contain the incomplete line while STREAMING & collapsed
       const container = page.locator('.message-thought-container').first()
       await expect(container).toBeVisible({ timeout: 10000 })
-      // wait for at least line 1 to be rendered in collapsed preview or expanded content
+      // Store and DOM are sampled in one synchronous evaluate, so they cannot
+      // drift; a DOM tail that slightly lags the streamed chunk simply fails
+      // this poll and is rechecked on the next frame.
       await page.waitForFunction(
         () => {
           const el = document.querySelector('.message-thought-container') as HTMLElement | null
           if (!el) return false
-          const txt = el.innerText || el.textContent || ''
-          return txt.includes('Combined thinking line 1')
+          const s = (window as any).store.getState()
+          const blocks = Object.values(s.messageBlocks.entities) as any[]
+          const th = blocks.find((b: any) => b.type === 'thinking' && b.status === 'streaming')
+          if (!th) return false
+          const content = th.content || ''
+          // Preview normalization: collapse blank-line runs and trim trailing
+          // whitespace; the full streaming content is rendered unchanged at
+          // its start, so appends cannot move earlier wrap breaks. The
+          // expanded Markdown keeps its paragraph spacing.
+          const normalized = content.replace(/\n(?:[ \t]*\n)+/g, '\n').replace(/[ \t\n]+$/g, '')
+          const latest =
+            normalized
+              .split('\n')
+              .filter((line: string) => line.trim() !== '')
+              .pop() ?? ''
+          const preview = el.querySelector('[data-thinking-effect="preview"]')
+          if (!latest || !preview) return false
+          const rendered = preview.textContent || ''
+          return (
+            rendered.length > 0 &&
+            rendered === normalized &&
+            !/\n(?:[ \t]*\n)/.test(rendered) &&
+            rendered.endsWith(latest)
+          )
         },
         undefined,
         { timeout: 10000 }

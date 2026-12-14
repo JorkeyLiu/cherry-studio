@@ -204,6 +204,12 @@ describe('ThinkingBlock', () => {
       rerender(<ThinkingBlock block={completedBlock} />)
 
       expect(getCopyButton()).toBeInTheDocument()
+      // The copy action is header chrome: sibling of the fold header, not an
+      // absolutely positioned overlay on the first line of the body.
+      const tooltip = screen.getByTestId('tooltip')
+      const header = screen.getByTestId('collapse-header-thought')
+      expect(getCopyButton()?.parentElement).toBe(tooltip)
+      expect(tooltip.previousElementSibling).toBe(header)
     })
 
     it('should match snapshot', () => {
@@ -236,6 +242,28 @@ describe('ThinkingBlock', () => {
 
       const activeTimeText = getThinkingTimeText()
       expect(activeTimeText).toHaveTextContent('Thinking...')
+    })
+
+    it('should keep the template separator space for English but not fullwidth brackets', () => {
+      const renderWithLabel = (label: string) => {
+        mockUseTranslation.mockReturnValue({
+          t: (key: string) => {
+            if (key === 'chat.deeply_thought') return label
+            if (key === 'message.copied') return 'Copied!'
+            if (key === 'message.copy.failed') return 'Copy failed'
+            if (key === 'common.copy') return 'Copy'
+            return key
+          }
+        })
+        return renderThinkingBlock(createThinkingBlock({ thinking_millsec: 200, status: MessageBlockStatus.SUCCESS }))
+      }
+
+      const en = renderWithLabel('Deeply thought (0.2 seconds)')
+      expect(getThinkingTimeText().textContent).toBe('Deeply thought (0.2 seconds)')
+      en.unmount()
+
+      renderWithLabel('思考中（用时 0.2 秒）')
+      expect(getThinkingTimeText().textContent).toBe('思考中（用时 0.2 秒）')
     })
 
     it('should handle extreme thinking times correctly', () => {

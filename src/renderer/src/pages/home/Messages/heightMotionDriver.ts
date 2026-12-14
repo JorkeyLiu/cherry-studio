@@ -130,27 +130,42 @@ const resolveScheduler = (override?: HeightMotionScheduler): HeightMotionSchedul
 }
 
 /**
- * Drive `target`'s inline height from `fromPx` to `toPx`, settling the
- * existing layout keeper synchronously after every write.
- *
- * Degenerate inputs settle immediately with no frames: a null target, a
- * non-finite endpoint, or `fromPx === toPx` resolves `finished` right away
- * (writing the endpoint + one settlement when there is a target to settle).
+ * Interruptible numeric tween over the single shared frame clock. `apply`
+ * receives every written value; the first write is synchronous, in the
+ * caller's pre-paint pass. Retarget by cancelling the returned handle and
+ * starting a new motion from the live value — this is the one controller both
+ * owned frame heights (`runHeightMotion`) and the collapsed thinking preview's
+ * scrollTop bottom-follow use, so neither layer re-implements the easing,
+ * duration or frame loop.
  */
-export function runHeightMotion(
-  target: HTMLElement | null,
-  fromPx: number,
-  toPx: number,
-  options: HeightMotionOptions = {}
+export interface NumericMotionOptions {
+  /** Motion window; defaults to {@link DEFAULT_HEIGHT_MOTION_MS}. */
+  durationMs?: number
+  /** Progress curve; defaults to {@link heightSpaceEasing}. */
+  easing?: (progress: number) => number
+  /** Frame clock; defaults to the global rAF pair. */
+  scheduler?: HeightMotionScheduler
+}
+
+export function runNumericMotion(
+  from: number,
+  to: number,
+  apply: (value: number) => void,
+  options: NumericMotionOptions = {}
 ): HeightMotionHandle {
-  const settle = (): void => {
-    try {
-      options.onSettledLayout?.()
-    } catch {}
+  if (!Number.isFinite(from) || !Number.isFinite(to)) {
+    return { finished: Promise.resolve(), cancel: () => undefined }
   }
-  const write = (element: HTMLElement, heightPx: number): void => {
-    element.style.height = `${heightPx}px`
-    settle()
+  if (from === to) {
+    apply(to)
+    return { finished: Promise.resolve(), cancel: () => undefined }
+  }
+  const scheduler = resolveScheduler(options.scheduler)
+  const durationMs = options.durationMs ?? DEFAULT_HEIGHT_MOTION_MS
+  const easing = options.easing ?? heightSpaceEasing
+  if (!scheduler || !Number.isFinite(durationMs) || durationMs <= 0) {
+    apply(to)
+    return { finished: Promise.resolve(), cancel: () => undefined }
   }
   let frame: number | null = null
   let finishedResolve: (() => void) | null = null
@@ -162,21 +177,6 @@ export function runHeightMotion(
     finishedResolve = null
     frame = null
     if (resolve) resolve()
-  }
-  if (!target || !Number.isFinite(fromPx) || !Number.isFinite(toPx)) {
-    return { finished: Promise.resolve(), cancel: () => undefined }
-  }
-  if (fromPx === toPx) {
-    write(target, toPx)
-    return { finished: Promise.resolve(), cancel: () => undefined }
-  }
-  const element = target
-  const scheduler = resolveScheduler(options.scheduler)
-  const durationMs = options.durationMs ?? DEFAULT_HEIGHT_MOTION_MS
-  const easing = options.easing ?? heightSpaceEasing
-  if (!scheduler || !Number.isFinite(durationMs) || durationMs <= 0) {
-    write(element, toPx)
-    return { finished: Promise.resolve(), cancel: () => undefined }
   }
   const handle: HeightMotionHandle = {
     finished,
@@ -198,7 +198,7 @@ export function runHeightMotion(
     const elapsed = now - start
     const progress = elapsed >= durationMs ? 1 : elapsed <= 0 ? 0 : elapsed / durationMs
     if (progress >= 1) {
-      write(element, toPx)
+      apply(to)
       finish()
       return
     }
@@ -207,26 +207,60 @@ export function runHeightMotion(
       eased = easing(progress)
     } catch {}
     if (!Number.isFinite(eased)) eased = progress
-    write(element, fromPx + (toPx - fromPx) * eased)
+    apply(from + (to - from) * eased)
     try {
       frame = scheduler.requestFrame(step)
     } catch {
       frame = null
       if (finishedResolve !== null) {
-        write(element, toPx)
+        apply(to)
         finish()
       }
     }
   }
   // First write commits synchronously in the caller's pre-paint pass: the
-  // box leaves from exactly the measured live height, never from an endpoint.
-  write(element, fromPx)
+  // value leaves from exactly the observed live value, never from an endpoint.
+  apply(from)
   try {
     frame = scheduler.requestFrame(step)
   } catch {
     frame = null
-    write(element, toPx)
+    apply(to)
     finish()
   }
   return handle
+}
+
+/**
+ * Drive `target`'s inline height from `fromPx` to `toPx`, settling the
+ * existing layout keeper synchronously after every write.
+ *
+ * Degenerate inputs settle immediately with no frames: a null target, a
+ * non-finite endpoint, or `fromPx === toPx` resolves `finished` right away
+ * (writing the endpoint + one settlement when there is a target to settle).
+ */
+export function runHeightMotion(
+  target: HTMLElement | null,
+  fromPx: number,
+  toPx: number,
+  options: HeightMotionOptions = {}
+): HeightMotionHandle {
+  if (!target || !Number.isFinite(fromPx) || !Number.isFinite(toPx)) {
+    return { finished: Promise.resolve(), cancel: () => undefined }
+  }
+  const element = target
+  const settle = (): void => {
+    try {
+      options.onSettledLayout?.()
+    } catch {}
+  }
+  const apply = (heightPx: number): void => {
+    element.style.height = `${heightPx}px`
+    settle()
+  }
+  return runNumericMotion(fromPx, toPx, apply, {
+    durationMs: options.durationMs,
+    easing: options.easing,
+    scheduler: options.scheduler
+  })
 }
