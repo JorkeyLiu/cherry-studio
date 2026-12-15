@@ -67,22 +67,31 @@ describe('useInputbarIsland text-selection gesture protection', () => {
       for (const cb of pending) cb(0)
     })
   }
-  function renderIsland(focusTextarea: ReturnType<typeof vi.fn>, options: { ready?: boolean } = {}) {
+  function renderIsland(
+    focusTextarea: ReturnType<typeof vi.fn>,
+    options: { ready?: boolean; expanded?: boolean } = {}
+  ) {
     const island = document.createElement('div')
     document.body.appendChild(island)
     const islandRef = { current: island }
     const capsuleRef = { current: null }
     const hook = renderHook(
-      ({ ready = options.ready ?? false }: { ready?: boolean }) =>
+      ({
+        ready = options.ready ?? false,
+        expanded = options.expanded ?? false
+      }: {
+        ready?: boolean
+        expanded?: boolean
+      }) =>
         useInputbarIsland({
-          expanded: false,
+          expanded,
           focusPreparationReady: ready,
           focusTextarea,
           resizeTextArea: vi.fn(),
           islandRef,
           capsuleRef
         }),
-      { initialProps: { ready: options.ready ?? false } }
+      { initialProps: { ready: options.ready ?? false, expanded: options.expanded ?? false } }
     )
     return { ...hook, island }
   }
@@ -217,7 +226,7 @@ describe('useInputbarIsland text-selection gesture protection', () => {
     const focusTextarea = vi.fn()
     const { rerender } = renderIsland(focusTextarea)
 
-    rerender({ ready: true })
+    rerender({ ready: true, expanded: false })
     expect(focusTextarea).toHaveBeenCalledTimes(1)
   })
 
@@ -248,5 +257,112 @@ describe('useInputbarIsland text-selection gesture protection', () => {
     })
     flushFrames()
     expect(focusTextarea, 'an unidentified press is not a gesture lifetime').toHaveBeenCalledTimes(1)
+  })
+  function selectMessageText() {
+    const text = document.createElement('span')
+    text.textContent = 'selected message text'
+    document.body.appendChild(text)
+    const range = document.createRange()
+    range.setStart(text.firstChild!, 0)
+    range.setEnd(text.firstChild!, 8)
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    return selection
+  }
+
+  function blankElement() {
+    const blank = document.createElement('div')
+    document.body.appendChild(blank)
+    return blank
+  }
+
+  it('dismisses a pre-existing selection left untouched by a blank-canvas release and prepares focus', () => {
+    const focusTextarea = vi.fn()
+    renderIsland(focusTextarea)
+    const selection = selectMessageText()
+    const blank = blankElement()
+    act(() => {
+      blank.dispatchEvent(pointerEvent('pointerdown'))
+    })
+    act(() => {
+      blank.dispatchEvent(pointerEvent('pointerup'))
+    })
+    flushFrames()
+    expect(selection.isCollapsed || selection.rangeCount === 0, 'blank release clears the stale selection').toBe(true)
+    expect(focusTextarea, 'preparation proceeds once the stale selection is gone').toHaveBeenCalled()
+  })
+
+  it('preserves a selection built during the press on a blank-canvas release', () => {
+    const focusTextarea = vi.fn()
+    renderIsland(focusTextarea)
+    const blank = blankElement()
+    act(() => {
+      blank.dispatchEvent(pointerEvent('pointerdown'))
+    })
+    const selection = selectMessageText()
+    act(() => {
+      blank.dispatchEvent(pointerEvent('pointerup'))
+    })
+    flushFrames()
+    expect(selection.rangeCount, 'a selection this press built is kept').toBe(1)
+    expect(selection.isCollapsed).toBe(false)
+    expect(focusTextarea).not.toHaveBeenCalled()
+  })
+
+  it('does not dismiss an untouched selection when the release lands on selectable text', () => {
+    const focusTextarea = vi.fn()
+    renderIsland(focusTextarea)
+    const selection = selectMessageText()
+    const textEl = document.createElement('div')
+    textEl.style.userSelect = 'text'
+    document.body.appendChild(textEl)
+    act(() => {
+      textEl.dispatchEvent(pointerEvent('pointerdown'))
+    })
+    act(() => {
+      textEl.dispatchEvent(pointerEvent('pointerup'))
+    })
+    flushFrames()
+    expect(selection.isCollapsed, 'a text release leaves the range to the native path').toBe(false)
+    expect(focusTextarea).not.toHaveBeenCalled()
+  })
+
+  it('does not dismiss a pre-existing selection on pointercancel', () => {
+    const focusTextarea = vi.fn()
+    renderIsland(focusTextarea)
+    const selection = selectMessageText()
+    const blank = blankElement()
+    act(() => {
+      blank.dispatchEvent(pointerEvent('pointerdown'))
+    })
+    act(() => {
+      blank.dispatchEvent(pointerEvent('pointercancel'))
+    })
+    flushFrames()
+    expect(selection.isCollapsed, 'a cancel is not a click-away dismissal').toBe(false)
+    expect(focusTextarea).not.toHaveBeenCalled()
+  })
+  it('clears an untouched selection on a blank release that started expanded and collapsed on press', () => {
+    const focusTextarea = vi.fn()
+    const { rerender } = renderIsland(focusTextarea, { expanded: true })
+    const selection = selectMessageText()
+    const blank = blankElement()
+    // Outside press while expanded: the island collapse path runs, and the
+    // parent applies the collapsed state before the matching release (the
+    // real sequence between pointerdown and pointerup).
+    act(() => {
+      blank.dispatchEvent(pointerEvent('pointerdown'))
+    })
+    rerender({ ready: false, expanded: false })
+    act(() => {
+      blank.dispatchEvent(pointerEvent('pointerup'))
+    })
+    flushFrames()
+    expect(
+      selection.isCollapsed || selection.rangeCount === 0,
+      'expanded-start blank release clears the stale selection'
+    ).toBe(true)
+    expect(focusTextarea, 'preparation proceeds once collapsed with no selection').toHaveBeenCalled()
   })
 })

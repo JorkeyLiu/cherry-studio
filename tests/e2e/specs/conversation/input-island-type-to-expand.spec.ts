@@ -693,11 +693,6 @@ test.describe('Input island collapsed editing surface', () => {
     await collapseIsland(page)
     await expect.poll(async () => (await readEditor(page)).activeIsTextarea, { timeout: 5000 }).toBe(true)
 
-    const clearSelection = () =>
-      page.evaluate(() => {
-        window.getSelection()?.removeAllRanges()
-      })
-
     /** Press, (optionally pause), drag across one line, release. */
     const dragAcross = async (line: DragLine, mode: 'slow' | 'direct') => {
       await page.mouse.move(line.startX, line.y)
@@ -744,15 +739,35 @@ test.describe('Input island collapsed editing surface', () => {
         expect(afterRelease.activeIsTextarea, `${round}: the composer must not own focus`).toBe(false)
         await expect(island).toHaveClass(/is-collapsed/)
 
-        // The scenario's claim ends at the release edge. Collapsing a document
-        // selection on a press is the central focus policy's own native
-        // behavior, not this scenario's subject, so the round reset is explicit.
-        await clearSelection()
-        await expect.poll(async () => (await readSelection(page)).length, { timeout: 3000 }).toBe(0)
-
-        // With no selection and no other owner, a plain empty-canvas press still
-        // re-prepares the collapsed editing surface for native input.
-        await page.locator('#chat-main').click({ position: { x: 5, y: 5 } })
+        // The real click-away: a genuine blank point below the last message
+        // inside #messages. The browser does not collapse the range for a
+        // press on that non-selectable canvas, so the release must dismiss
+        // the untouched selection itself and re-prepare the editing surface.
+        // No manual range clearing: the tested step is the whole sequence.
+        const blankPoint = await page.evaluate(() => {
+          const host = document.querySelector('#messages')
+          const messagesEl = [...document.querySelectorAll('[data-message-id]')]
+          if (!host || messagesEl.length === 0) return null
+          const hostRect = host.getBoundingClientRect()
+          const lastBottom = Math.max(...messagesEl.map((el) => el.getBoundingClientRect().bottom))
+          for (let y = Math.ceil(lastBottom + 8); y < hostRect.bottom - 4; y += 4) {
+            for (let x = Math.floor(hostRect.left + 16); x < hostRect.right - 16; x += 16) {
+              const hit = document.elementFromPoint(x, y)
+              if (
+                hit &&
+                host.contains(hit) &&
+                !hit.closest('[data-message-id]') &&
+                !hit.closest('textarea, button, input, select, a[href], [role="button"]')
+              ) {
+                return { x, y }
+              }
+            }
+          }
+          return null
+        })
+        expect(blankPoint, 'a blank point below the last message must exist').not.toBeNull()
+        await page.mouse.click(blankPoint!.x, blankPoint!.y)
+        await expect.poll(async () => (await readSelection(page)).length, { timeout: 5000 }).toBe(0)
         await expect.poll(async () => (await readEditor(page)).activeIsTextarea, { timeout: 5000 }).toBe(true)
       }
     }

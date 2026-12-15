@@ -1,4 +1,4 @@
-import { isMessageSelectionRoot } from '@renderer/utils/messageSelectionFocus'
+import { isMessageSelectionRoot, MESSAGE_SELECTION_ROOT_ATTRIBUTE } from '@renderer/utils/messageSelectionFocus'
 import { hasVisibleOverlay } from '@renderer/utils/overlayVisibility'
 import {
   INPUTBAR_ISLAND_ESCAPE_RESERVED,
@@ -42,6 +42,18 @@ function hasContentSearch(): boolean {
 function hasOutsideSelection(): boolean {
   const selection = window.getSelection?.()
   return Boolean(selection && selection.rangeCount > 0 && !selection.isCollapsed)
+}
+
+// The nearest explicit `user-select` on the way up decides whether a press
+// landed on selectable text: `text` opts back in, `none` (the global canvas
+// default) does not.
+function isSelectableTextElement(el: Element): boolean {
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    const value = window.getComputedStyle(node).userSelect
+    if (value === 'text') return true
+    if (value === 'none') return false
+  }
+  return false
 }
 
 export interface UseInputbarIslandOptions {
@@ -119,6 +131,19 @@ export function useInputbarIsland({
   // own editing surface still focuses it natively and never routes through
   // preparation.
   const primaryPressPointerIdRef = useRef<number | null>(null)
+
+  // The document selection as it stood when the live press landed. It is the
+  // baseline that separates a selection this press is *building* (it changed)
+  // from one that merely *pre-dates* it (it is identical): only the latter may
+  // be dismissed by a blank-canvas release (see the release path below).
+  const pressStartSelectionRef = useRef<{
+    anchorNode: Node | null
+    anchorOffset: number
+    focusNode: Node | null
+    focusOffset: number
+    collapsed: boolean
+    rangeCount: number
+  } | null>(null)
 
   // Focus preparation, never focus stealing: the collapsed island's real
   // textarea is the editing surface, so it may take focus only when nothing
@@ -247,10 +272,27 @@ export function useInputbarIsland({
       if (typeof event.pointerId !== 'number') return
       if (primaryPressPointerIdRef.current !== null) return
       primaryPressPointerIdRef.current = event.pointerId
+      // Baseline for the release decision: a selection this press builds will
+      // differ from this snapshot; one that merely pre-dates it will not.
+      const selection = window.getSelection?.()
+      pressStartSelectionRef.current = selection
+        ? {
+            anchorNode: selection.anchorNode,
+            anchorOffset: selection.anchorOffset,
+            focusNode: selection.focusNode,
+            focusOffset: selection.focusOffset,
+            collapsed: selection.isCollapsed,
+            rangeCount: selection.rangeCount
+          }
+        : null
     }
     const handleRelease = (event: PointerEvent) => {
       if (primaryPressPointerIdRef.current !== event.pointerId) return
       primaryPressPointerIdRef.current = null
+      // The snapshot deliberately survives this listener: the document-level
+      // release handler below consumes it next (window capture runs first),
+      // and every other end of the press (blur/hidden/unmount) clears it via
+      // `clearPress`.
     }
     // A swallowed release must never leave preparation permanently disabled:
     // losing WINDOW focus (Cmd+Tab, a modal OS surface) or the document going
@@ -261,6 +303,7 @@ export function useInputbarIsland({
     // to the reading canvas). Those are what the gesture does, not its end.
     const clearPress = () => {
       primaryPressPointerIdRef.current = null
+      pressStartSelectionRef.current = null
     }
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') clearPress()
@@ -415,9 +458,48 @@ export function useInputbarIsland({
       requestAnimationFrame(() => {
         pointerDownInsideRef.current = false
       })
+      // Consume the press baseline before any early return, so a stale
+      // snapshot can never be read by a later, unrelated release.
+      const snapshot = pressStartSelectionRef.current
+      pressStartSelectionRef.current = null
       if (isExpandedRef.current) return
       const target = event.target instanceof Element ? event.target : null
       if (target?.closest(POINTER_OWNED_CONTROL_SELECTOR)) return
+      // Dismiss a pre-existing selection this press left untouched on blank
+      // canvas. Only a real release dismisses: a cancel is not a click-away.
+      // The island's own surfaces are never blank-canvas releases.
+      if (
+        event.type === 'pointerup' &&
+        target &&
+        snapshot &&
+        !snapshot.collapsed &&
+        snapshot.rangeCount > 0 &&
+        !islandRef.current?.contains(target) &&
+        !target.closest(INTERACTIVE_OVERLAY_SELECTOR) &&
+        !target.closest(CONTENT_SEARCH_SELECTOR) &&
+        !target.closest(EDIT_MODE_ACTION_BAR_SELECTOR) &&
+        !isMessageSelectionRoot(target.closest(`[${MESSAGE_SELECTION_ROOT_ATTRIBUTE}="true"]`)) &&
+        !isSelectableTextElement(target)
+      ) {
+        const selection = window.getSelection?.()
+        if (
+          selection &&
+          selection.rangeCount > 0 &&
+          !selection.isCollapsed &&
+          selection.anchorNode === snapshot.anchorNode &&
+          selection.anchorOffset === snapshot.anchorOffset &&
+          selection.focusNode === snapshot.focusNode &&
+          selection.focusOffset === snapshot.focusOffset
+        ) {
+          // The browser does not collapse a range for a mousedown on a
+          // non-selectable, non-focusable canvas, so the pre-existing range
+          // would block preparation forever. This press neither built nor
+          // touched it, so dismissing it here is the click-away the native
+          // path omitted; the preparation below and on the following
+          // focus-release frame then proceeds as if no selection existed.
+          selection.removeAllRanges()
+        }
+      }
       prepareEditingFocus()
     }
 
