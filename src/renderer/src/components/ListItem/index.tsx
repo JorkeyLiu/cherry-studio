@@ -59,7 +59,7 @@ const ListItemContainer = styled.div`
 
   &.active {
     background-color: var(--color-list-item);
-    box-shadow: var(--list-item-active-shadow);
+    box-shadow: var(--list-item-active-shadow-plain);
   }
 `
 

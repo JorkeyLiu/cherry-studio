@@ -120,9 +120,11 @@
   --glass-shadow-popover-focus: 0 10px 28px rgba(0, 0, 0, 0.26), 0 2px 6px rgba(0, 0, 0, 0.14);
 
   --list-item-border-radius: 10px;
-  /* Canonical list-item active elevation (Topics standard): inset highlight
-     plus a hairline drop, shared by every converged list row. */
-  --list-item-active-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  /* List-item active shadow tiers: elevated keeps the Topics inset highlight
+     plus hairline drop; plain is the highlight-free tier for every other
+     converged list row. Fill colors stay on the shared list-item pair. */
+  --list-item-active-shadow-elevated: inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --list-item-active-shadow-plain: none;
 
   --color-status-success: green;
   --color-status-error: var(--color-error);
@@ -210,8 +212,10 @@
   --settings-control-bg: color-mix(in srgb, var(--color-text-1) 5%, transparent);
   --settings-control-bg-hover: color-mix(in srgb, var(--color-text-1) 8%, transparent);
   --settings-control-bg-active: color-mix(in srgb, var(--color-text-1) 11%, transparent);
-  /* Canonical list-item active elevation (Topics standard), light variant. */
-  --list-item-active-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.05), 0 1px 2px 0 rgba(0, 0, 0, 0.04);
+  /* List-item active shadow tiers, light variant: elevated is the Topics
+     tier; plain stays highlight-free in both themes. */
+  --list-item-active-shadow-elevated: inset 0 0 0 0.5px rgba(0, 0, 0, 0.05), 0 1px 2px 0 rgba(0, 0, 0, 0.04);
+  --list-item-active-shadow-plain: none;
 
   --color-highlight: initial;
   --color-background-highlight: rgba(255, 255, 0, 0.5);

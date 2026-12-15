@@ -451,7 +451,7 @@ const MenuItem = styled.li`
   }
   &.active {
     background: var(--color-list-item);
-    box-shadow: var(--list-item-active-shadow);
+    box-shadow: var(--list-item-active-shadow-plain);
     color: var(--color-text-1);
     svg {
       color: var(--color-text-1);
@@ -559,7 +559,7 @@ const BranchSubItem = styled.div`
 
   &.active {
     background: var(--color-list-item);
-    box-shadow: var(--list-item-active-shadow);
+    box-shadow: var(--list-item-active-shadow-plain);
     color: var(--color-text-1);
   }
 `

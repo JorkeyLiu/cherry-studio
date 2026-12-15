@@ -428,7 +428,7 @@ const Row = styled.div<{ $selected: boolean; $showDivider: boolean }>`
   padding: 0 16px;
   border-radius: var(--list-item-border-radius);
   background-color: ${(props) => (props.$selected ? 'var(--color-list-item)' : 'transparent')};
-  box-shadow: ${(props) => (props.$selected ? 'var(--list-item-active-shadow)' : 'none')};
+  box-shadow: ${(props) => (props.$selected ? 'var(--list-item-active-shadow-plain)' : 'none')};
   /* Short settle only: instant state flip read as a flash; keep sweep <=150ms. */
   transition: background-color 0.15s ease;
 
@@ -585,7 +585,7 @@ const TileWrapper = styled.div<{ $selected: boolean }>`
   overflow: hidden;
   border: 1px solid var(--surface-rim);
   background-color: ${(props) => (props.$selected ? 'var(--color-list-item)' : 'var(--surface-group-bg)')};
-  box-shadow: ${(props) => (props.$selected ? 'var(--list-item-active-shadow)' : 'none')};
+  box-shadow: ${(props) => (props.$selected ? 'var(--list-item-active-shadow-plain)' : 'none')};
   /* Same short settle as list rows so select/deselect never sweeps. */
   transition: background-color 0.15s ease;
   height: ${GRID_ROW_HEIGHT}px;

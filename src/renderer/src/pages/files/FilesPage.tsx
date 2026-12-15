@@ -287,7 +287,7 @@ const CategoryButton = styled(Button)<{ active?: boolean }>`
   border: none;
   box-shadow: none;
   background-color: ${(props) => (props.active ? 'var(--color-list-item)' : 'transparent')};
-  box-shadow: ${(props) => (props.active ? 'var(--list-item-active-shadow)' : 'none')};
+  box-shadow: ${(props) => (props.active ? 'var(--list-item-active-shadow-plain)' : 'none')};
   color: ${(props) => (props.active ? 'var(--color-text-1)' : 'var(--color-text-2)')};
 
   &&.ant-btn:hover {
@@ -309,7 +309,7 @@ const ViewButton = styled(Button)<{ active?: boolean }>`
   border: none;
   box-shadow: none;
   background-color: ${(props) => (props.active ? 'var(--color-list-item)' : 'transparent')};
-  box-shadow: ${(props) => (props.active ? 'var(--list-item-active-shadow)' : 'none')};
+  box-shadow: ${(props) => (props.active ? 'var(--list-item-active-shadow-plain)' : 'none')};
   color: ${(props) => (props.active ? 'var(--color-text-1)' : 'var(--color-text-2)')};
 
   &&.ant-btn:hover {

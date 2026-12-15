@@ -555,7 +555,7 @@ const ConnectionOption = styled.div<{ $current?: boolean; $active?: boolean }>`
   /* The current connection is the one soft pill; the keyboard/hover active
      row is a lighter tonal fill, so selection never reads as a solid block. */
   background: ${(props) => (props.$current ? 'var(--color-list-item)' : props.$active ? 'var(--color-list-item-hover)' : 'transparent')};
-  box-shadow: ${(props) => (props.$current ? 'var(--list-item-active-shadow)' : 'none')};
+  box-shadow: ${(props) => (props.$current ? 'var(--list-item-active-shadow-plain)' : 'none')};
 
   &:hover {
     background: ${(props) => (props.$current ? 'var(--color-list-item)' : 'var(--color-list-item-hover)')};

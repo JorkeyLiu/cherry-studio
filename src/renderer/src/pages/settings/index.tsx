@@ -236,7 +236,7 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
   && .ant-segmented-item-selected {
     background: var(--color-list-item);
     color: var(--color-text-1);
-    box-shadow: var(--list-item-active-shadow);
+    box-shadow: var(--list-item-active-shadow-plain);
   }
   && .ant-radio-button-wrapper {
     background: var(--sidebar-background);
@@ -251,7 +251,7 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
   && .ant-radio-button-wrapper-checked,
   && .ant-radio-button-wrapper-checked:hover {
     background: var(--color-list-item);
-    box-shadow: var(--list-item-active-shadow);
+    box-shadow: var(--list-item-active-shadow-plain);
     color: var(--color-text-1);
   }
 

@@ -219,7 +219,7 @@ const SourceSegmented = styled(Segmented)`
   .ant-segmented-item-selected {
     background: var(--color-list-item);
     color: var(--color-text-1);
-    box-shadow: var(--list-item-active-shadow);
+    box-shadow: var(--list-item-active-shadow-plain);
   }
 `
 

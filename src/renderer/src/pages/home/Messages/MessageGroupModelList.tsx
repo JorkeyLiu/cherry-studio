@@ -186,7 +186,7 @@ const SegmentedItem = styled.div<{ $isSelected: boolean }>`
   border-radius: 999px;
   border: 0.5px solid ${({ $isSelected }) => ($isSelected ? 'var(--color-border-soft)' : 'transparent')};
   background: ${({ $isSelected }) => ($isSelected ? 'var(--color-list-item)' : 'transparent')};
-  box-shadow: ${({ $isSelected }) => ($isSelected ? 'var(--list-item-active-shadow)' : 'none')};
+  box-shadow: ${({ $isSelected }) => ($isSelected ? 'var(--list-item-active-shadow-plain)' : 'none')};
   color: ${({ $isSelected }) => ($isSelected ? 'var(--color-text-1)' : 'var(--color-text-3)')};
   transition:
     background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
