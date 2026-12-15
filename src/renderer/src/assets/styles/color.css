@@ -80,12 +80,18 @@
   --modal-background: var(--surface-dialog-bg);
   --surface-group-bg: rgba(255, 255, 255, 0.035);
 
-  /* Settings is an app page: form controls are tonal surfaces derived from the
-     neutral text token (5% fill, one step darker on hover/focus), never
-     stroked boxes. */
-  --settings-control-bg: color-mix(in srgb, var(--color-text-1) 7%, transparent);
-  --settings-control-bg-hover: color-mix(in srgb, var(--color-text-1) 10%, transparent);
-  --settings-control-bg-active: color-mix(in srgb, var(--color-text-1) 13%, transparent);
+  /* Bright-face controls (settings-scope buttons/selector-pill; modal field
+     interiors use the --settings-input-* tokens below): rest sits one ramp
+     step above the dialog/panel surfaces (#212121 / ~#282828); hover/active
+     step up toward white. Border is --surface-rim, focus --color-primary. */
+  --settings-control-bg: var(--surface-gray-3);
+  --settings-control-bg-hover: color-mix(in srgb, var(--surface-gray-3) 90%, var(--color-white) 10%);
+  --settings-control-bg-active: color-mix(in srgb, var(--surface-gray-3) 84%, var(--color-white) 16%);
+  /* Inset field faces (input/select interiors): restored pre-convergence
+     tonal steps, darker than the bright button face above. */
+  --settings-input-bg: color-mix(in srgb, var(--color-text-1) 7%, transparent);
+  --settings-input-bg-hover: color-mix(in srgb, var(--color-text-1) 10%, transparent);
+  --settings-input-bg-active: color-mix(in srgb, var(--color-text-1) 13%, transparent);
 
   --color-highlight: rgba(0, 0, 0, 1);
   --color-background-highlight: rgba(255, 255, 0, 0.9);
@@ -206,12 +212,16 @@
   --modal-background: var(--surface-dialog-bg);
   --surface-group-bg: rgba(0, 0, 0, 0.025);
 
-  /* Settings is an app page: form controls are tonal surfaces derived from the
-     neutral text token (5% fill, one step darker on hover/focus), never
-     stroked boxes. */
-  --settings-control-bg: color-mix(in srgb, var(--color-text-1) 5%, transparent);
-  --settings-control-bg-hover: color-mix(in srgb, var(--color-text-1) 8%, transparent);
-  --settings-control-bg-active: color-mix(in srgb, var(--color-text-1) 11%, transparent);
+  /* Bright-face controls: rest is the brightest ramp step (#ffffff, above
+     the panel's ~#f9f9f9 group fill); hover/active step one/two stops down
+     the same ramp direction. Same token names as the dark block. */
+  --settings-control-bg: var(--surface-gray-2);
+  --settings-control-bg-hover: color-mix(in srgb, var(--surface-gray-2) 94%, var(--color-black) 6%);
+  --settings-control-bg-active: color-mix(in srgb, var(--surface-gray-2) 90%, var(--color-black) 10%);
+  /* Inset field faces: restored pre-convergence tonal steps (see dark block). */
+  --settings-input-bg: color-mix(in srgb, var(--color-text-1) 5%, transparent);
+  --settings-input-bg-hover: color-mix(in srgb, var(--color-text-1) 8%, transparent);
+  --settings-input-bg-active: color-mix(in srgb, var(--color-text-1) 11%, transparent);
   /* List-item active shadow tiers, light variant: elevated is the Topics
      tier; plain stays highlight-free in both themes. */
   --list-item-active-shadow-elevated: inset 0 0 0 0.5px rgba(0, 0, 0, 0.05), 0 1px 2px 0 rgba(0, 0, 0, 0.04);

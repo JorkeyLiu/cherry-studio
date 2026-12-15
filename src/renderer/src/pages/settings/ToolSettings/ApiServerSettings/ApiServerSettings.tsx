@@ -322,7 +322,7 @@ const StyledInputNumber = styled(InputNumber)`
     min-height: 32px;
     border-radius: var(--surface-radius-sm);
     border-color: transparent;
-    background: var(--settings-control-bg);
+    background: var(--settings-input-bg);
     box-shadow: none;
     margin-right: 8px;
   }
@@ -381,7 +381,7 @@ const StyledInput = styled(Input)`
     min-height: 32px;
     border-radius: var(--surface-radius-sm);
     border-color: transparent;
-    background: var(--settings-control-bg);
+    background: var(--settings-input-bg);
     box-shadow: none;
   }
 `

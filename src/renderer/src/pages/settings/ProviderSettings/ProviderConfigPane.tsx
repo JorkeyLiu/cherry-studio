@@ -304,6 +304,7 @@ const ProviderConfigPane: FC<Props> = ({ providerId }) => {
           <Tooltip title={t('settings.provider.api.key.list.open')} mouseEnterDelay={0.5}>
             <Button
               type="text"
+              className="settings-icon-btn"
               onClick={openApiKeyList}
               icon={<Settings2 size={16} />}
               aria-label={t('settings.provider.api.key.list.open')}
@@ -339,7 +340,9 @@ const ProviderConfigPane: FC<Props> = ({ providerId }) => {
         </SettingHelpTextRow>
       </>
       <>
-        <SettingSubtitle style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        {/* marginTop 1 + preceding help row's 12px bottom padding = 13px gap, same as label→input (8px label margin + 5px input margin) */}
+        <SettingSubtitle
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 1 }}>
           <div className="flex items-center gap-1">
             <Tooltip title={hostSelectorTooltip} mouseEnterDelay={0.3}>
               <div>
@@ -356,7 +359,12 @@ const ProviderConfigPane: FC<Props> = ({ providerId }) => {
             <HelpTooltip title={t('settings.provider.api.url.tip')}></HelpTooltip>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <Button type="text" onClick={() => CustomHeaderPopup.show({ provider })} icon={<Settings2 size={16} />} />
+            <Button
+              type="text"
+              className="settings-icon-btn"
+              onClick={() => CustomHeaderPopup.show({ provider })}
+              icon={<Settings2 size={16} />}
+            />
           </div>
         </SettingSubtitle>
         {activeHostField === 'apiHost' && (
@@ -369,7 +377,10 @@ const ProviderConfigPane: FC<Props> = ({ providerId }) => {
                 onBlur={onUpdateApiHost}
               />
             </Space.Compact>
-            <SettingHelpTextRow style={{ justifyContent: 'space-between' }}>
+            {/* paddingTop separates the preview line from the host box by the
+                pane's 4px vertical rhythm (the anthropic preview row's gap);
+                the shared help row otherwise sits flush under the input. */}
+            <SettingHelpTextRow style={{ justifyContent: 'space-between', paddingTop: 4 }}>
               <SettingHelpText
                 style={{
                   marginLeft: 6,
@@ -393,7 +404,8 @@ const ProviderConfigPane: FC<Props> = ({ providerId }) => {
                 onBlur={onUpdateAnthropicHost}
               />
             </Space.Compact>
-            <SettingHelpTextRow style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+            <SettingHelpTextRow
+              style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px', paddingTop: 4 }}>
               <SettingHelpText style={{ marginLeft: 6, whiteSpace: 'break-spaces', wordBreak: 'break-all' }}>
                 {t('settings.provider.anthropic_api_host_preview', {
                   url: anthropicHostPreview || '—'
@@ -410,6 +422,11 @@ const ProviderConfigPane: FC<Props> = ({ providerId }) => {
 const ConfigBody = styled.div`
   display: flex;
   flex-direction: column;
+  /* Never shrink below content height: as a flex item of the column pane this
+     panel sits above the model list, and flex-shrink with overflow:hidden
+     (automatic minimum size 0) let a tall model list crush the panel to its
+     2px rims, clipping the key/host controls out of paint entirely. */
+  flex: none;
   width: 100%;
   min-width: 0;
   /* Full frame: the pane spacing above (ProviderSetting) keeps the top rim
@@ -429,23 +446,30 @@ const ConfigBody = styled.div`
     padding-bottom: 12px;
   }
 
-  /* Compact API-key and host groups read as one tonal surface, not a row of
-     separately stroked boxes joined by hard borders. */
+  /* Compact segments take their tier faces from ant.css (inset inputs) and
+     the settings scope (bright buttons, seams, outer corners); only the
+     joined container clipping stays local. */
   && .ant-space-compact {
     overflow: hidden;
-    border-radius: var(--surface-radius-sm);
+    border-radius: var(--surface-radius-md);
   }
 
-  && .ant-space-compact > .ant-input,
-  && .ant-space-compact > .ant-input-affix-wrapper,
-  && .ant-space-compact > .ant-btn {
-    border-color: transparent;
-    box-shadow: none;
+  /* The host field selector is a section label here (like the API-key label
+     above it), not a settings-row control: drop the settings-wide Selector
+     box (fill/min size/radius) so it reads as plain bold text with its
+     chevron affordance, at the same weight as the API-key label. Scoped to
+     this pane only — row selectors elsewhere keep their tonal box. */
+  &&& [data-selector-label] {
+    min-width: 0;
+    min-height: 0;
+    padding: 0 2px 0 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
   }
 
-  && .ant-space-compact > .ant-input-affix-wrapper:focus-within,
-  && .ant-space-compact > .ant-input:focus {
-    border-color: var(--color-primary);
+  &&& [data-selector-label]:hover {
+    background: transparent;
   }
 `
 

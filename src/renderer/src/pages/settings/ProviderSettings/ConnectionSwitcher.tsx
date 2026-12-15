@@ -266,7 +266,7 @@ const ConnectionSwitcher: FC<ConnectionSwitcherProps> = ({
       {open && (
         <Popover ref={popoverRef} data-testid="provider-switcher-popover" onKeyDown={handlePopoverKeyDown}>
           <PopoverSearch>
-            <SearchField
+            <Input
               ref={searchInputRef}
               value={searchText}
               onChange={(event) => onSearchTextChange(event.target.value)}
@@ -312,7 +312,7 @@ const ConnectionSwitcher: FC<ConnectionSwitcherProps> = ({
                     data-testid={`connection-option-${provider.id}`}
                     onClick={() => chooseProvider(provider)}
                     onMouseEnter={() => setActiveIndex(index)}>
-                    <ProviderAvatar size={32} provider={provider} customLogos={providerLogos} />
+                    <ProviderAvatar size={24} provider={provider} customLogos={providerLogos} />
                     <OptionName>{getFancyProviderName(provider)}</OptionName>
                     <OptionTail>
                       <StatusDot $enabled={provider.enabled} aria-hidden />
@@ -458,7 +458,7 @@ const StatusToggle = styled.button`
   gap: 6px;
   height: 28px;
   padding: 0 12px;
-  border: 0;
+  border: 1px solid var(--surface-rim);
   border-radius: 999px;
   background: var(--settings-control-bg);
   color: var(--color-text-2);
@@ -502,33 +502,6 @@ const Popover = styled.div`
 
 const PopoverSearch = styled.div`
   padding: 12px 12px 8px;
-`
-
-/**
- * Scoped neutral search field: tonal fill, no stroked box, and a single
- * primary focus ring. The switcher's Escape/focus contract is unchanged.
- */
-const SearchField = styled(Input)`
-  &&& {
-    background: var(--settings-control-bg);
-    border-color: transparent;
-    border-radius: var(--surface-radius-md);
-    box-shadow: none;
-  }
-
-  &&&:hover {
-    background: var(--settings-control-bg-hover);
-    border-color: transparent;
-    box-shadow: none;
-  }
-
-  &&&.ant-input-affix-wrapper-focused,
-  &&&:focus-within {
-    background: var(--settings-control-bg-hover);
-    border-color: var(--color-primary);
-    box-shadow: none;
-    outline: none;
-  }
 `
 
 const EmptyHint = styled.div`

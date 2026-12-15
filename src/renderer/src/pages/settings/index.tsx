@@ -224,10 +224,12 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
     background: var(--surface-divider);
   }
 
-  /* Tonal antd inputs/selects are canonical in ant.css under the .ant-modal
+  /* Inset antd inputs/selects are canonical in ant.css under the .ant-modal
      scope (settings always renders inside TaskDialog's Modal, so the same
-     values apply here); only segmented/radio, the shared Selector box
-     below, and row width caps stay settings-scoped. */
+     values apply here) on the --settings-input-* tokens; this scope defines
+     the matching bright button, pill and compact-group forms from the
+     --settings-control-* tokens, plus inset Selector-label boxes, all on
+     --surface-rim border and --surface-radius-md. */
   && .ant-segmented {
     padding: 3px;
     background: var(--sidebar-background);
@@ -266,8 +268,9 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
     box-sizing: border-box;
     justify-content: space-between;
     padding: 0 8px 0 12px;
-    border-radius: 8px;
-    background: var(--settings-control-bg);
+    border: 1px solid var(--surface-rim);
+    border-radius: var(--surface-radius-md);
+    background: var(--settings-input-bg);
     font-size: 13.5px;
     line-height: 20px;
   }
@@ -275,15 +278,15 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
     color: var(--color-text-1);
   }
   && [data-selector-label]:hover {
-    background: var(--settings-control-bg-hover);
+    background: var(--settings-input-bg-hover);
   }
   && [data-selector-label][data-selector-disabled] {
     opacity: 1;
     color: var(--color-text-3);
-    background: var(--settings-control-bg);
+    background: var(--settings-input-bg);
   }
   && [data-selector-label][data-selector-disabled]:hover {
-    background: var(--settings-control-bg);
+    background: var(--settings-input-bg);
   }
 
   /* Row controls stay compact; bespoke wide panes opt out by not using rows. */
@@ -297,13 +300,15 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
   /* Text buttons in rows read as tonal pills at control height, sharing the
      input fill language. Icon-only buttons (antd adds .ant-btn-icon-only)
      and primary buttons keep their existing form so small icon controls
-     are never stretched into pills. Link buttons are the exception: they
-     stay bare text (transparent, no pill) with a tonal hover fill. */
+     are never stretched into pills — unless a caller opts a standalone
+     slot into the square bright-face form below (settings-icon-btn).
+     Link buttons are the exception: they stay bare text (transparent, no
+     pill) with a tonal hover fill. */
   && .ant-btn:not(.ant-btn-primary):not(.ant-btn-icon-only):not(.ant-btn-link) {
     height: 32px;
     padding: 0 12px;
     gap: 6px;
-    border-color: transparent;
+    border-color: var(--surface-rim);
     border-radius: var(--surface-radius-md);
     box-shadow: none;
     background: var(--settings-control-bg);
@@ -311,7 +316,7 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
     font-size: 13px;
   }
   && .ant-btn:not(.ant-btn-primary):not(.ant-btn-icon-only):not(.ant-btn-link):hover {
-    border-color: transparent;
+    border-color: var(--surface-rim);
     background: var(--settings-control-bg-hover);
   }
   && .ant-btn:not(.ant-btn-primary):not(.ant-btn-icon-only):not(.ant-btn-link):active {
@@ -332,6 +337,118 @@ const SettingContainerRoot = styled.div<{ theme?: ThemeMode }>`
   && .ant-btn:not(.ant-btn-primary):not(.ant-btn-icon-only):not(.ant-btn-link):focus-visible {
     outline: 1px solid var(--color-primary);
     outline-offset: 1px;
+  }
+  /* Square bright-face icon buttons: standalone icon controls in their own
+     operation slot (label-row trailing sliders, selector-side settings
+     buttons, model-row end actions). Same bright control family as the
+     text pills above, square at the same 32px control height; hover fills
+     one step deeper and the rim stays. Opt-in via the settings-icon-btn
+     class so micro inline icon buttons elsewhere keep their bare form. */
+  && .ant-btn.settings-icon-btn:not(.ant-btn-primary):not(.ant-btn-link) {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    gap: 0;
+    border-color: var(--surface-rim);
+    border-radius: var(--surface-radius-md);
+    box-shadow: none;
+    background: var(--settings-control-bg);
+    color: var(--color-text-1);
+    font-size: 13px;
+  }
+  && .ant-btn.settings-icon-btn:not(.ant-btn-primary):not(.ant-btn-link):hover {
+    border-color: var(--surface-rim);
+    background: var(--settings-control-bg-hover);
+  }
+  && .ant-btn.settings-icon-btn:not(.ant-btn-primary):not(.ant-btn-link):active {
+    background: var(--settings-control-bg-active);
+  }
+  && .ant-btn.settings-icon-btn:not(.ant-btn-primary):not(.ant-btn-link):disabled {
+    color: var(--color-text-3);
+    background: var(--settings-control-bg);
+  }
+  && .ant-btn.settings-icon-btn:not(.ant-btn-primary):not(.ant-btn-link):focus-visible {
+    outline: 1px solid var(--color-primary);
+    outline-offset: 1px;
+  }
+  /* Compact groups join their children into one surface: the all-corners
+     radius the control rules above (and the modal affix rule) declare must
+     yield at the seams — first item loses its right corners, last item its
+     left — and every joined button, including icon-only ones the button
+     rule above skips, shares the 32px control height. The :not() guards
+     mirror the button rule so these declarations outrank it. */
+  && .ant-space-compact > .ant-btn {
+    height: 32px;
+  }
+  /* Joined segments share one bright face including icon-only buttons the
+     standalone button rule skips (e.g. the fetch-list "+" segment). */
+  && .ant-space-compact > .ant-btn:not(.ant-btn-primary):not(.ant-btn-link) {
+    background: var(--settings-control-bg);
+    border-color: var(--surface-rim);
+    box-shadow: none;
+    color: var(--color-text-1);
+  }
+  && .ant-space-compact > .ant-btn:not(.ant-btn-primary):not(.ant-btn-link):hover {
+    background: var(--settings-control-bg-hover);
+    border-color: var(--surface-rim);
+  }
+  && .ant-space-compact > .ant-btn:not(.ant-btn-primary):not(.ant-btn-link):active {
+    background: var(--settings-control-bg-active);
+  }
+  && .ant-space-compact > .ant-btn:not(.ant-btn-primary):not(.ant-btn-link):disabled {
+    background: var(--settings-control-bg);
+    color: var(--color-text-3);
+  }
+  /* Joined segments hover independently: only the hovered segment takes
+     its tier's hover step (buttons via the segment rules above, inset
+     fields via their own ant.css modal-scope hover/focus rules). There is
+     deliberately no group-level :hover/:focus-within lift — the segments
+     are separate controls that merely share seams and outer corners. */
+  && .ant-space-compact
+    > .ant-btn:not(.ant-btn-primary):not(.ant-btn-icon-only):not(.ant-btn-link):first-child {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  && .ant-space-compact
+    > .ant-btn:not(.ant-btn-primary):not(.ant-btn-icon-only):not(.ant-btn-link):last-child {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+  /* Outer corners of the joined group share the settings button radius even
+     when the end item is icon-only (which the button rule above skips and
+     antd would otherwise leave at its own smaller token radius). */
+  && .ant-space-compact > .ant-btn:first-child {
+    border-top-left-radius: var(--surface-radius-md);
+    border-bottom-left-radius: var(--surface-radius-md);
+  }
+  && .ant-space-compact > .ant-btn:last-child {
+    border-top-right-radius: var(--surface-radius-md);
+    border-bottom-right-radius: var(--surface-radius-md);
+  }
+  /* Input seams follow the button rule, with two differences: the zeroing
+     only applies when the group actually joins items (:not(:only-child) —
+     a sole input has no seam, and zeroing both ends left its corners square),
+     and the outer corners take the same settings radius explicitly, since
+     the base input radius comes from the modal-scope rule at a smaller token. */
+  && .ant-space-compact > .ant-input:first-child:not(:only-child),
+  && .ant-space-compact > .ant-input-affix-wrapper:first-child:not(:only-child) {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  && .ant-space-compact > .ant-input:last-child:not(:only-child),
+  && .ant-space-compact > .ant-input-affix-wrapper:last-child:not(:only-child) {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+  && .ant-space-compact > .ant-input:first-child,
+  && .ant-space-compact > .ant-input-affix-wrapper:first-child {
+    border-top-left-radius: var(--surface-radius-md);
+    border-bottom-left-radius: var(--surface-radius-md);
+  }
+  && .ant-space-compact > .ant-input:last-child,
+  && .ant-space-compact > .ant-input-affix-wrapper:last-child {
+    border-top-right-radius: var(--surface-radius-md);
+    border-bottom-right-radius: var(--surface-radius-md);
   }
   && .ant-btn.ant-btn-link:not(.ant-btn-primary):not(.ant-btn-icon-only) {
     border-color: transparent;

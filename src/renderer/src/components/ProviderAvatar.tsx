@@ -1,6 +1,6 @@
 import { useProviderModelsDevLogo } from '@renderer/services/providerLogo'
 import type { Provider } from '@renderer/types'
-import { generateColorFromChar, getFirstCharacter, getForegroundColor } from '@renderer/utils'
+import { getFirstCharacter } from '@renderer/utils'
 import { Avatar } from 'antd'
 import React from 'react'
 import styled from 'styled-components'
@@ -46,16 +46,26 @@ export const ProviderAvatarPrimitive: React.FC<ProviderAvatarPrimitiveProps> = (
   style
 }) => {
   const displayName = providerName?.trim() ? providerName : ''
-  const backgroundColor = generateColorFromChar(displayName || 'P')
-  const color = displayName ? getForegroundColor(backgroundColor) : 'white'
+  // Neutral letter avatar, same family as the models.dev mark: transparent
+  // ground, existing 0.5px border (ProviderLogo), text-1 letter. No generated
+  // color. Font scales with the container (antd defaults to a fixed 18px,
+  // which fills/bursts small circles): round(size * 0.52) with an 11px floor
+  // for legibility — 20px→11px, 24px→12px, 32px→17px (near the old 18px),
+  // 60px→31px. Explicit fontSize overrides antd Avatar's sizeStyle (its
+  // style prop is merged last) and keeps the single-letter width well under
+  // the ResizeObserver gap threshold, so no scale-down transform triggers.
+  const effectiveSize = size ?? 32
+  const fontSize = Math.max(11, Math.round(effectiveSize * 0.52))
   const fallback = (
     <ProviderLogo
       size={size}
       shape="circle"
       className={className}
       style={{
-        backgroundColor,
-        color,
+        backgroundColor: 'transparent',
+        color: 'var(--color-text-1)',
+        fontSize,
+        fontWeight: 500,
         ...style
       }}>
       {getFirstCharacter(displayName) || 'P'}

@@ -493,14 +493,14 @@ const ShortcutInput = styled(Input)`
   width: 128px;
   border: none;
   border-radius: var(--surface-radius-md);
-  background: var(--settings-control-bg);
+  background: var(--settings-input-bg);
   text-align: center;
   box-shadow: none;
 
   &&:focus,
   &&:focus-within {
     border-color: var(--color-primary);
-    background: var(--settings-control-bg-hover);
+    background: var(--settings-input-bg-hover);
     box-shadow: none;
   }
 `
@@ -508,14 +508,14 @@ const ShortcutInput = styled(Input)`
 const ShortcutText = styled.span<{ isEditable: boolean }>`
   padding: 6px 12px;
   border-radius: var(--surface-radius-md);
-  background: var(--settings-control-bg);
+  background: var(--settings-input-bg);
   color: var(--color-text-1);
   font-size: 13px;
   cursor: ${({ isEditable }) => (isEditable ? 'pointer' : 'not-allowed')};
   opacity: ${({ isEditable }) => (isEditable ? 1 : 0.5)};
   transition: background 0.16s ease;
 
-  ${({ isEditable }) => isEditable && `&:hover { background: var(--settings-control-bg-hover); }`}
+  ${({ isEditable }) => isEditable && `&:hover { background: var(--settings-input-bg-hover); }`}
 `
 
 export default ShortcutSettings

@@ -113,10 +113,22 @@ const ModelListItem: React.FC<ModelListItemProps> = ({
           />
           <HStack alignItems="center" gap={0}>
             <Tooltip title={t('models.edit')} mouseLeaveDelay={0}>
-              <Button type="text" onClick={handleEdit} disabled={disabled} icon={<Bolt size={14} />} />
+              <Button
+                type="text"
+                className="settings-icon-btn"
+                onClick={handleEdit}
+                disabled={disabled}
+                icon={<Bolt size={14} />}
+              />
             </Tooltip>
             <Tooltip title={t('settings.models.manage.remove_model')} mouseLeaveDelay={0}>
-              <Button type="text" onClick={handleRemove} disabled={disabled} icon={<Minus size={14} />} />
+              <Button
+                type="text"
+                className="settings-icon-btn"
+                onClick={handleRemove}
+                disabled={disabled}
+                icon={<Minus size={14} />}
+              />
             </Tooltip>
           </HStack>
         </HStack>

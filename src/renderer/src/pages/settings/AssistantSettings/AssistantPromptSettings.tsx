@@ -198,7 +198,7 @@ const RichEditorContainer = styled.div`
   height: calc(80vh - 202px);
   border: none;
   border-radius: var(--surface-radius-md);
-  background: var(--settings-control-bg);
+  background: var(--settings-input-bg);
   overflow: hidden;
   .prompt-rich-editor {
     border: none;

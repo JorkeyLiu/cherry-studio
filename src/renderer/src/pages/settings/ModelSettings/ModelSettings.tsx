@@ -91,7 +91,13 @@ const ModelSettings: FC<ModelSettingsProps> = ({
               onChange={(value) => setDefaultModel(find(allModels, JSON.parse(value)) as Model)}
               placeholder={t('settings.models.empty')}
             />
-            {showSettingsButton && <Button icon={<Settings2 size={16} />} onClick={DefaultAssistantSettings.show} />}
+            {showSettingsButton && (
+              <Button
+                className="settings-icon-btn"
+                icon={<Settings2 size={16} />}
+                onClick={DefaultAssistantSettings.show}
+              />
+            )}
           </HStack>
           {showDescription && (
             <SettingDescription style={{ margin: '6px 0 0' }}>
@@ -120,7 +126,13 @@ const ModelSettings: FC<ModelSettingsProps> = ({
               onChange={(value) => setQuickModel(find(allModels, JSON.parse(value)) as Model)}
               placeholder={t('settings.models.empty')}
             />
-            {showSettingsButton && <Button icon={<Settings2 size={16} />} onClick={TopicNamingModalPopup.show} />}
+            {showSettingsButton && (
+              <Button
+                className="settings-icon-btn"
+                icon={<Settings2 size={16} />}
+                onClick={TopicNamingModalPopup.show}
+              />
+            )}
           </HStack>
           {showDescription && (
             <SettingDescription style={{ margin: '6px 0 0' }}>
@@ -150,10 +162,17 @@ const ModelSettings: FC<ModelSettingsProps> = ({
             />
             {showSettingsButton && (
               <>
-                <Button icon={<Settings2 size={16} />} onClick={() => TranslateSettingsPopup.show()} />
+                <Button
+                  className="settings-icon-btn"
+                  icon={<Settings2 size={16} />}
+                  onClick={() => TranslateSettingsPopup.show()}
+                />
                 {translateModelPrompt !== TRANSLATE_PROMPT && (
                   <Tooltip title={t('common.reset')}>
-                    <Button icon={<RedoOutlined />} onClick={onResetTranslatePrompt}></Button>
+                    <Button
+                      className="settings-icon-btn"
+                      icon={<RedoOutlined />}
+                      onClick={onResetTranslatePrompt}></Button>
                   </Tooltip>
                 )}
               </>

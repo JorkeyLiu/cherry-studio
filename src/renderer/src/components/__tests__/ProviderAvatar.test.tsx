@@ -74,4 +74,19 @@ describe('ProviderAvatar (custom-connection product)', () => {
     expect(emoji.container.querySelector('img')).toBeNull()
     expect(emoji.container.textContent).toContain('😀')
   })
+  it('letter avatar is neutral and scales fontSize with size (20→11px, 24→12px, 32→17px) at weight 500', () => {
+    const cases: Array<[number, string]> = [
+      [20, '11px'],
+      [24, '12px'],
+      [32, '17px']
+    ]
+    for (const [size, fontSize] of cases) {
+      const { container } = render(<ProviderAvatarPrimitive providerId="conn-1" providerName="Alpha" size={size} />)
+      const span = container.querySelector('span') as HTMLElement
+      expect(span.textContent).toContain('A')
+      expect(span.style.fontSize).toBe(fontSize)
+      expect(span.style.fontWeight).toBe('500')
+      expect(span.style.backgroundColor).toBe('transparent')
+    }
+  })
 })

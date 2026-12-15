@@ -13,7 +13,7 @@ import {
 } from '@renderer/services/customProviderRegistry'
 import ImageStorage from '@renderer/services/ImageStorage'
 import type { Provider, ProviderType } from '@renderer/types'
-import { compressImage, generateColorFromChar, getFirstCharacter, getForegroundColor } from '@renderer/utils'
+import { compressImage, getFirstCharacter } from '@renderer/utils'
 import { Dropdown, Form, Input, Modal, Select, Upload } from 'antd'
 import type { ItemType } from 'antd/es/menu/interface'
 import React, { useEffect, useRef, useState } from 'react'
@@ -113,7 +113,7 @@ export const PopupContainer: React.FC<Props> = ({ provider, resolve }) => {
 
   // Custom-connection avatar: user-uploaded image or generic initial.
   // No curated brand-logo picker is offered here.
-  // Same safe color/initial semantics as ProviderAvatar: blank names fall
+  // Same safe initial semantics as ProviderAvatar: blank names fall
   // back to 'P', and the first character is code-point safe (non-BMP/emoji).
   const displayName = name?.trim() ? name : ''
 
@@ -181,9 +181,8 @@ export const PopupContainer: React.FC<Props> = ({ provider, resolve }) => {
     }
   ] satisfies ItemType[]
 
-  // for logo
-  const backgroundColor = generateColorFromChar(displayName || 'P')
-  const color = displayName ? getForegroundColor(backgroundColor) : 'white'
+  // Neutral initials logo (below): existing surface ground + border + text-1
+  // letter. No generated color; 60px/30px/500 sizing in ProviderInitialsLogo.
 
   // Custom-connection product path: only the three approved protocols may be
   // created. Protocol labels come from i18n — no hardcoded user-visible text.
@@ -243,9 +242,7 @@ export const PopupContainer: React.FC<Props> = ({ provider, resolve }) => {
                 <ProviderAvatarPrimitive providerId={logo} providerName={name} logoSrc={logo} size={60} />
               </ProviderLogo>
             ) : (
-              <ProviderInitialsLogo style={displayName ? { backgroundColor, color } : undefined}>
-                {getInitials()}
-              </ProviderInitialsLogo>
+              <ProviderInitialsLogo>{getInitials()}</ProviderInitialsLogo>
             )}
           </Dropdown>
         </VStack>
@@ -313,6 +310,7 @@ const ProviderInitialsLogo = styled.div`
   justify-content: center;
   font-size: 30px;
   font-weight: 500;
+  color: var(--color-text-1);
   transition: opacity 0.3s ease;
   background-color: var(--color-background-soft);
   border: 0.5px solid var(--color-border);

@@ -26,6 +26,10 @@ interface ModelListProps {
 type ModelGroups = Record<string, Model[]>
 const MODEL_COUNT_THRESHOLD = 10
 
+/* The fetch/add pair is a plain Space.Compact: the settings-scope compact
+   canonical (pages/settings/index.tsx) gives every joined segment, icon-only
+   "+" included, the same bright face, seams and outer corners. */
+
 /**
  * 根据搜索文本筛选模型、分组并排序
  */

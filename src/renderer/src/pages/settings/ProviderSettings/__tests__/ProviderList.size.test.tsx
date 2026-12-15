@@ -137,15 +137,16 @@ describe('ProviderList avatar size contract (size 32) — behavioral', () => {
     expect(avatars[0].getAttribute('data-provider-id')).toBe('openai')
   })
 
-  it('forwards size=32 to every connection option inside the switcher popover', () => {
+  it('forwards size=32 to the trigger avatar and size=24 to every connection option inside the switcher popover', () => {
     render(React.createElement(ProviderList, null as any))
 
     fireEvent.click(screen.getByTestId('provider-switcher'))
 
-    // Trigger avatar + one avatar per filtered connection, all at size 32.
+    // Trigger avatar at 32 + one avatar per filtered connection at 24
+    // (in-list standard, row height unchanged).
     const avatars = screen.getAllByTestId('provider-avatar-mock')
     expect(avatars).toHaveLength(3)
-    expect(avatars.map((el) => el.getAttribute('data-size'))).toEqual(['32', '32', '32'])
+    expect(avatars.map((el) => el.getAttribute('data-size'))).toEqual(['32', '24', '24'])
     expect(avatars.map((el) => el.getAttribute('data-provider-id'))).toEqual(['openai', 'openai', 'anthropic'])
     // No provider row avatar leaked outside the switcher (no rail).
     expect(screen.queryByTestId('provider-list-view')).toBeNull()

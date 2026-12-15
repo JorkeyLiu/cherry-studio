@@ -610,7 +610,7 @@ const MigrationPathLabel = styled.div`
 const MigrationPathValue = styled.div`
   font-size: 13px;
   color: var(--color-text-2);
-  background: var(--settings-control-bg);
+  background: var(--settings-input-bg);
   padding: 8px 12px;
   border: none;
   border-radius: var(--surface-radius-md);

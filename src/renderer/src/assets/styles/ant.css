@@ -227,28 +227,42 @@ body[theme-mode='light']
   box-shadow: var(--surface-dialog-shadow);
 }
 
-/* Modal inputs use the same tonal language as settings rows. Scoped to the
-   modal subtree so composer and other application inputs keep their own skin. */
+/* Inset field faces, canonical for every modal subtree (settings renders
+   inside TaskDialog's Modal, so this is the settings input/select source;
+   settings-scope buttons/pills in pages/settings/index.tsx keep the bright
+   --settings-control-* tokens, so raised and inset faces stay distinct).
+   Scoped to the modal subtree so composer inputs keep their own skin. */
 .ant-modal .ant-modal-content .ant-input,
 .ant-modal .ant-modal-content .ant-input-affix-wrapper,
 .ant-modal .ant-modal-content .ant-input-number,
 .ant-modal .ant-modal-content .ant-select-selector,
 .ant-modal .ant-modal-content .ant-picker {
-  background: var(--settings-control-bg);
-  border-color: transparent;
-  border-radius: var(--surface-radius-sm);
+  background: var(--settings-input-bg);
+  border-color: var(--surface-rim);
+  border-radius: var(--surface-radius-md);
   box-shadow: none;
   min-height: 32px;
   color: var(--color-text-1);
   font-size: 13.5px;
 }
 
+/* Inner native text elements never carry their own fill in any state; the
+   wrapper/selector surface above is the only background (no inner band). */
 .ant-modal .ant-modal-content .ant-input-affix-wrapper .ant-input,
+.ant-modal .ant-modal-content .ant-input-affix-wrapper .ant-input:hover,
+.ant-modal .ant-modal-content .ant-input-affix-wrapper .ant-input:focus,
 .ant-modal .ant-modal-content .ant-input-number-input {
   background: transparent;
   border: 0;
   box-shadow: none;
-  min-height: 30px;
+  min-height: 22px;
+  font-size: 13.5px;
+}
+
+.ant-modal .ant-modal-content .ant-select-selector .ant-select-selection-search-input {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
   font-size: 13.5px;
 }
 
@@ -262,17 +276,30 @@ body[theme-mode='light']
 .ant-modal .ant-modal-content .ant-input-number:hover,
 .ant-modal .ant-modal-content .ant-select:hover .ant-select-selector,
 .ant-modal .ant-modal-content .ant-picker:hover {
-  background: var(--settings-control-bg-hover);
-  border-color: transparent;
+  background: var(--settings-input-bg-hover);
+  border-color: var(--surface-rim);
   box-shadow: none;
 }
 
+.ant-modal .ant-modal-content .ant-input-disabled,
+.ant-modal .ant-modal-content .ant-input-affix-wrapper-disabled,
+.ant-modal .ant-modal-content .ant-input-affix-wrapper-disabled:hover {
+  background: var(--settings-input-bg);
+  border-color: var(--surface-rim);
+  color: var(--color-text-3);
+}
+
+.ant-modal .ant-modal-content .ant-input-affix-wrapper-disabled .ant-input {
+  color: var(--color-text-3);
+}
+
 .ant-modal .ant-modal-content .ant-input:focus,
+.ant-modal .ant-modal-content .ant-input-affix-wrapper:focus-within,
 .ant-modal .ant-modal-content .ant-input-affix-wrapper-focused,
 .ant-modal .ant-modal-content .ant-input-number-focused,
 .ant-modal .ant-modal-content .ant-select-focused .ant-select-selector,
 .ant-modal .ant-modal-content .ant-picker-focused {
-  background: var(--settings-control-bg-hover);
+  background: var(--settings-input-bg-hover);
   border-color: var(--color-primary);
   box-shadow: none;
   outline: none;

@@ -19,9 +19,7 @@ vi.mock('@renderer/utils', async (importOriginal) => {
   const actual = await importOriginal<any>()
   return {
     ...actual,
-    compressImage: vi.fn(),
-    generateColorFromChar: () => '#000000',
-    getForegroundColor: () => 'white'
+    compressImage: vi.fn()
   }
 })
 vi.mock('react-i18next', async (importOriginal) => {

@@ -352,7 +352,7 @@ const ProviderList: FC = () => {
       />
       <ContentPane data-testid="provider-content-pane">
         {selectedProvider ? (
-          <ProviderSetting key={selectedProvider.id} providerId={selectedProvider.id} />
+          <ProviderSetting providerId={selectedProvider.id} />
         ) : (
           <EmptyProviderHint>
             <span>{t('settings.no_provider_selected')}</span>
