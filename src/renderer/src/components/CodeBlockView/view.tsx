@@ -187,10 +187,9 @@ export const CodeBlockView: React.FC<Props> = memo(({ children, language }) => {
         wrapped={false}
         maxHeight={`${MAX_COLLAPSED_CODE_HEIGHT}px`}
         options={{ lineNumbers: true }}
-        onRequestExpand={codeCollapsible ? () => setExpandOverride(true) : undefined}
       />
     ),
-    [children, codeCollapsible, handleHeightChange, language, shouldExpand]
+    [children, handleHeightChange, language, shouldExpand]
   )
 
   // 特殊视图组件映射（LOCK-107: image preview tools disabled）

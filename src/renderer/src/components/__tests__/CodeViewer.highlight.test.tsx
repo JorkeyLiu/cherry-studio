@@ -429,6 +429,41 @@ describe('CodeViewer virtual range', () => {
     void act(() => vi.advanceTimersByTime(STREAM_DELAY_MS))
     expect(env.highlight).not.toHaveBeenCalled()
   })
+  it('does not expand on a multi-line selection in collapsed state', () => {
+    render(<CodeViewer value={'alpha\nbeta\ngamma'} language="ts" expanded={false} wrapped={false} maxHeight={350} />)
+    const scroller = document.querySelector<HTMLElement>('.shiki-scroller')
+    expect(scroller).not.toBeNull()
+    expect(scroller?.style.overflowY).toBe('auto')
+    expect(scroller?.style.maxHeight).toBe('350px')
+
+    const firstLineContent = document.querySelector('[data-index="0"] .line-content')
+    const lastLineContent = document.querySelector('[data-index="2"] .line-content')
+    const firstText = firstLineContent?.querySelector('span')?.firstChild
+    const lastText = lastLineContent?.querySelector('span')?.firstChild
+    expect(firstText?.nodeType).toBe(Node.TEXT_NODE)
+    expect(lastText?.nodeType).toBe(Node.TEXT_NODE)
+    const selection = window.getSelection()
+    const range = document.createRange()
+    range.setStart(firstText as Node, 0)
+    range.setEnd(lastText as Node, (lastText as Text).length)
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    // The selection is genuinely multi-line and belongs to this viewer.
+    expect(selection?.isCollapsed).toBe(false)
+    expect(selection?.toString()).toContain('alpha')
+    expect(selection?.toString()).toContain('gamma')
+    expect(scroller?.contains(range.commonAncestorContainer)).toBe(true)
+
+    act(() => {
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    void act(() => vi.advanceTimersByTime(100))
+
+    // Still collapsed: no expanded rendering was triggered by the selection.
+    expect(scroller?.style.overflowY).toBe('auto')
+    expect(scroller?.style.maxHeight).toBe('350px')
+    selection?.removeAllRanges()
+  })
 })
 
 function mountedIndicesForRange(

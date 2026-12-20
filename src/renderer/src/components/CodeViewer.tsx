@@ -63,10 +63,6 @@ interface CodeViewerProps {
    * @default true
    */
   wrapped?: boolean
-  /**
-   * Callback to request expansion when multi-line selection is detected.
-   */
-  onRequestExpand?: () => void
 }
 
 /**
@@ -85,8 +81,7 @@ const CodeViewer = ({
   fontSize: customFontSize,
   className,
   expanded = true,
-  wrapped = true,
-  onRequestExpand
+  wrapped = true
 }: CodeViewerProps) => {
   const { fontSize: _fontSize } = useSettings()
   const { getShikiPreProperties, isShikiThemeDark, activeShikiTheme } = useCodeStyle()
@@ -455,7 +450,9 @@ const CodeViewer = ({
     scrollHighlight
   ])
 
-  // Monitor selection changes, clear stale selection state, and auto-expand in collapsed state
+  // Monitor selection changes to clear stale saved selection state.
+  // Multi-line selection in collapsed state does not expand the viewer;
+  // expansion is only via the toolbar toggle in the parent.
   const handleSelectionChange = useMemo(
     () =>
       debounce(() => {
@@ -472,20 +469,8 @@ const CodeViewer = ({
           savedSelectionRef.current = null
           return
         }
-
-        // In collapsed state, detect multi-line selection and request expand
-        if (!expanded && onRequestExpand) {
-          const saved = saveSelection()
-          if (saved && saved.endLine > saved.startLine) {
-            logger.debug('Multi-line selection detected in collapsed state, requesting expand', {
-              startLine: saved.startLine,
-              endLine: saved.endLine
-            })
-            onRequestExpand()
-          }
-        }
       }, 100),
-    [expanded, onRequestExpand, saveSelection, selectionBelongsToViewer]
+    [selectionBelongsToViewer]
   )
 
   useEffect(() => {
