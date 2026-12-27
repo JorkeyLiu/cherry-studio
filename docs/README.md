@@ -1,6 +1,6 @@
 # Cherry Chat 文档索引
 
-> 本文档是 `docs/` 的总览与入口。文档按职责分为四类：`adr/`（当前持久治理决策）、`architecture/`（已实现现状，`architecture.md` 单文件）、`work/`（进行中的阶段性工作文档，扁平，当前仅一个活跃文档）、`archived/`（历史/只读，扁平只读参考，非分类体系）。除归档外，所有链接均为当前权威来源；归档不作为当前治理或实现依据。不设 `work/`/`archived/` 分类子目录。
+> 本文档是 `docs/` 的总览与入口。文档按职责分为四类：`adr/`（当前持久治理决策）、`architecture/`（已实现现状，`architecture.md` 单文件）、`work/`（进行中的阶段性工作文档，扁平）、`archived/`（历史/只读，扁平只读参考，非分类体系）。除归档外，所有链接均为当前权威来源；归档不作为当前治理或实现依据。不设 `work/`/`archived/` 分类子目录。
 
 ---
 
@@ -47,6 +47,7 @@
 | `work/chat-data-lifecycle-redesign.md` | 聊天数据生命周期重构（进行中） |
 | `work/chat-projection-invalidation-design.md` | 聊天投影失效设计（进行中） |
 | `work/pagination-cap-and-browse-render-convergence.md` | 分页上限与浏览渲染收敛（进行中） |
+| `work/application-runtime-evolution-blueprint.md` | 应用运行时演进蓝图（活跃，目标待验证；非 ADR/已实现承诺） |
 
 > `work/` 为活跃的阶段性工作区，与 `archived/` 对应：进行中文档在 `work/`，完成后移入 `archived/`。
 
