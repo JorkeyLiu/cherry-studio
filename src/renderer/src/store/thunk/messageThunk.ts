@@ -176,16 +176,14 @@ import { activeRouteOf, requireMutableForActiveRoute } from '../routeAnswerGroup
 const BLOCK_UPDATE_THROTTLE_MS = 50
 
 const finishTopicLoading = async (topicId: string) => {
-  // Queue-idle owner: wait for the topic queue to drain, then re-check its
-  // size+pending before releasing loading — a task admitted at the idle
-  // boundary must not lose its loading state to this finish. When no task
-  // was ever queued (nothing-sendable), the first check already passes and
-  // the release below is unchanged.
-  while (true) {
-    await waitForTopicQueue(topicId)
-    const queue = getTopicQueue(topicId)
-    if (!((queue.size ?? 0) + (queue.pending ?? 0) > 0)) break
-  }
+  // Queue-idle owner: wait for the topic queue to drain before releasing
+  // loading. `waitForTopicQueue` re-checks at the idle boundary, so a task
+  // admitted there (possibly on a freshly reclaimed queue) is waited on too
+  // and cannot lose its loading state to this finish. When no task was ever
+  // queued (nothing-sendable), the wait returns immediately and the release
+  // below is unchanged. Checking via `getTopicQueue` here would recreate a
+  // just-reclaimed empty queue, so this path must not fetch one.
+  await waitForTopicQueue(topicId)
   store.dispatch(newMessagesActions.setTopicLoading({ topicId, loading: false }))
   store.dispatch(newMessagesActions.setTopicFulfilled({ topicId, fulfilled: true }))
 }
@@ -1356,8 +1354,6 @@ export const sendMessage =
         await ensureTopicAnchorEstablished(dispatch, getState, assistant.id, topicId, sendRoute)
       }
 
-      const queue = getTopicQueue(topicId)
-
       const mentionedModels = userMessage.mentions
 
       if (mentionedModels && mentionedModels.length > 0) {
@@ -1399,6 +1395,11 @@ export const sendMessage =
           return { accepted: true }
         }
 
+        // Fetch the queue immediately before enqueueing: holding it across
+        // the awaits above could leave this task on a queue instance that
+        // has since gone idle and been reclaimed, invisible to the topic's
+        // current queue and its idle waiters.
+        const queue = getTopicQueue(topicId)
         void queue.add(async () => {
           await fetchAndProcessAssistantResponseImpl(
             dispatch,

@@ -405,20 +405,26 @@ describe('sendMessage — only-unavailable attachments finish the send cleanly',
   })
 
   it(
-    'finishTopicLoading re-checks queue size+pending at the idle boundary before releasing loading',
+    'finishTopicLoading waits out the idle-boundary re-check before releasing loading',
     { timeout: 60_000 },
     async () => {
       const { sendMessage } = await import('../messageThunk')
       const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
-      // Gate every queue wait so the finish owner parks deterministically at
-      // each idle boundary instead of racing microtasks.
+      // Gate every queue-wait round so the finish owner parks deterministically
+      // at each idle boundary instead of racing microtasks. The mock mirrors
+      // the production `waitForTopicQueue` contract: after each idle it
+      // re-checks size+pending and only returns once the queue is drained
+      // (the production loop itself is covered by the real-PQueue tests in
+      // utils/__tests__/queue.test.ts).
       const waitGates: Array<() => void> = []
-      mocks.waitForTopicQueue.mockImplementation(
-        () =>
-          new Promise<void>((resolve) => {
+      mocks.waitForTopicQueue.mockImplementation(async () => {
+        while (true) {
+          await new Promise<void>((resolve) => {
             waitGates.push(resolve)
-          }) as Promise<undefined>
-      )
+          })
+          if (queueState.pending + queueState.size === 0) return
+        }
+      })
       // A task is still pending when the first idle boundary is reached.
       queueState.pending = 1
       const dispatch = vi.fn()
@@ -444,7 +450,7 @@ describe('sendMessage — only-unavailable attachments finish the send cleanly',
       expect(mocks.setTopicLoading).not.toHaveBeenCalledWith({ topicId: 't-1', loading: false })
 
       // Idle boundary reached, but the re-check sees the pending task: the
-      // owner must wait again instead of dispatching false/fulfilled.
+      // wait must continue instead of releasing false/fulfilled.
       waitGates[0]()
       await tick()
       expect(waitGates).toHaveLength(2)
