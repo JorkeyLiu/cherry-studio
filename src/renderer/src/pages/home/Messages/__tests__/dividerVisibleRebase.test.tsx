@@ -32,6 +32,7 @@ import {
   type MessageWindow,
   reconcileMessageWindow
 } from '../messageWindow'
+import { viewportPhaseAttrFor } from '../routeViewportContext'
 import { RouteViewportController } from '../routeViewportController'
 
 const msg = (id: string): Message => ({ id, topicId: 't1' }) as unknown as Message
@@ -211,8 +212,7 @@ describe('fork-aligned visible divider rebase planning (fail closed)', () => {
 })
 
 describe('divider + top fetch-hold stay visible; generic stays hidden', () => {
-  it('maps divider/top fetch-hold to revealed and generic fetch-hold to positioning', async () => {
-    const { viewportPhaseAttrFor } = await import('../routeViewportContext')
+  it('maps divider/top fetch-hold to revealed and generic fetch-hold to positioning', () => {
     expect(viewportPhaseAttrFor('fetch-hold', 'divider')).toBe('revealed')
     expect(viewportPhaseAttrFor('fetch-hold', 'top')).toBe('revealed')
     expect(viewportPhaseAttrFor('fetch-hold', 'generic')).toBe('positioning')

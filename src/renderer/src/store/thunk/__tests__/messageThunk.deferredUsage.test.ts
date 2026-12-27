@@ -15,7 +15,9 @@
  */
 import type { Message, MessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockType, UserMessageStatus } from '@renderer/types/newMessage'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { sendMessage } from '../messageThunk'
 
 // --- Mocks ----------------------------------------------------------------
 
@@ -238,8 +240,13 @@ describe('sendMessage deferred prompt-token estimate', () => {
     storeState = freshState()
   })
 
+  // Drain a scheduled estimate left pending by an early-failing test so its
+  // mock calls cannot leak into the next case's counts.
+  afterEach(async () => {
+    await flushTask()
+  })
+
   it('never runs the estimate inside the send task (scheduled on its own task)', async () => {
-    const { sendMessage } = await import('../messageThunk')
     const dispatch = vi.fn()
     const getState = () => storeState as never
 
@@ -260,7 +267,6 @@ describe('sendMessage deferred prompt-token estimate', () => {
 
   it('writes through the conditional usage mode with the estimated source snapshot', async () => {
     storeState.messages.entities['user-1'] = userMessage()
-    const { sendMessage } = await import('../messageThunk')
     const dispatch = vi.fn()
     const getState = () => storeState as never
 
@@ -295,7 +301,6 @@ describe('sendMessage deferred prompt-token estimate', () => {
     // The message was windowed out while the estimate was in flight: the
     // authority value stands, but the projection must not gain an entity.
     storeState.messages.entities = {}
-    const { sendMessage } = await import('../messageThunk')
     const dispatch = vi.fn()
     const getState = () => storeState as never
 
@@ -309,7 +314,6 @@ describe('sendMessage deferred prompt-token estimate', () => {
   it('a rejected condition (edited prompt / owned usage) projects nothing', async () => {
     storeState.messages.entities['user-1'] = userMessage()
     mocks.updateMessageUsageIfUnchanged.mockResolvedValueOnce({ applied: false, rejection: 'source-changed' })
-    const { sendMessage } = await import('../messageThunk')
     const dispatch = vi.fn()
     const getState = () => storeState as never
 
@@ -325,7 +329,6 @@ describe('sendMessage deferred prompt-token estimate', () => {
   it('an estimation failure never blocks the send and never writes', async () => {
     storeState.messages.entities['user-1'] = userMessage()
     mocks.estimateUserPromptUsage.mockRejectedValueOnce(new Error('estimator exploded'))
-    const { sendMessage } = await import('../messageThunk')
     const dispatch = vi.fn()
     const getState = () => storeState as never
 
@@ -341,7 +344,6 @@ describe('sendMessage deferred prompt-token estimate', () => {
   it('a failing conditional write is best-effort and never projected', async () => {
     storeState.messages.entities['user-1'] = userMessage()
     mocks.updateMessageUsageIfUnchanged.mockRejectedValueOnce(new Error('storage error'))
-    const { sendMessage } = await import('../messageThunk')
     const dispatch = vi.fn()
     const getState = () => storeState as never
 
@@ -356,7 +358,6 @@ describe('sendMessage deferred prompt-token estimate', () => {
   it('never schedules the estimate when the user echo was not published', async () => {
     // The user append is unacknowledged → nothing authoritative to enrich.
     mocks.appendMessage.mockImplementationOnce((async () => undefined) as never)
-    const { sendMessage } = await import('../messageThunk')
     const dispatch = vi.fn()
     const getState = () => storeState as never
 

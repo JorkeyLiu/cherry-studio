@@ -19,14 +19,18 @@ import clipboardReducer from '@renderer/store/clipboard'
 import editModeReducer from '@renderer/store/editMode'
 import type { Assistant, Topic } from '@renderer/types'
 import { AssistantMessageStatus, type Message, UserMessageStatus } from '@renderer/types/newMessage'
-import { act, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { Provider } from 'react-redux'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const defaultSharedContextInfo = {
   uiMessages: [] as Message[],
   tokenEstimationMessages: [] as Message[],
   boundaryMessageId: null,
+  // Explicit closure-determined signal: the bootstrap reveal gate completes
+  // only on `closureDetermined === true` (already-settled context here);
+  // omitting it leaves the gate pending until its timeout.
+  closureDetermined: true,
   contextCount: { current: 0, max: null },
   anchorGroupKey: null,
   blockSnapshot: new Map()
@@ -450,19 +454,27 @@ const makeTurns = (turns: number, topicId = 'topic-1'): Message[] =>
 // so a geometry write that still waited for the navigation transaction's
 // double-frame settle could never appear there — the assertion itself proves
 // the frame barrier is gone for the input turn.
-let rafQueue: FrameRequestCallback[] = []
+// Keyed by a monotonic handle (never reused): production `finish()` paths
+// cancel their pending frame, and a cancelled callback must never drain —
+// a no-op cancel or a length-derived handle would resurrect stale frames.
+let rafQueue = new Map<number, FrameRequestCallback>()
+let nextRafId = 0
 const installManualRaf = (): void => {
-  rafQueue = []
+  rafQueue = new Map()
+  nextRafId = 0
   vi.stubGlobal(
     'requestAnimationFrame',
     vi.fn((cb: FrameRequestCallback): number => {
-      rafQueue.push(cb)
-      return rafQueue.length
+      const id = ++nextRafId
+      rafQueue.set(id, cb)
+      return id
     })
   )
   vi.stubGlobal(
     'cancelAnimationFrame',
-    vi.fn(() => undefined)
+    vi.fn((id: number): void => {
+      rafQueue.delete(id)
+    })
   )
 }
 
@@ -477,8 +489,8 @@ const settleMount = async (rounds = 10): Promise<void> => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
   for (let i = 0; i < rounds; i++) {
-    const pending = rafQueue
-    rafQueue = []
+    const pending = [...rafQueue.values()]
+    rafQueue.clear()
     for (const cb of pending) {
       try {
         cb(0)
@@ -496,6 +508,17 @@ const cleanupRows = (): void => {
     } catch {}
   }
   mocks.scrollContainerRef.current = null
+}
+// Teardown counterpart of installManualRaf: drop every undrained frame, unmount
+// the mounted tree, and restore the real rAF/cancel globals so no stub (or
+// pending callback from this mount) leaks into the next test/file.
+const teardownManualRaf = (): void => {
+  cleanup()
+  rafQueue.clear()
+  cleanupRows()
+  mocks.eventHandlers = {}
+  mocks.topicMessages = [] as any
+  vi.unstubAllGlobals()
 }
 
 // Container + resident rows with real geometry inside the LIVE `#messages` host
@@ -545,6 +568,10 @@ describe('Edit-selection follow (mounted Messages)', () => {
     cleanupRows()
   })
 
+  afterEach(() => {
+    teardownManualRaf()
+  })
+
   it('writes the resident visible endpoint geometry in the input turn (no frame/commit barrier)', async () => {
     mocks.topicMessages = makeTurns(3)
     const store = makeStore(true)
@@ -553,6 +580,9 @@ describe('Edit-selection follow (mounted Messages)', () => {
     // (deferred read + joint publish) and the edit-mode heavy bridge publish
     // the real selection handlers.
     await settleMount()
+    // Determined closure: the mount settle must have passed the bootstrap
+    // reveal gate rather than leaving the surface in `positioning`.
+    expect(document.getElementById('messages')?.getAttribute('data-viewport-phase')).not.toBe('positioning')
 
     const { scrollTo } = graftSelectionRows([
       { id: 'u0', top: 4900 },
