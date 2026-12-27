@@ -93,16 +93,13 @@ export const getTopicPendingRequestCount = (topicId: string): number => {
  * @param topicId The ID of the topic
  */
 export const waitForTopicQueue = async (topicId: string): Promise<void> => {
-  // Drain loop: after one queue goes idle it may already have been reclaimed
-  // and replaced by a new queue carrying work admitted at the idle boundary.
-  // Re-resolve by topic each round and only return once no queue, or an
-  // empty queue, is registered — never create a queue just to check it.
-  while (true) {
-    const queue = requestQueues[topicId]
-    if (!queue) return
+  // Single drain of the queue registered at call time; never creates one.
+  // Work admitted at the idle boundary (possibly on a freshly reclaimed
+  // replacement queue) is the caller's concern: re-check with
+  // `hasTopicPendingRequests` after awaiting and wait again if busy.
+  const queue = requestQueues[topicId]
+  if (queue) {
     await queue.onIdle()
-    const current = requestQueues[topicId]
-    if (!current || (current.pending === 0 && current.size === 0)) return
   }
 }
 

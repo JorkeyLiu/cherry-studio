@@ -41,7 +41,11 @@ vi.mock('@renderer/store/messageBlock', () => ({
   upsertManyBlocks: mocks.upsertManyBlocks
 }))
 vi.mock('@renderer/store/assistants', () => ({ updateTopicUpdatedAt: vi.fn() }))
-vi.mock('@renderer/utils/queue', () => ({ getTopicQueue: () => ({ add: vi.fn() }), waitForTopicQueue: vi.fn() }))
+vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
+  getTopicQueue: () => ({ add: vi.fn() }),
+  waitForTopicQueue: vi.fn()
+}))
 
 describe('branchMessagesToTopicThunk — S6.2c-1', () => {
   beforeEach(() => {

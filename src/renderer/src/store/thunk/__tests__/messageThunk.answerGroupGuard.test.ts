@@ -61,6 +61,7 @@ vi.mock('@renderer/store/assistants', () => ({
 }))
 
 vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
   getTopicQueue: mocks.getTopicQueue,
   waitForTopicQueue: mocks.waitForTopicQueue
 }))

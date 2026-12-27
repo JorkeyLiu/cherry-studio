@@ -110,7 +110,11 @@ vi.mock('@renderer/store/thunk/topicSegmentThunk', () => ({
   loadTopicSegmentsThunk: vi.fn(() => () => Promise.resolve())
 }))
 vi.mock('@renderer/aiCore/chunk/AiSdkToChunkAdapter', () => ({ AiSdkToChunkAdapter: class {} }))
-vi.mock('@renderer/utils/queue', () => ({ getTopicQueue: () => ({ add: vi.fn() }), waitForTopicQueue: vi.fn() }))
+vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
+  getTopicQueue: () => ({ add: vi.fn() }),
+  waitForTopicQueue: vi.fn()
+}))
 vi.mock('@renderer/utils/windowReadQueue', () => ({
   runTopicWindowRead: (_t: string, _k: string, read: () => unknown) => read()
 }))

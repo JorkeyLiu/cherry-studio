@@ -85,7 +85,7 @@ import { uuid } from '@renderer/utils'
 import { addAbortController, removeAbortController } from '@renderer/utils/abortController'
 import { createAssistantMessage, createTranslationBlock } from '@renderer/utils/messageUtils/create'
 import { NO_MODEL_ERROR_NAME } from '@renderer/utils/noModelError'
-import { getTopicQueue, waitForTopicQueue } from '@renderer/utils/queue'
+import { getTopicQueue, hasTopicPendingRequests, waitForTopicQueue } from '@renderer/utils/queue'
 import { convergeTopicSegmentCatalog } from '@renderer/utils/topicSegmentCatalog'
 import { runTopicWindowRead } from '@renderer/utils/windowReadQueue'
 import type {
@@ -176,14 +176,19 @@ import { activeRouteOf, requireMutableForActiveRoute } from '../routeAnswerGroup
 const BLOCK_UPDATE_THROTTLE_MS = 50
 
 const finishTopicLoading = async (topicId: string) => {
-  // Queue-idle owner: wait for the topic queue to drain before releasing
-  // loading. `waitForTopicQueue` re-checks at the idle boundary, so a task
-  // admitted there (possibly on a freshly reclaimed queue) is waited on too
-  // and cannot lose its loading state to this finish. When no task was ever
-  // queued (nothing-sendable), the wait returns immediately and the release
-  // below is unchanged. Checking via `getTopicQueue` here would recreate a
+  // Queue-idle owner: wait for the topic queue to drain, then re-check
+  // busy-ness with the non-creating `hasTopicPendingRequests` in the same
+  // synchronous segment as the release below — a task admitted at the idle
+  // boundary (possibly from a microtask queued after the wait resumed, on a
+  // freshly reclaimed replacement queue) is waited on too and cannot lose
+  // its loading state to this finish. When no task was ever queued
+  // (nothing-sendable), the first check already passes and the release below
+  // is unchanged. Checking via `getTopicQueue` here would recreate a
   // just-reclaimed empty queue, so this path must not fetch one.
-  await waitForTopicQueue(topicId)
+  while (true) {
+    await waitForTopicQueue(topicId)
+    if (!hasTopicPendingRequests(topicId)) break
+  }
   store.dispatch(newMessagesActions.setTopicLoading({ topicId, loading: false }))
   store.dispatch(newMessagesActions.setTopicFulfilled({ topicId, fulfilled: true }))
 }
@@ -591,7 +596,10 @@ const dispatchMultiModelResponses = async (
   }
   publishConfirmedAppendAcks(dispatch, getState, topicId, confirmed, stubRoute, stubGeneration)
 
-  const queue = getTopicQueue(topicId)
+  // The queue is fetched lazily on the first acknowledged stub below:
+  // fetching up front would register a queue that never receives work (and
+  // therefore never goes idle or is reclaimed) when no stub was acknowledged.
+  let queue: ReturnType<typeof getTopicQueue> | undefined
   // Provider gating follows the ACKNOWLEDGMENT of each stub (the authority row
   // fact), never the projection currency: a stub Main never confirmed has no row
   // to fill, so its request is skipped, while confirmed siblings are unaffected
@@ -607,6 +615,7 @@ const dispatchMultiModelResponses = async (
       })
       continue
     }
+    queue ??= getTopicQueue(topicId)
     void queue.add(async () => {
       await fetchAndProcessAssistantResponseImpl(
         dispatch,
@@ -2047,12 +2056,15 @@ export const resendMessageThunk =
         message: response.userMessage as unknown as Message,
         blocks: (response.userBlocks ?? []) as unknown as MessageBlock[]
       }
-      const queue = getTopicQueue(topicId)
+      // Fetched lazily on the first entry below: with no entries there is
+      // no work to queue, and an eagerly created queue would never go idle.
+      let queue: ReturnType<typeof getTopicQueue> | undefined
       for (const { message, attemptId } of executionEntries) {
         const assistantConfigForThisRegen = {
           ...assistant,
           ...(message.model ? { model: message.model } : {})
         }
+        queue ??= getTopicQueue(topicId)
         void queue.add(async () => {
           await fetchAndProcessAssistantResponseImpl(
             dispatch,

@@ -123,6 +123,7 @@ vi.mock('@renderer/services/db/DbService', () => ({
 }))
 
 vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
   getTopicQueue: vi.fn(() => ({ add: mocks.queueAdd })),
   waitForTopicQueue: mocks.waitForTopicQueue
 }))

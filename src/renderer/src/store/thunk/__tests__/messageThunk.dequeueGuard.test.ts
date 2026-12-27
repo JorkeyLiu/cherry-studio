@@ -135,6 +135,7 @@ vi.mock('@renderer/store/thunk/topicSegmentThunk', () => ({
 vi.mock('@renderer/aiCore/chunk/AiSdkToChunkAdapter', () => ({ AiSdkToChunkAdapter: class {} }))
 
 vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
   getTopicQueue: () => ({ add: vi.fn() }),
   waitForTopicQueue: vi.fn()
 }))

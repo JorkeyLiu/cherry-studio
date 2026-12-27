@@ -38,7 +38,11 @@ vi.mock('@renderer/services/anchorService', () => ({
   transferAnchorsAfterDeletion: vi.fn()
 }))
 vi.mock('@renderer/store/thunk/topicSegmentThunk', () => ({ loadTopicSegmentsThunk: vi.fn() }))
-vi.mock('@renderer/utils/queue', () => ({ getTopicQueue: () => ({ add: vi.fn() }), waitForTopicQueue: vi.fn() }))
+vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
+  getTopicQueue: () => ({ add: vi.fn() }),
+  waitForTopicQueue: vi.fn()
+}))
 vi.mock('@renderer/utils/abortController', () => ({ addAbortController: vi.fn() }))
 vi.mock('swr', () => ({ mutate: vi.fn() }))
 vi.mock('i18next', () => ({

@@ -28,6 +28,7 @@ vi.mock('@renderer/services/db/topicTrashLifecycle', () => ({
 }))
 vi.mock('@renderer/store/assistants', () => ({ updateTopicUpdatedAt: vi.fn() }))
 vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
   getTopicQueue: () => ({ add: (t: () => Promise<unknown>) => t() }),
   waitForTopicQueue: vi.fn()
 }))

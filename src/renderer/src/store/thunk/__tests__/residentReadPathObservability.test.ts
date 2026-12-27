@@ -88,7 +88,11 @@ vi.mock('@renderer/store/topicSegment', () => ({
   clearSegmentsForTopic: vi.fn()
 }))
 vi.mock('@renderer/aiCore/chunk/AiSdkToChunkAdapter', () => ({ AiSdkToChunkAdapter: class {} }))
-vi.mock('@renderer/utils/queue', () => ({ getTopicQueue: () => ({ add: vi.fn() }), waitForTopicQueue: vi.fn() }))
+vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
+  getTopicQueue: () => ({ add: vi.fn() }),
+  waitForTopicQueue: vi.fn()
+}))
 vi.mock('@renderer/utils/windowReadQueue', () => ({
   runTopicWindowRead: (_topicId: string, _kind: string, read: () => unknown) => read()
 }))

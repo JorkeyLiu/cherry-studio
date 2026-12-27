@@ -77,7 +77,11 @@ vi.mock('@renderer/store/thunk/topicSegmentThunk', () => ({
   loadTopicSegmentsThunk: vi.fn(() => () => Promise.resolve())
 }))
 vi.mock('@renderer/aiCore/chunk/AiSdkToChunkAdapter', () => ({ AiSdkToChunkAdapter: class {} }))
-vi.mock('@renderer/utils/queue', () => ({ getTopicQueue: () => ({ add: vi.fn() }), waitForTopicQueue: vi.fn() }))
+vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
+  getTopicQueue: () => ({ add: vi.fn() }),
+  waitForTopicQueue: vi.fn()
+}))
 // Immediate passthrough so overlapping same-topic reads truly overlap in test
 // (the FIFO serializer would otherwise order them; overlap semantics —
 // per-identity release — is what this file proves).

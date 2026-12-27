@@ -84,6 +84,7 @@ vi.mock('@renderer/store/assistants', () => ({
 }))
 
 vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
   // Execute queued tasks inline so closure capture is observable.
   getTopicQueue: () => ({ add: (task: () => Promise<unknown>) => task() }),
   waitForTopicQueue: vi.fn()

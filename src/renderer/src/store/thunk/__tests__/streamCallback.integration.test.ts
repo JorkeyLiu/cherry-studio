@@ -255,6 +255,7 @@ vi.mock('@renderer/services/TokenService', () => ({
 }))
 
 vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
   getTopicQueue: vi.fn(() => ({
     add: vi.fn((task) => task())
   })),

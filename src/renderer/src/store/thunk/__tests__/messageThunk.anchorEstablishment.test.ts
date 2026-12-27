@@ -153,6 +153,7 @@ vi.mock('@renderer/store/thunk/topicSegmentThunk', () => ({
 }))
 
 vi.mock('@renderer/utils/queue', () => ({
+  hasTopicPendingRequests: () => false,
   getTopicQueue: () => ({ add: mocks.queueAdd }),
   waitForTopicQueue: vi.fn()
 }))
