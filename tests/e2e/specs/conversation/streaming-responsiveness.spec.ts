@@ -866,4 +866,153 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
       `[E2E] Leave-return continuity: anchor=${anchor!.id} drift<=${CONTINUITY_ANCHOR_TOL}px tail bottom edge=${bottomState!.bottomEdge}px unobscured bottom=${Math.round(bottomState!.unobscuredBottom)}px visible tail gap=${Math.round(bottomState!.visibleTailGap)}px`
     )
   })
+
+  /**
+   * Stop a slow stream, then immediately send again on the same topic.
+   *
+   * The real stop-generation button aborts the XL slow stream mid-flight:
+   * the partial assistant block must land in `paused` with its content
+   * frozen over a bounded interval, and a new ordinary message sent right
+   * after must still succeed exactly (user row + exact mock reply) on the
+   * same topic while the stopped block stays bit-for-bit unchanged.
+   *
+   * Evidence classes: real UI gestures (Enter send, real stop-button click),
+   * mock request log for the second turn, Redux block/message facts for both
+   * turns, rendered Markdown for both assistant rows.
+   */
+  test('stopping a slow stream pauses it and the next ordinary send succeeds on the same topic', async ({
+    mainWindow
+  }) => {
+    test.setTimeout(120000)
+    const page = mainWindow
+    clearRequestLog()
+    const SECOND_TEXT = 'after-stop ordinary reply check'
+    const EXPECTED_SECOND_REPLY = `[Mock ${MODEL}] You said: "${SECOND_TEXT}"`
+
+    // 1. SEND the XL slow stream and wait for a real partial block.
+    await uiSendMessage(page, `stop probe ${EXTENDED_SLOW_STREAM_MARKER}`)
+    await expect(page.getByTestId('stop-generation-button')).toBeVisible({ timeout: 15000 })
+    await page.waitForFunction(
+      () => {
+        const s = (window as any).store?.getState()
+        if (!s?.messageBlocks?.entities) return false
+        for (const block of Object.values(s.messageBlocks.entities) as any[]) {
+          if (
+            block?.type === 'main_text' &&
+            block?.status === 'streaming' &&
+            typeof block?.content === 'string' &&
+            block.content.length > 200
+          ) {
+            return true
+          }
+        }
+        return false
+      },
+      undefined,
+      { timeout: 30000 }
+    )
+    const streaming = await findStreamingBlock(page)
+    expect(streaming).not.toBeNull()
+    const stoppedBlockId = streaming!.id
+    const readStoppedBlock = () =>
+      page.evaluate((blockId: string) => {
+        const s = (window as any).store?.getState()
+        const block = s?.messageBlocks?.entities?.[blockId]
+        if (!block) return null
+        const message = s?.messages?.entities?.[block.messageId]
+        return {
+          content: block.content as string,
+          blockStatus: block.status as string,
+          messageStatus: message?.status as string | undefined,
+          topicId: message?.topicId as string
+        }
+      }, stoppedBlockId)
+
+    // 2. STOP via the real button; the partial block must land paused.
+    await ensureComposerExpanded(page)
+    await page.getByTestId('stop-generation-button').click()
+    await page.waitForFunction(
+      (blockId: string) => {
+        const s = (window as any).store?.getState()
+        return s?.messageBlocks?.entities?.[blockId]?.status === 'paused'
+      },
+      stoppedBlockId,
+      { timeout: 30000 }
+    )
+    const paused = await readStoppedBlock()
+    expect(paused).not.toBeNull()
+    // The abort terminal pauses the BLOCK; the assistant MESSAGE maps to
+    // success on abort (see baseCallbacks onError abort mapping).
+    expect(paused!.blockStatus).toBe('paused')
+    expect(paused!.content.length).toBeGreaterThan(200)
+    expect(paused!.content).not.toContain('tail-marker-END')
+    const pausedContent = paused!.content
+    const topicId = paused!.topicId
+    expect(topicId).toBeTruthy()
+
+    // 3. BOUNDED INTERVAL — the paused content must not move.
+    await page.waitForTimeout(1500)
+    const pausedAfterInterval = await readStoppedBlock()
+    expect(pausedAfterInterval?.blockStatus).toBe('paused')
+    expect(pausedAfterInterval?.content).toBe(pausedContent)
+
+    // 4. IMMEDIATELY SEND again on the same topic. Generation loading is
+    // released by the queue-idle finish owner once the aborted execution
+    // settles; wait only for that release fact, then send at once.
+    await page.waitForFunction(
+      (tid: string) => {
+        const s = (window as any).store?.getState()
+        return s?.messages?.loadingByTopic?.[tid] !== true
+      },
+      topicId,
+      { timeout: 30000 }
+    )
+    const requestSeqBeforeSecond = getRequestSequence()
+    await uiSendMessage(page, SECOND_TEXT)
+    await expect.poll(() => findProductRequestAfter(requestSeqBeforeSecond), { timeout: 15000 }).not.toBeNull()
+    const secondRequest = findProductRequestAfter(requestSeqBeforeSecond)
+    expect(secondRequest!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+
+    // 5. SECOND TURN SUCCEEDS EXACTLY; the stopped turn is unchanged.
+    await waitForAssistantTerminal(page, topicId, 1, 60000)
+    const turnShape = await page.evaluate((tid: string) => {
+      const s = (window as any).store?.getState()
+      const ids: string[] = s?.messages?.messageIdsByTopic?.[tid] ?? []
+      const bents = s?.messageBlocks?.entities ?? {}
+      return ids.map((id: string) => {
+        const m = s.messages.entities[id]
+        return {
+          role: m?.role,
+          status: m?.status,
+          blocks: (m?.blocks ?? [])
+            .map((bid: string) => ({
+              content: bents[bid]?.content,
+              status: bents[bid]?.status,
+              type: bents[bid]?.type
+            }))
+            .filter((b: any) => b.type === 'main_text')
+        }
+      })
+    }, topicId)
+    expect(turnShape).toHaveLength(4)
+    expect(turnShape[0].role).toBe('user')
+    expect(turnShape[1].role).toBe('assistant')
+    expect(turnShape[1].status).toBe('success')
+    expect(turnShape[1].blocks[0].status).toBe('paused')
+    expect(turnShape[1].blocks[0].content).toBe(pausedContent)
+    expect(turnShape[2].role).toBe('user')
+    expect(turnShape[2].blocks[0].content).toBe(SECOND_TEXT)
+    expect(turnShape[3].role).toBe('assistant')
+    expect(turnShape[3].status).toBe('success')
+    expect(turnShape[3].blocks[0].status).toBe('success')
+    expect(turnShape[3].blocks[0].content).toBe(EXPECTED_SECOND_REPLY)
+
+    const assistantMarkdowns = page.locator('#messages .message-assistant .markdown')
+    await expect(assistantMarkdowns.first()).toContainText('Slow stream started', { timeout: 15000 })
+    await expect(assistantMarkdowns.first()).not.toContainText('tail-marker-END')
+    await expect(assistantMarkdowns.last()).toContainText(EXPECTED_SECOND_REPLY, { timeout: 15000 })
+    console.log(
+      `[E2E] Stop-and-resend: paused block ${stoppedBlockId} unchanged (${pausedContent.length} chars); second reply exact`
+    )
+  })
 })

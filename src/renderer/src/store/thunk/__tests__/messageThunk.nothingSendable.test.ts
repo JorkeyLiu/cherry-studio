@@ -17,10 +17,12 @@
 import type { FileMetadata } from '@renderer/types'
 import type { FileMessageBlock, Message, MessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockStatus, MessageBlockType, UserMessageStatus } from '@renderer/types/newMessage'
+import PQueue from 'p-queue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mocks } = vi.hoisted(() => ({
-  mocks: {
+const { mocks, queueState } = vi.hoisted(() => {
+  const queueState = { size: 0, pending: 0, realQueue: null as PQueue | null }
+  const mocks = {
     ensureTopicAnchorEstablished: vi.fn(),
     appendMessage: vi.fn(),
     fetchMessagesWindow: vi.fn(),
@@ -31,12 +33,14 @@ const { mocks } = vi.hoisted(() => ({
     setTopicLoading: vi.fn((p: unknown) => ({ type: 'newMessages/setTopicLoading', payload: p })),
     setTopicFulfilled: vi.fn((p: unknown) => ({ type: 'newMessages/setTopicFulfilled', payload: p })),
     queueAdd: vi.fn(),
+    waitForTopicQueue: vi.fn(async () => undefined),
     transformMessagesAndFetch: vi.fn(),
     toastError: vi.fn(),
     exists: vi.fn(),
     asstCounter: 0
   }
-}))
+  return { mocks, queueState }
+})
 
 vi.mock('@logger', () => ({
   loggerService: {
@@ -100,12 +104,21 @@ vi.mock('@renderer/store/assistants', () => ({
 }))
 
 vi.mock('@renderer/utils/queue', () => ({
-  getTopicQueue: () => ({ add: mocks.queueAdd }),
-  waitForTopicQueue: vi.fn(async () => undefined)
+  getTopicQueue: () => ({
+    add: mocks.queueAdd,
+    get size() {
+      return queueState.realQueue?.size ?? queueState.size
+    },
+    get pending() {
+      return queueState.realQueue?.pending ?? queueState.pending
+    }
+  }),
+  waitForTopicQueue: mocks.waitForTopicQueue
 }))
 
 vi.mock('@renderer/utils/abortController', () => ({
-  addAbortController: vi.fn()
+  addAbortController: vi.fn(),
+  removeAbortController: vi.fn()
 }))
 
 vi.mock('@renderer/services/ApiService', () => ({
@@ -290,6 +303,10 @@ describe('sendMessage — only-unavailable attachments finish the send cleanly',
     mocks.queueAdd.mockImplementation(async () => {})
     mocks.transformMessagesAndFetch.mockResolvedValue(undefined)
     mocks.exists.mockResolvedValue(false)
+    mocks.waitForTopicQueue.mockImplementation(async () => undefined)
+    queueState.size = 0
+    queueState.pending = 0
+    queueState.realQueue = null
     storeState = freshState()
     ;(window as any).toast = { error: mocks.toastError, success: vi.fn(), warning: vi.fn(), info: vi.fn() }
     ;(window as any).api = { file: { exists: mocks.exists } }
@@ -386,4 +403,157 @@ describe('sendMessage — only-unavailable attachments finish the send cleanly',
     expect(mocks.queueAdd).toHaveBeenCalledTimes(1)
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
+
+  it(
+    'finishTopicLoading re-checks queue size+pending at the idle boundary before releasing loading',
+    { timeout: 60_000 },
+    async () => {
+      const { sendMessage } = await import('../messageThunk')
+      const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+      // Gate every queue wait so the finish owner parks deterministically at
+      // each idle boundary instead of racing microtasks.
+      const waitGates: Array<() => void> = []
+      mocks.waitForTopicQueue.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            waitGates.push(resolve)
+          }) as Promise<undefined>
+      )
+      // A task is still pending when the first idle boundary is reached.
+      queueState.pending = 1
+      const dispatch = vi.fn()
+      const textBlock = {
+        id: 'block-text-finish',
+        messageId: 'user-1',
+        type: MessageBlockType.MAIN_TEXT,
+        content: 'hello',
+        createdAt: TS,
+        updatedAt: TS,
+        status: MessageBlockStatus.SUCCESS
+      } as unknown as MessageBlock
+
+      await sendMessage(
+        userMessage([textBlock.id]),
+        [textBlock],
+        makeAssistant() as never,
+        't-1'
+      )(dispatch, () => storeState as never)
+
+      // The finish owner is parked at the first wait; nothing released yet.
+      expect(waitGates).toHaveLength(1)
+      expect(mocks.setTopicLoading).not.toHaveBeenCalledWith({ topicId: 't-1', loading: false })
+
+      // Idle boundary reached, but the re-check sees the pending task: the
+      // owner must wait again instead of dispatching false/fulfilled.
+      waitGates[0]()
+      await tick()
+      expect(waitGates).toHaveLength(2)
+      expect(mocks.setTopicLoading).not.toHaveBeenCalledWith({ topicId: 't-1', loading: false })
+      expect(mocks.setTopicFulfilled).not.toHaveBeenCalledWith({ topicId: 't-1', fulfilled: true })
+
+      // Queue truly drained: the re-check passes and loading is released.
+      queueState.pending = 0
+      waitGates[1]()
+      await tick()
+      expect(mocks.setTopicLoading).toHaveBeenCalledWith({ topicId: 't-1', loading: false })
+      expect(mocks.setTopicFulfilled).toHaveBeenCalledWith({ topicId: 't-1', fulfilled: true })
+    }
+  )
+
+  it(
+    'two genuinely running same-topic tasks: loading is released only after the second settles',
+    { timeout: 60_000 },
+    async () => {
+      const { sendMessage } = await import('../messageThunk')
+      const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+      // Bounded condition waits (never fixed sleeps): each execution parks on
+      // its own provider gate, so the condition is reached exactly when the
+      // gated task settles — no timing races.
+      const until = async (condition: () => boolean): Promise<void> => {
+        for (let attempt = 0; attempt < 100 && !condition(); attempt += 1) {
+          await tick()
+        }
+        expect(condition()).toBe(true)
+      }
+      // A real PQueue (the same class the production topic queue wraps, with
+      // its default concurrency) backs getTopicQueue for this test only, so
+      // both sends are genuinely admitted and running concurrently.
+      const realQueue = new PQueue()
+      queueState.realQueue = realQueue
+      mocks.queueAdd.mockImplementation((task: unknown) => {
+        const admitted = realQueue.add(task as () => Promise<unknown>)
+        void admitted.catch(() => undefined)
+        return admitted
+      })
+      mocks.waitForTopicQueue.mockImplementation(async () => {
+        await realQueue.onIdle()
+      })
+      const providerGates: Array<() => void> = []
+      mocks.transformMessagesAndFetch.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            providerGates.push(resolve)
+          })
+      )
+      const textBlock = (id: string, messageId: string): MessageBlock =>
+        ({
+          id,
+          messageId,
+          type: MessageBlockType.MAIN_TEXT,
+          content: 'hello',
+          createdAt: TS,
+          updatedAt: TS,
+          status: MessageBlockStatus.SUCCESS
+        }) as unknown as MessageBlock
+      const dispatch = vi.fn()
+      const getState = () => storeState as never
+      try {
+        await sendMessage(
+          { ...userMessage(['block-conc-1']), id: 'user-conc-1' },
+          [textBlock('block-conc-1', 'user-conc-1')],
+          makeAssistant() as never,
+          't-1'
+        )(dispatch, getState)
+        await sendMessage(
+          { ...userMessage(['block-conc-2']), id: 'user-conc-2' },
+          [textBlock('block-conc-2', 'user-conc-2')],
+          makeAssistant() as never,
+          't-1'
+        )(dispatch, getState)
+
+        // Both sends were admitted to the same real queue and both executions
+        // are genuinely running (pending, not serialized behind one another):
+        // each is parked at its own provider gate.
+        await until(() => providerGates.length === 2)
+        expect(mocks.queueAdd).toHaveBeenCalledTimes(2)
+        expect(mocks.transformMessagesAndFetch).toHaveBeenCalledTimes(2)
+        expect(realQueue.pending).toBe(2)
+        expect(realQueue.size).toBe(0)
+
+        // The first execution settles while the second remains running; the
+        // finish owners must not release loading/fulfilled yet.
+        providerGates[0]()
+        await until(() => realQueue.pending === 1)
+        await tick()
+        expect(mocks.setTopicLoading).not.toHaveBeenCalledWith({ topicId: 't-1', loading: false })
+        expect(mocks.setTopicFulfilled).not.toHaveBeenCalledWith({ topicId: 't-1', fulfilled: true })
+
+        // Only once the second execution settles does the queue drain and the
+        // finish owner release loading/fulfilled.
+        providerGates[1]()
+        await until(() => realQueue.pending === 0 && realQueue.size === 0)
+        await until(() =>
+          mocks.setTopicLoading.mock.calls.some((call) => {
+            const payload = call[0] as { topicId?: string; loading?: boolean }
+            return payload.topicId === 't-1' && payload.loading === false
+          })
+        )
+        expect(mocks.setTopicLoading).toHaveBeenCalledWith({ topicId: 't-1', loading: false })
+        expect(mocks.setTopicFulfilled).toHaveBeenCalledWith({ topicId: 't-1', fulfilled: true })
+      } finally {
+        for (const release of providerGates) release()
+        queueState.realQueue = null
+      }
+    }
+  )
 })

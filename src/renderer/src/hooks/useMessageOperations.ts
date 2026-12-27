@@ -7,11 +7,7 @@ import { estimateUserPromptUsage } from '@renderer/services/TokenService'
 import store, { type RootState, useAppDispatch, useAppSelector } from '@renderer/store'
 import { withClosureTopics } from '@renderer/store/closureOwnership'
 import { selectMessageBlocksByIds, updateOneBlock } from '@renderer/store/messageBlock'
-import {
-  newMessagesActions,
-  selectLoadedMessagesForTopic,
-  selectLoadedTopicProjection
-} from '@renderer/store/newMessage'
+import { selectLoadedMessagesForTopic, selectLoadedTopicProjection } from '@renderer/store/newMessage'
 import {
   activeRouteOf,
   appendAssistantResponseThunk,
@@ -213,8 +209,9 @@ export function useMessageOperations(topic: Topic) {
       abortCompletion(askId)
     }
     void pauseTrace(topic.id)
-    dispatch(newMessagesActions.setTopicLoading({ topicId: topic.id, loading: false }))
-  }, [topic.id, dispatch])
+    // Topic loading is released by the queue-idle finish owner once the
+    // aborted execution settles and the topic queue drains — never here.
+  }, [topic.id])
 
   /**
    * 恢复/重发用户消息（目前复用 resendMessage 逻辑）。 / Resumes/Resends a user message (currently reuses resendMessage logic).

@@ -103,7 +103,8 @@ vi.mock('@renderer/utils/queue', () => ({
 }))
 
 vi.mock('@renderer/utils/abortController', () => ({
-  addAbortController: vi.fn()
+  addAbortController: vi.fn(),
+  removeAbortController: vi.fn()
 }))
 
 vi.mock('@renderer/services/ApiService', () => ({

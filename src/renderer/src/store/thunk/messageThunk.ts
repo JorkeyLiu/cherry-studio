@@ -82,7 +82,7 @@ import {
 } from '@renderer/types/newMessage'
 import type { TopicSegment } from '@renderer/types/topicSegment'
 import { uuid } from '@renderer/utils'
-import { addAbortController } from '@renderer/utils/abortController'
+import { addAbortController, removeAbortController } from '@renderer/utils/abortController'
 import { createAssistantMessage, createTranslationBlock } from '@renderer/utils/messageUtils/create'
 import { NO_MODEL_ERROR_NAME } from '@renderer/utils/noModelError'
 import { getTopicQueue, waitForTopicQueue } from '@renderer/utils/queue'
@@ -176,7 +176,16 @@ import { activeRouteOf, requireMutableForActiveRoute } from '../routeAnswerGroup
 const BLOCK_UPDATE_THROTTLE_MS = 50
 
 const finishTopicLoading = async (topicId: string) => {
-  await waitForTopicQueue(topicId)
+  // Queue-idle owner: wait for the topic queue to drain, then re-check its
+  // size+pending before releasing loading — a task admitted at the idle
+  // boundary must not lose its loading state to this finish. When no task
+  // was ever queued (nothing-sendable), the first check already passes and
+  // the release below is unchanged.
+  while (true) {
+    await waitForTopicQueue(topicId)
+    const queue = getTopicQueue(topicId)
+    if (!((queue.size ?? 0) + (queue.pending ?? 0) > 0)) break
+  }
   store.dispatch(newMessagesActions.setTopicLoading({ topicId, loading: false }))
   store.dispatch(newMessagesActions.setTopicFulfilled({ topicId, fulfilled: true }))
 }
@@ -872,6 +881,9 @@ const fetchAndProcessAssistantResponseImpl = async (
   // Terminal join owner: the execution BlockManager, visible to the finally
   // below so disposal waits for the triggered terminal to settle first.
   let execBlockManager: BlockManager | null = null
+  // Named per-execution abort registration, visible to the finally below so
+  // this execution's own callback is unregistered after its terminal settles.
+  let abortRegistration: { userMessageId: string; abortFn: () => void } | null = null
   try {
     dispatch(newMessagesActions.setTopicLoading({ topicId, loading: true }))
 
@@ -955,8 +967,10 @@ const fetchAndProcessAssistantResponseImpl = async (
     const streamProcessorCallbacks = createStreamProcessor(callbacks)
 
     const abortController = new AbortController()
+    const abortExecution = () => abortController.abort()
     logger.silly('Add Abort Controller', { id: userMessageId })
-    addAbortController(userMessageId!, () => abortController.abort())
+    addAbortController(userMessageId!, abortExecution)
+    abortRegistration = { userMessageId: userMessageId!, abortFn: abortExecution }
 
     await transformMessagesAndFetch(
       {
@@ -982,14 +996,13 @@ const fetchAndProcessAssistantResponseImpl = async (
       error: error,
       modelName: assistant.model?.name
     })
-    // 统一错误处理：确保 loading 状态被正确设置，避免队列任务卡住
+    // Unified error handling: close out the execution through onError only.
+    // Topic loading is NOT released here — the queue-idle finish owner
+    // (finishTopicLoading) releases it once this queue task settles.
     try {
       callbacks.onError?.(error)
     } catch (callbackError) {
       logger.error('Error in onError callback:', callbackError as Error)
-    } finally {
-      // 确保无论如何都设置 loading 为 false（onError 回调中已设置，这里是保险）
-      dispatch(newMessagesActions.setTopicLoading({ topicId, loading: false }))
     }
   } finally {
     // Terminal join: wait for the triggered terminal (success/error) to
@@ -1002,6 +1015,14 @@ const fetchAndProcessAssistantResponseImpl = async (
       } catch (joinError) {
         logger.error('Error joining terminal before dispose:', joinError as Error)
       }
+    }
+    // Unregister this execution's abort callback (same askId key it was
+    // registered under) now that its terminal has settled. Removal is
+    // idempotent and identity-scoped: a callback already consumed by
+    // abortCompletion is a no-op, and a second registration under the same
+    // askId survives untouched.
+    if (abortRegistration) {
+      removeAbortController(abortRegistration.userMessageId, abortRegistration.abortFn)
     }
     // Release this execution's throttle + RAF ownership. The normal path has
     // already flushed (BlockManager quiescence) and persisted the success
