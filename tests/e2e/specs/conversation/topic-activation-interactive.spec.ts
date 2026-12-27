@@ -316,6 +316,22 @@ async function waitForAnchorConverged(
 }
 
 async function expectAnchorHighlight(page: any, expectedGroupKey: string): Promise<void> {
+  // The menubar (which renders the active anchor button) mounts on first
+  // pointer interaction with a row, so hover the real anchor row first --
+  // as in context-route-anchor / context-window-contract -- after bringing
+  // it into view; callers await the bounded window first, so the row is rendered.
+  const container = page
+    .locator(`#messages [id="message-${expectedGroupKey}"][data-message-id="${expectedGroupKey}"]`)
+    .first()
+  await container.scrollIntoViewIfNeeded()
+  await expect(container, `anchor message ${expectedGroupKey} must be visible before hover`).toBeVisible({
+    timeout: 15000
+  })
+  try {
+    await container.hover({ timeout: 8000 })
+  } catch {
+    // Hover flakiness; the count assertion below retries via Playwright.
+  }
   await expect(async () => {
     const highlighted = await page.evaluate(() => {
       const ids: string[] = []
