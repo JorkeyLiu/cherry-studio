@@ -3858,6 +3858,96 @@ function isDeferredRouteWindowResponse(
   return !!response && !!response.window
 }
 
+/** Captures of one window read used by the shared dequeue-time staleness check. */
+interface WindowReadDequeueIdentity {
+  requestSeq: number
+  deletionGeneration: number
+  routeGeneration: number
+  /** Resident applicability generation; only the topic bootstrap captures one. */
+  generation?: number
+}
+
+/**
+ * Dequeue-time staleness predicate shared by the topic bootstrap and the
+ * route-window loader. Evaluated at the moment a queued read leaves the
+ * per-topic FIFO serializer, inside the read closure that is about to start
+ * `fetchMessagesWindow` — never before enqueue (the read may still become
+ * current) and never as a substitute for the post-response guards, which
+ * stay in force for reads already in flight.
+ *
+ * Only irreversible signals may skip a queued read: the shared per-topic
+ * request sequence, the deletion generation, the route generation (which
+ * every route switch advances, including a same-route A→B→A excursion), and
+ * — for the topic bootstrap only — the resident applicability generation it
+ * captured. Reversible state never skips here: `currentTopicId` and the
+ * active-route string can both return to their captured values on a revisit
+ * with no newer read, so ending a visit alone does not prove a queued read
+ * dead.
+ */
+function isWindowReadStaleAtDequeue(
+  getState: () => RootState,
+  topicId: string,
+  identity: WindowReadDequeueIdentity
+): boolean {
+  if (latestLoadTopicMessagesRequestByTopic.get(topicId) !== identity.requestSeq) {
+    return true
+  }
+  if (isDeletionStale(topicId, identity.deletionGeneration)) {
+    return true
+  }
+  let routeGenNow = 0
+  try {
+    routeGenNow = selectRouteGeneration(getState(), topicId)
+  } catch {
+    return false
+  }
+  if (routeGenNow !== identity.routeGeneration) {
+    return true
+  }
+  if (identity.generation !== undefined) {
+    let generationNow = 0
+    try {
+      generationNow = selectGeneration(getState(), topicId)
+    } catch {
+      return false
+    }
+    if (generationNow !== identity.generation) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Outcome of one queued window read at dequeue time. A skipped read never
+ * calls `fetchMessagesWindow`, so it is distinguishable from every fetched
+ * response without sentinel casts.
+ */
+type WindowReadFetchOutcome = { status: 'skipped' } | { status: 'fetched'; response: FetchMessagesWindowResponse }
+
+/**
+ * The single fetch entry used by both window loaders. The read runs under
+ * the per-topic FIFO serializer (`runTopicWindowRead`, generic over the
+ * outcome above); the dequeue check runs inside the queued closure, at the
+ * moment the fetch would start. A skipped read records no resident-read
+ * diagnostics: the discard/latency counters only count attempts that were
+ * actually sent and reached staged/publication validation, and no new
+ * counter is introduced for skips. Reads that do fetch keep every existing
+ * post-response guard and diagnostic exactly as before.
+ */
+function fetchWindowResponseAtDequeue(
+  getState: () => RootState,
+  identity: WindowReadDequeueIdentity,
+  request: FetchMessagesWindowRequest
+): Promise<WindowReadFetchOutcome> {
+  return runTopicWindowRead(request.topicId, request.kind, async () => {
+    if (isWindowReadStaleAtDequeue(getState, request.topicId, identity)) {
+      return { status: 'skipped' }
+    }
+    return { status: 'fetched', response: await dbService.fetchMessagesWindow(request) }
+  })
+}
+
 /**
  * Non-blocking anchor scheduling for topic activation.
  *
@@ -4062,6 +4152,12 @@ export const loadTopicMessagesThunk =
 
       let response: FetchMessagesWindowResponse
       let segmentsRaw: any[]
+      // The request that actually produced `response`: the adopted restore's
+      // own request when its structured window is adopted, otherwise this
+      // bootstrap's latest request (including the fallback refetch after a
+      // failed/unstructured restore). Post-response validation below is
+      // kind-strict, so it must run against the producing request.
+      let effectiveRequest: FetchMessagesWindowRequest = request
       const stagedStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
       let stagedSuccess = false
       try {
@@ -4093,9 +4189,23 @@ export const loadTopicMessagesThunk =
               recordResidentReadDiscard('superseded')
               return
             }
-            adopted = await runTopicWindowRead(topicId, request.kind, () => dbService.fetchMessagesWindow(request))
+            const fallbackOutcome = await fetchWindowResponseAtDequeue(
+              getState,
+              {
+                requestSeq,
+                deletionGeneration: deletionGenAtStart,
+                routeGeneration: bootstrapRouteGenerationAtStart,
+                generation
+              },
+              request
+            )
+            if (fallbackOutcome.status === 'skipped') {
+              return
+            }
+            adopted = fallbackOutcome.response
           } else {
             adopted = adoptedStructured
+            effectiveRequest = adoptRestore.request
           }
           response = adopted
           const bundled = (response as unknown as { structure?: { catalog?: unknown } }).structure
@@ -4109,7 +4219,20 @@ export const loadTopicMessagesThunk =
           segmentsRaw = (bundled as { catalog: unknown[] }).catalog as unknown as any[]
         } else {
           // Single window+structure IPC (same Main transaction snapshot).
-          response = await runTopicWindowRead(topicId, request.kind, () => dbService.fetchMessagesWindow(request))
+          const ownOutcome = await fetchWindowResponseAtDequeue(
+            getState,
+            {
+              requestSeq,
+              deletionGeneration: deletionGenAtStart,
+              routeGeneration: bootstrapRouteGenerationAtStart,
+              generation
+            },
+            request
+          )
+          if (ownOutcome.status === 'skipped') {
+            return
+          }
+          response = ownOutcome.response
           const bundled = (response as unknown as { structure?: { catalog?: unknown } }).structure
           if (!bundled || !Array.isArray((bundled as { catalog?: unknown }).catalog)) {
             recordResidentReadDiscard('malformed')
@@ -4178,11 +4301,14 @@ export const loadTopicMessagesThunk =
         return
       }
 
-      // Adopted restores validate against their own issuing request (the
+      // Validate against the request that produced the response (the
       // validator is kind-strict: an around window never satisfies a latest
-      // request shape). The joint publication below carries this same adopted
-      // window with its own Main-declared boundaries — never relabeled.
-      const effectiveRequest = adoptRestore ? adoptRestore.request : request
+      // request shape, nor the reverse). An adopted restore therefore
+      // validates against its own issuing request, while a bootstrap that
+      // refetched with its own latest request after a failed/unstructured
+      // restore validates against that latest request. The joint publication
+      // below carries the same window with its own Main-declared boundaries —
+      // never relabeled.
       if (!validateWindowResponse(effectiveRequest, response!)) {
         recordResidentReadDiscard('malformed')
         logger.error(`[loadTopicMessagesThunk] malformed window response for ${topicId}`, {
@@ -4391,7 +4517,19 @@ export const loadRouteMessagesThunk =
     // request's entry. `route` narrows the guard to the exact registration.
     const execution = (async (): Promise<FetchMessagesWindowResponse | void> => {
       try {
-        const response = await runTopicWindowRead(topicId, request.kind, () => dbService.fetchMessagesWindow(request))
+        const fetchOutcome = await fetchWindowResponseAtDequeue(
+          getState,
+          {
+            requestSeq,
+            deletionGeneration: deletionGenAtStart,
+            routeGeneration: routeGenAtStart
+          },
+          request
+        )
+        if (fetchOutcome.status === 'skipped') {
+          return
+        }
+        const response = fetchOutcome.response
         if (latestLoadTopicMessagesRequestByTopic.get(topicId) !== requestSeq) {
           recordResidentReadDiscard('superseded')
           return

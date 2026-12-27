@@ -136,11 +136,27 @@ describe('true branch incremental switch (windowed)', () => {
   })
 
   it('route loads are windowed only (no full fetchMessages) with atomic rebase', () => {
-    const start = thunkSource.indexOf('export const loadRouteMessagesThunk')
-    expect(start).toBeGreaterThanOrEqual(0)
-    const slice = thunkSource.slice(start, start + 8000)
-    expect(slice).toMatch(/fetchMessagesWindow/)
-    expect(slice).toMatch(/rebaseRouteMessages/)
-    expect(slice).not.toMatch(/fetchMessages\(topicId/)
+    // Function-boundary slices (fail closed on a missing anchor, never a
+    // fixed-char window): the thunk delegates its read to the shared dequeue
+    // helper, so pin both hops — thunk → helper → dbService.fetchMessagesWindow.
+    const sliceFunction = (source: string, startMarker: string, endMarker: string): string => {
+      const start = source.indexOf(startMarker)
+      expect(start).toBeGreaterThanOrEqual(0)
+      const end = source.indexOf(endMarker, start)
+      expect(end).toBeGreaterThan(start)
+      return source.slice(start, end)
+    }
+    const codeOnly = (slice: string): string =>
+      slice
+        .split('\n')
+        .filter((l) => !l.trim().startsWith('//'))
+        .join('\n')
+    const thunkSlice = codeOnly(sliceFunction(thunkSource, 'export const loadRouteMessagesThunk =', '\n  }\n'))
+    expect(thunkSlice).toMatch(/await\s+fetchWindowResponseAtDequeue\(/)
+    expect(thunkSlice).toMatch(/rebaseRouteMessages/)
+    expect(thunkSlice).not.toMatch(/fetchMessages\(/)
+    const helperSlice = codeOnly(sliceFunction(thunkSource, 'function fetchWindowResponseAtDequeue(', '\n}\n'))
+    expect(helperSlice).toMatch(/dbService\.fetchMessagesWindow\(request\)/)
+    expect(helperSlice).not.toMatch(/fetchMessages\(/)
   })
 })
