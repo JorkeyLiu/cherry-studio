@@ -11,17 +11,22 @@
  *   - Mock request log: product request reached the mock with stream: true
  *   - Redux state snapshots: block status transitions + exact final content
  *   - Rendered UI: .markdown contains the tail marker after completion
+ *   - Post-exit SQLite: authoritative message/block rows for a streamed pair
+ *     match the exact IDs, contents, and terminal statuses proven in UI/store
  *
  * The mock server streams one paragraph every 60ms for ~9s (opt-in via the
  * `__E2E_SLOW_STREAM__` marker), giving a deterministic mid-stream interaction
  * window (roughly doubled vs the prior 40ms/~6s cadence) without any live API.
  */
+import * as fs from 'fs'
 import { expect, test } from '../../fixtures/electron.fixture'
 import {
   clearRequestLog,
   findProductRequest,
   findProductRequestAfter,
-  getRequestSequence
+  getChatDbPath,
+  getRequestSequence,
+  queryChatDbViaElectron
 } from '../../fixtures/electron.fixture'
 import {
   EXTENDED_SLOW_STREAM_MARKER,
@@ -374,6 +379,230 @@ async function waitForAssistantTerminal(
   )
 }
 
+// ---------------------------------------------------------------------------
+// Background-completion helpers (resident-hit / evicted-miss return paths)
+// ---------------------------------------------------------------------------
+
+/** Type a draft with real keystrokes (composer edit) and submit via Enter. */
+async function uiTypeAndSend(page: import('@playwright/test').Page, text: string): Promise<void> {
+  await ensureComposerExpanded(page)
+  const textarea = page.locator(`${COMPOSER_CONTAINER_SELECTOR} textarea`).first()
+  await expect(textarea).toBeVisible({ timeout: 15000 })
+  await expect(textarea).toBeEnabled({ timeout: 15000 })
+  await textarea.click()
+  await textarea.pressSequentially(text, { delay: 15 })
+  await expect(textarea).toHaveValue(text, { timeout: 5000 })
+  await textarea.press('Enter')
+  await expect(textarea).toHaveValue('', { timeout: 10000 })
+}
+
+/** Wait until a topic owns more assistant messages than its seeded count (send started generation). */
+async function waitForAssistantStarted(
+  page: import('@playwright/test').Page,
+  topicId: string,
+  previousAssistantCount: number,
+  timeout = 60000
+): Promise<void> {
+  await page.waitForFunction(
+    ({ tid, prev }: { tid: string; prev: number }) => {
+      const s = (window as any).store?.getState()
+      if (!s) return false
+      const ids = (s.messages.messageIdsByTopic || {})[tid] || []
+      const ents = s.messages.entities || {}
+      let count = 0
+      for (const id of ids) {
+        if (ents[id]?.role === 'assistant') count++
+      }
+      return count > prev
+    },
+    { tid: topicId, prev: previousAssistantCount },
+    { timeout }
+  )
+}
+
+interface ResidentSnapshot {
+  residentTopic: boolean
+  chatData: boolean
+  segments: boolean
+  applicabilityGeneration: number
+  windowCompleteness: {
+    hasMoreBefore: boolean
+    hasMoreAfter: boolean
+    route: string | null
+    routeGeneration?: number
+    oldestMessageId?: string
+    newestMessageId?: string
+  } | null
+  hasIndex: boolean
+  loadedCount: number
+  firstLoadedId: string | null
+  lastLoadedId: string | null
+  loading: boolean
+  pendingWindowReads: number
+  currentTopicId: string | null
+}
+
+/** One store read of the resident-registry entry, loaded index, and retained window boundary. */
+async function readResidentSnapshot(
+  page: import('@playwright/test').Page,
+  topicId: string
+): Promise<ResidentSnapshot | null> {
+  return page.evaluate((tid: string) => {
+    const s = (window as any).store?.getState()
+    if (!s) return null
+    const entry = s.residentRegistry?.entries?.[tid]
+    const ids = s.messages?.messageIdsByTopic?.[tid]
+    const loadedIds: string[] = Array.isArray(ids) ? ids : []
+    return {
+      residentTopic: !!entry?.residentTopic,
+      chatData: !!entry?.chatData,
+      segments: !!entry?.segments,
+      applicabilityGeneration: entry?.applicabilityGeneration ?? 0,
+      windowCompleteness: entry?.windowCompleteness ?? null,
+      hasIndex: Array.isArray(ids),
+      loadedCount: loadedIds.length,
+      firstLoadedId: loadedIds[0] ?? null,
+      lastLoadedId: loadedIds[loadedIds.length - 1] ?? null,
+      loading: s.messages?.loadingByTopic?.[tid] === true,
+      pendingWindowReads: ((s.messages?.pendingWindowReadsByTopic || {})[tid] ?? []).length,
+      currentTopicId: s.messages?.currentTopicId ?? null
+    }
+  }, topicId)
+}
+
+/**
+ * Poll until the topic is jointly resident with its retained window boundary
+ * published (the activation-settle fact), and return that snapshot. On
+ * timeout the last observed snapshot is thrown as failure evidence.
+ */
+async function waitForResidentSnapshot(
+  page: import('@playwright/test').Page,
+  topicId: string,
+  timeoutMs = 30000
+): Promise<ResidentSnapshot> {
+  const deadline = Date.now() + timeoutMs
+  let last: ResidentSnapshot | null = null
+  while (Date.now() < deadline) {
+    last = await readResidentSnapshot(page, topicId)
+    if (last?.residentTopic && last.chatData && last.segments && last.windowCompleteness) return last
+    await page.waitForTimeout(250)
+  }
+  throw new Error(`resident snapshot never published for ${topicId}: ${JSON.stringify(last)}`)
+}
+
+interface TerminalPair {
+  userMessageId: string
+  assistantMessageId: string
+  assistantBlockId: string
+  userContent: string | null
+  assistantContent: string | null
+  assistantMessageStatus: string | null
+  assistantBlockStatus: string | null
+}
+
+/** The newest user→assistant pair in a topic projection with exact contents and terminal statuses. */
+async function readTerminalPair(page: import('@playwright/test').Page, topicId: string): Promise<TerminalPair | null> {
+  return page.evaluate((tid: string) => {
+    const s = (window as any).store?.getState()
+    if (!s) return null
+    const ids: string[] = s.messages?.messageIdsByTopic?.[tid] ?? []
+    const ents = s.messages?.entities ?? {}
+    const blocks = s.messageBlocks?.entities ?? {}
+    let assistantIdx = -1
+    for (let i = ids.length - 1; i >= 0; i--) {
+      if (ents[ids[i]]?.role === 'assistant') {
+        assistantIdx = i
+        break
+      }
+    }
+    if (assistantIdx < 0) return null
+    const assistant = ents[ids[assistantIdx]]
+    let user: any = null
+    for (let i = assistantIdx - 1; i >= 0; i--) {
+      if (ents[ids[i]]?.role === 'user') {
+        user = ents[ids[i]]
+        break
+      }
+    }
+    if (!user) return null
+    const mainTextBlock = (ownerBlocks: unknown) =>
+      ((ownerBlocks as string[]) ?? []).map((bid: string) => blocks[bid]).find((b: any) => b?.type === 'main_text')
+    const assistantBlock = mainTextBlock(assistant.blocks)
+    const userBlock = mainTextBlock(user.blocks)
+    if (!assistantBlock) return null
+    return {
+      userMessageId: user.id,
+      assistantMessageId: assistant.id,
+      assistantBlockId: assistantBlock.id,
+      userContent: userBlock?.content ?? null,
+      assistantContent: assistantBlock.content ?? null,
+      assistantMessageStatus: assistant.status ?? null,
+      assistantBlockStatus: assistantBlock.status ?? null
+    }
+  }, topicId)
+}
+
+function escSql(value: string): string {
+  return value.replace(/'/g, "''")
+}
+
+/**
+ * Post-exit SQLite agreement: close the app, let the WAL flush (canonical
+ * settle), then prove the authoritative rows for the exact pair captured
+ * from the UI/store — ids, contents, terminal statuses, and the topic's
+ * total message count. Only fixed labels/counts are logged, never content.
+ */
+async function verifyTopicPairInSqliteAfterClose(args: {
+  electronApp: { close: () => Promise<void> }
+  topicId: string
+  pair: TerminalPair
+  expectedUserContent: string
+  expectedAssistantContent: string
+  expectedMessageCount: number
+}): Promise<void> {
+  const chatDbPath = getChatDbPath()
+  expect(chatDbPath).not.toBeNull()
+  await args.electronApp.close()
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  expect(fs.existsSync(chatDbPath!)).toBe(true)
+  const pairIds = `'${escSql(args.pair.userMessageId)}','${escSql(args.pair.assistantMessageId)}'`
+  const joinSql =
+    `SELECT m.id AS message_id, m.topic_id AS topic_id, m.role AS role, ` +
+    `m.status AS message_status, b.id AS block_id, b.type AS block_type, ` +
+    `b.content AS content, b.status AS block_status ` +
+    `FROM messages m JOIN message_blocks b ON b.message_id = m.id ` +
+    `WHERE m.topic_id = '${escSql(args.topicId)}' AND m.id IN (${pairIds}) ` +
+    `ORDER BY m.sort_order, b.sort_order`
+  const joined = queryChatDbViaElectron(chatDbPath!, joinSql)
+  if (!joined.ok) throw new Error(`SQLite pair query failed: ${joined.code}`)
+  const rows = joined.rows as any[]
+  expect(rows.length).toBe(2)
+  const userRow = rows.find((r) => r.message_id === args.pair.userMessageId)
+  const assistantRow = rows.find((r) => r.message_id === args.pair.assistantMessageId)
+  expect(userRow).toBeDefined()
+  expect(userRow.topic_id).toBe(args.topicId)
+  expect(userRow.role).toBe('user')
+  expect(userRow.block_type).toBe('main_text')
+  expect(userRow.content).toBe(args.expectedUserContent)
+  expect(assistantRow).toBeDefined()
+  expect(assistantRow.topic_id).toBe(args.topicId)
+  expect(assistantRow.role).toBe('assistant')
+  expect(assistantRow.block_id).toBe(args.pair.assistantBlockId)
+  expect(assistantRow.block_type).toBe('main_text')
+  expect(assistantRow.content).toBe(args.expectedAssistantContent)
+  expect(assistantRow.message_status).toBe('success')
+  expect(assistantRow.block_status).toBe('success')
+  const countResult = queryChatDbViaElectron(
+    chatDbPath!,
+    `SELECT COUNT(*) AS n FROM messages WHERE topic_id = '${escSql(args.topicId)}'`
+  )
+  if (!countResult.ok) throw new Error(`SQLite count query failed: ${countResult.code}`)
+  expect((countResult.rows as any[])[0].n).toBe(args.expectedMessageCount)
+  console.log(
+    `[E2E] SQLite pair verified: topic=${args.topicId} messages=${args.expectedMessageCount} ` +
+      `user=${args.pair.userMessageId} assistant=${args.pair.assistantMessageId}`
+  )
+}
 // ---------------------------------------------------------------------------
 // Spec
 // ---------------------------------------------------------------------------
@@ -1013,6 +1242,348 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
     await expect(assistantMarkdowns.last()).toContainText(EXPECTED_SECOND_REPLY, { timeout: 15000 })
     console.log(
       `[E2E] Stop-and-resend: paused block ${stoppedBlockId} unchanged (${pausedContent.length} chars); second reply exact`
+    )
+  })
+  /**
+   * Background completion, resident-hit return — the generation belongs to
+   * the dialogue, not the route.
+   *
+   * Topic A (120 seeded rows, so the latest-100 window is a true window with
+   * `hasMoreBefore === true`) starts a slow XL stream; the user leaves for B,
+   * edits the composer draft by real keystrokes, and sends. A is then proven
+   * terminal in the store while the route is still B (no switch back), B is
+   * proven terminal, and only then does the user return to A. The return
+   * must be a fetchless resident hit: same applicability generation, same
+   * retained window boundary (no false upgrade from window to whole-topic),
+   * exact XL content in store and rendered Markdown, and post-exit SQLite
+   * rows identical to the captured UI pair.
+   *
+   * Evidence classes: real UI gestures (sidebar clicks, keystroke draft,
+   * Enter), mock request log for both sends, Redux resident/terminal facts,
+   * rendered Markdown tail, post-exit SQLite via the Electron query helper.
+   * Eviction is forced by the supported LRU path in the sibling test below;
+   * this test never fabricates registry state.
+   */
+  test('background completion returns via resident hit with unchanged window boundary and SQLite agreement', async ({
+    mainWindow,
+    electronApp
+  }) => {
+    test.setTimeout(300000)
+    const page = mainWindow
+    clearRequestLog()
+    const topicA = 'stream-bg-resident-A'
+    const topicB = 'stream-bg-resident-B'
+    const SEEDED = 120
+    // Latest-window clamp is 100 (displayCount 200 clamps down), so a 120-row
+    // topic loads as a true window: rows 20..119 with older rows remaining.
+    const WINDOW_LIMIT = 100
+    const LOADED_ASSISTANTS = WINDOW_LIMIT / 2
+    const A_USER_TEXT = `bg resident probe ${EXTENDED_SLOW_STREAM_MARKER}`
+    const B_TEXT = 'b resident-hit edit then send'
+    const expectedXL = getExtendedSlowStreamReply(MODEL)
+
+    // 1. SEED + ACTIVATE A; capture the retained window boundary at leave time.
+    const assistantId = await prepareAssistant(page, 200)
+    const seedA = await seedSourceTopic(page, {
+      assistantId,
+      topicId: topicA,
+      name: 'stream-bg-resident-A',
+      total: SEEDED,
+      messageIdForIndex: (i: number) => letterMessageId(topicA, i),
+      contentPrefix: 'bg-resident-a-body-',
+      contentForIndex: (i: number) => `bg-resident-a-body-${pad(i, 5)} ${'deterministic filler words '.repeat(20)}`
+    })
+    const seedB = await seedSmallTopic(page, assistantId, topicB, 'stream-bg-resident-B')
+    expect(seedA.length).toBe(SEEDED)
+    expect(seedB.length).toBe(4)
+    await activateTopic(page, topicA, 40)
+    const atLeave = await waitForResidentSnapshot(page, topicA)
+    expect(atLeave.hasIndex).toBe(true)
+    expect(atLeave.loadedCount).toBe(WINDOW_LIMIT)
+    expect(atLeave.windowCompleteness!.hasMoreBefore).toBe(true)
+    expect(atLeave.windowCompleteness!.hasMoreAfter).toBe(false)
+    expect(atLeave.windowCompleteness!.oldestMessageId).toBe(seedA[SEEDED - WINDOW_LIMIT])
+    expect(atLeave.windowCompleteness!.newestMessageId).toBe(seedA[SEEDED - 1])
+    const generationAtLeave = atLeave.applicabilityGeneration
+    console.log(
+      `[E2E] Resident-hit premise: loaded=${atLeave.loadedCount} boundary=${JSON.stringify(atLeave.windowCompleteness)} generation=${generationAtLeave}`
+    )
+
+    // 2. SEND the XL slow stream on A and prove it is really streaming.
+    const seqBeforeA = getRequestSequence()
+    await uiSendMessage(page, A_USER_TEXT)
+    await waitForAssistantStarted(page, topicA, LOADED_ASSISTANTS)
+    await expect.poll(() => findProductRequestAfter(seqBeforeA), { timeout: 15000 }).not.toBeNull()
+    const reqA = findProductRequestAfter(seqBeforeA)
+    expect(reqA).not.toBeNull()
+    expect(reqA!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+    await page.waitForFunction(
+      () => {
+        const s = (window as any).store?.getState()
+        if (!s?.messageBlocks?.entities) return false
+        for (const block of Object.values(s.messageBlocks.entities) as any[]) {
+          if (block?.type === 'main_text' && block?.status === 'streaming' && block?.content?.length > 200) {
+            return true
+          }
+        }
+        return false
+      },
+      undefined,
+      { timeout: 30000 }
+    )
+
+    // 3. LEAVE to B; edit the draft by real keystrokes and send on B.
+    await activateTopic(page, topicB, 4)
+    const seqBeforeB = getRequestSequence()
+    await uiTypeAndSend(page, B_TEXT)
+    await waitForAssistantStarted(page, topicB, 2)
+    await expect.poll(() => findProductRequestAfter(seqBeforeB), { timeout: 15000 }).not.toBeNull()
+    const reqB = findProductRequestAfter(seqBeforeB)
+    expect(reqB).not.toBeNull()
+    expect(reqB!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+
+    // 4. A COMPLETES IN THE BACKGROUND — route stays on B the whole time.
+    await waitForAssistantTerminal(page, topicA, LOADED_ASSISTANTS, 120000)
+    const whileAway = await readResidentSnapshot(page, topicA)
+    expect(whileAway).not.toBeNull()
+    expect(whileAway!.currentTopicId).toBe(topicB)
+    expect(whileAway!.residentTopic).toBe(true)
+    expect(whileAway!.loadedCount).toBeGreaterThanOrEqual(WINDOW_LIMIT)
+    expect(whileAway!.applicabilityGeneration).toBe(generationAtLeave)
+    expect(whileAway!.windowCompleteness).toEqual(atLeave.windowCompleteness)
+    await waitForAssistantTerminal(page, topicB, 2)
+
+    // 5. RETURN to A — fetchless resident hit (generation and boundary intact).
+    const itemA = page.locator(`[data-testid="topic-item"][data-topic-id="${topicA}"]`).first()
+    await itemA.waitFor({ state: 'visible', timeout: 15000 })
+    await itemA.click()
+    await page.waitForFunction(
+      (tid: string) => {
+        const s = (window as any).store?.getState()
+        if (!s) return false
+        const ids = s.messages?.messageIdsByTopic?.[tid] ?? []
+        if (!Array.isArray(ids) || ids.length < 100) return false
+        if (s.messages?.loadingByTopic?.[tid] === true) return false
+        return ((s.messages?.pendingWindowReadsByTopic || {})[tid] ?? []).length === 0
+      },
+      topicA,
+      { timeout: 60000 }
+    )
+    const afterReturn = await readResidentSnapshot(page, topicA)
+    expect(afterReturn).not.toBeNull()
+    expect(afterReturn!.residentTopic).toBe(true)
+    expect(afterReturn!.chatData).toBe(true)
+    expect(afterReturn!.segments).toBe(true)
+    // No false upgrade: a resident hit publishes nothing, so the boundary
+    // still declares the older rows this window never read.
+    expect(afterReturn!.applicabilityGeneration).toBe(generationAtLeave)
+    expect(afterReturn!.windowCompleteness).toEqual(atLeave.windowCompleteness)
+    expect(afterReturn!.windowCompleteness!.hasMoreBefore).toBe(true)
+
+    // 6. EXACT terminal content in store + rendered Markdown.
+    const pair = await readTerminalPair(page, topicA)
+    expect(pair).not.toBeNull()
+    expect(pair!.userContent).toBe(A_USER_TEXT)
+    expect(pair!.assistantContent).toBe(expectedXL)
+    expect(pair!.assistantMessageStatus).toBe('success')
+    expect(pair!.assistantBlockStatus).toBe('success')
+    await expect(page.locator('#messages .message-assistant .markdown').last()).toContainText('tail-marker-END', {
+      timeout: 15000
+    })
+
+    // 7. POST-EXIT SQLite agreement for the exact captured pair.
+    await verifyTopicPairInSqliteAfterClose({
+      electronApp,
+      topicId: topicA,
+      pair: pair!,
+      expectedUserContent: A_USER_TEXT,
+      expectedAssistantContent: expectedXL,
+      expectedMessageCount: SEEDED + 2
+    })
+    console.log(`[E2E] Resident-hit background completion verified: generation=${generationAtLeave} boundary unchanged`)
+  })
+
+  /**
+   * Background completion, evicted-miss return — the same dialogue survives
+   * losing its renderer projection entirely.
+   *
+   * Topic A (40 seeded rows) starts a slow XL stream; the user leaves for B,
+   * edits and sends there, and A completes in the background while the route
+   * stays on B. Real sidebar activations of eight further small topics then
+   * exceed the renderer's inactive-resident bound (8), so the supported LRU
+   * retention path evicts A — proven in the store (no index, no retained
+   * boundary, generation advanced) without any fabricated dispatch. The
+   * return to A is therefore a miss: a fresh fetch republishes residency and
+   * a boundary that truthfully describes the fetched window against Main's
+   * 42 rows, with exact content in store/UI and identical post-exit SQLite
+   * rows.
+   *
+   * Evidence classes: as the resident-hit sibling, plus store-proven
+   * eviction facts from real topic activations only.
+   */
+  test('background completion returns via evicted miss/fetch with exact content and SQLite agreement', async ({
+    mainWindow,
+    electronApp
+  }) => {
+    test.setTimeout(300000)
+    const page = mainWindow
+    clearRequestLog()
+    const topicA = 'stream-bg-miss-A'
+    const topicB = 'stream-bg-miss-B'
+    const SEEDED = 40
+    const FILLER_COUNT = 8
+    const A_USER_TEXT = `bg miss probe ${EXTENDED_SLOW_STREAM_MARKER}`
+    const B_TEXT = 'b miss edit then send'
+    const expectedXL = getExtendedSlowStreamReply(MODEL)
+
+    // 1. SEED A (40) + B (4) + eight pressure fillers (4 each) via Main authority.
+    const assistantId = await prepareAssistant(page, 200)
+    const seedA = await seedSourceTopic(page, {
+      assistantId,
+      topicId: topicA,
+      name: 'stream-bg-miss-A',
+      total: SEEDED,
+      messageIdForIndex: (i: number) => letterMessageId(topicA, i),
+      contentPrefix: 'bg-miss-a-body-',
+      contentForIndex: (i: number) => `bg-miss-a-body-${pad(i, 5)} ${'deterministic filler words '.repeat(20)}`
+    })
+    const seedB = await seedSmallTopic(page, assistantId, topicB, 'stream-bg-miss-B')
+    const fillerIds: string[] = []
+    for (let i = 1; i <= FILLER_COUNT; i++) {
+      const fillerId = `stream-bg-miss-F${i}`
+      const seeded = await seedSmallTopic(page, assistantId, fillerId, fillerId)
+      expect(seeded.length).toBe(4)
+      fillerIds.push(fillerId)
+    }
+    expect(seedA.length).toBe(SEEDED)
+    expect(seedB.length).toBe(4)
+    await activateTopic(page, topicA, SEEDED)
+    const atLeave = await waitForResidentSnapshot(page, topicA)
+    expect(atLeave.loadedCount).toBe(SEEDED)
+    expect(atLeave.windowCompleteness!.oldestMessageId).toBe(seedA[0])
+    expect(atLeave.windowCompleteness!.newestMessageId).toBe(seedA[SEEDED - 1])
+
+    // 2. SEND the XL slow stream on A; leave to B; edit + send on B.
+    const seqBeforeA = getRequestSequence()
+    await uiSendMessage(page, A_USER_TEXT)
+    await waitForAssistantStarted(page, topicA, SEEDED / 2)
+    await expect.poll(() => findProductRequestAfter(seqBeforeA), { timeout: 15000 }).not.toBeNull()
+    const reqA = findProductRequestAfter(seqBeforeA)
+    expect(reqA).not.toBeNull()
+    expect(reqA!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+    await activateTopic(page, topicB, 4)
+    const seqBeforeB = getRequestSequence()
+    await uiTypeAndSend(page, B_TEXT)
+    await waitForAssistantStarted(page, topicB, 2)
+    await expect.poll(() => findProductRequestAfter(seqBeforeB), { timeout: 15000 }).not.toBeNull()
+    const reqB = findProductRequestAfter(seqBeforeB)
+    expect(reqB).not.toBeNull()
+    expect(reqB!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+
+    // 3. A COMPLETES IN THE BACKGROUND while the route stays on B.
+    await waitForAssistantTerminal(page, topicA, SEEDED / 2, 120000)
+    const whileAway = await readResidentSnapshot(page, topicA)
+    expect(whileAway).not.toBeNull()
+    expect(whileAway!.currentTopicId).toBe(topicB)
+    expect(whileAway!.residentTopic).toBe(true)
+    await waitForAssistantTerminal(page, topicB, 2)
+
+    // 4. PRESSURE — real activations of eight fillers; the supported LRU
+    //    retention path must evict A (oldest inactive resident) on its own.
+    for (const fillerId of fillerIds) {
+      await activateTopic(page, fillerId, 4)
+    }
+    await page.waitForFunction(
+      (tid: string) => {
+        const s = (window as any).store?.getState()
+        if (!s) return false
+        const entry = s.residentRegistry?.entries?.[tid]
+        return !!entry && entry.residentTopic === false && s.messages?.messageIdsByTopic?.[tid] === undefined
+      },
+      topicA,
+      { timeout: 60000 }
+    )
+    const evicted = await readResidentSnapshot(page, topicA)
+    expect(evicted).not.toBeNull()
+    expect(evicted!.residentTopic).toBe(false)
+    expect(evicted!.hasIndex).toBe(false)
+    expect(evicted!.windowCompleteness).toBeNull()
+    expect(evicted!.applicabilityGeneration).toBeGreaterThan(atLeave.applicabilityGeneration)
+    const evictedGeneration = evicted!.applicabilityGeneration
+    console.log(
+      `[E2E] Evicted-miss premise: A evicted by LRU pressure (generation ${atLeave.applicabilityGeneration} -> ${evictedGeneration}, boundary dropped)`
+    )
+
+    // 5. RETURN to A — miss/fetch republishes residency + a truthful boundary.
+    //    The shared activateTopic helper's whole-topic count assumption does
+    //    not hold for a miss return (the fetched/restored window may be a
+    //    bounded slice), so settle is polled on resident + terminal-pair
+    //    facts, with the last snapshot as failure evidence.
+    const itemA = page.locator(`[data-testid="topic-item"][data-topic-id="${topicA}"]`).first()
+    await itemA.waitFor({ state: 'visible', timeout: 15000 })
+    await itemA.click()
+    let pair: TerminalPair | null = null
+    let afterFetch: ResidentSnapshot | null = null
+    const returnDeadline = Date.now() + 60000
+    while (Date.now() < returnDeadline) {
+      afterFetch = await readResidentSnapshot(page, topicA)
+      pair = await readTerminalPair(page, topicA)
+      if (
+        afterFetch?.currentTopicId === topicA &&
+        afterFetch.residentTopic &&
+        afterFetch.chatData &&
+        afterFetch.segments &&
+        !afterFetch.loading &&
+        afterFetch.pendingWindowReads === 0 &&
+        pair?.assistantContent === expectedXL &&
+        pair.assistantMessageStatus === 'success' &&
+        pair.assistantBlockStatus === 'success'
+      ) {
+        break
+      }
+      await page.waitForTimeout(250)
+    }
+    if (!afterFetch?.residentTopic || !pair) {
+      throw new Error(
+        `miss return never republished residency/terminal pair: ${JSON.stringify({ afterFetch, pair: pair?.assistantMessageId ?? null })}`
+      )
+    }
+    expect(pair.userContent).toBe(A_USER_TEXT)
+    expect(pair.assistantContent).toBe(expectedXL)
+    expect(pair.assistantMessageStatus).toBe('success')
+    expect(pair.assistantBlockStatus).toBe('success')
+    await expect(page.locator('#messages .message-assistant .markdown').last()).toContainText('tail-marker-END', {
+      timeout: 15000
+    })
+    expect(afterFetch.applicabilityGeneration).toBeGreaterThan(evictedGeneration)
+    expect(afterFetch.loadedCount).toBeGreaterThan(0)
+    expect(afterFetch.lastLoadedId).toBe(pair.assistantMessageId)
+    console.log(
+      `[E2E] Miss return settled: loaded=${afterFetch.loadedCount}/${SEEDED + 2} boundary=${JSON.stringify(afterFetch.windowCompleteness)} generation=${afterFetch.applicabilityGeneration}`
+    )
+    // The republished boundary describes the fresh Main read, not a resident
+    // carry-over: its endpoints are the loaded projection's endpoints, and
+    // hasMoreBefore stays true exactly while the fetched window omits older
+    // rows of the 42-row topic (SQL-verified below) — a partial fetch can
+    // never masquerade as whole-topic completeness.
+    expect(afterFetch.windowCompleteness).not.toBeNull()
+    expect(afterFetch.windowCompleteness!.route).toBeNull()
+    expect(afterFetch.windowCompleteness!.oldestMessageId).toBe(afterFetch.firstLoadedId)
+    expect(afterFetch.windowCompleteness!.newestMessageId).toBe(afterFetch.lastLoadedId)
+    expect(afterFetch.windowCompleteness!.hasMoreAfter).toBe(false)
+    expect(afterFetch.windowCompleteness!.hasMoreBefore).toBe(afterFetch.loadedCount < SEEDED + 2)
+
+    // 6. POST-EXIT SQLite agreement for the exact captured pair.
+    await verifyTopicPairInSqliteAfterClose({
+      electronApp,
+      topicId: topicA,
+      pair: pair!,
+      expectedUserContent: A_USER_TEXT,
+      expectedAssistantContent: expectedXL,
+      expectedMessageCount: SEEDED + 2
+    })
+    console.log(
+      `[E2E] Evicted-miss background completion verified: refetched generation=${afterFetch!.applicabilityGeneration}`
     )
   })
 })
