@@ -138,15 +138,19 @@ export const windowIdentityKey = (
   return `${String(window.oldestMessageId ?? '')}::${String(window.newestMessageId ?? '')}::${window.displayMessages.length}`
 }
 
-const createWindowFromRange = (
-  model: MessageViewportGroupModel,
-  range: MessageGroupRange | null,
-  groupCapacity: number,
-  edge: MessageWindow['edge'],
-  authoritative?: WindowTransitionAuthority,
+const createWindowFromGroups = (input: {
+  groups: MessageViewportGroup[]
+  range: MessageGroupRange | null
+  totalGroupCount: number
+  projectionOldestId: string | undefined
+  projectionNewestId: string | undefined
+  groupCapacity: number
+  edge: MessageWindow['edge']
+  authoritative?: WindowTransitionAuthority
   observability?: MessageWindow['boundedViewportObservability']
-): MessageWindow => {
-  const boundedCapacity = clampViewportCapacity(groupCapacity)
+}): MessageWindow => {
+  const { edge, authoritative, observability } = input
+  const boundedCapacity = clampViewportCapacity(input.groupCapacity)
   const calibrationDefault = MESSAGE_WINDOW_VIEWPORT_CAPACITY_CALIBRATION_DEFAULT
   const buildObservability = (
     didTrim: boolean,
@@ -160,7 +164,7 @@ const createWindowFromRange = (
     trimmedEdge
   })
 
-  if (!range || model.groups.length === 0) {
+  if (!input.range || input.groups.length === 0 || input.totalGroupCount === 0) {
     return {
       range: null,
       edge,
@@ -176,44 +180,29 @@ const createWindowFromRange = (
     }
   }
 
-  const oldestGroupIndex = Math.max(0, range.oldestGroupIndex)
-  const newestGroupIndex = Math.min(model.groups.length - 1, range.newestGroupIndex)
-  if (oldestGroupIndex > newestGroupIndex)
-    return createWindowFromRange(model, null, boundedCapacity, edge, authoritative, observability)
-
-  const groups = model.groups.slice(oldestGroupIndex, newestGroupIndex + 1)
-  const chronologicalMessages = groups.flatMap((group) => group.messages)
+  const chronologicalMessages = input.groups.flatMap((group) => group.messages)
 
   // One edge-scoping gate for every construction: a declared flag is applied
-  // only on the projection boundary row it was declared on.
-  // - A read declaration (`provenance: 'read'`) names its rows and is scoped
-  //   strictly: a read that returned no row (`'read-empty'`) names none, so it
-  //   states nothing about a non-empty projection (fail-closed, never pinned).
-  // - A caller/local declaration describes the range the caller is building,
-  //   so its flags are pinned to this projection's own boundary row; that is
-  //   the historic compatibility contract and it claims no read provenance.
-  // Either way a row that is no longer this projection's boundary is unknown
-  // here — never a paging end for rows the declaration never spoke about.
-  const projectionOldestId = model.groups[0]?.messages[0]?.id
-  const projectionNewestId = model.groups.at(-1)?.messages.at(-1)?.id
+  // only on the projection boundary row it was declared on. The projection
+  // edges and total group count are supplied by the caller (a full model, or
+  // a validated parked-tail append whose displayed groups are a slice), so a
+  // sliced group list can never silently redefine those projection facts.
   const readDeclared = authoritative?.provenance === 'read' || authoritative?.provenance === 'read-empty'
   const scopedHasMoreBefore = boundaryScopedFlag(
-    projectionOldestId,
+    input.projectionOldestId,
     authoritative?.oldestMessageId,
     authoritative?.hasMoreBefore,
     readDeclared
   )
   const scopedHasMoreAfter = boundaryScopedFlag(
-    projectionNewestId,
+    input.projectionNewestId,
     authoritative?.newestMessageId,
     authoritative?.hasMoreAfter,
     readDeclared
   )
 
-  // Authoritative-defined precedence when no bounded trim occurred: explicit false is preserved.
-  // When bounded trimming creates a traversable local edge, derived true may surface only on the trimmed edge.
-  const derivedHasMoreOlder = oldestGroupIndex > 0
-  const derivedHasMoreNewer = newestGroupIndex < model.groups.length - 1
+  const derivedHasMoreOlder = input.range.oldestGroupIndex > 0
+  const derivedHasMoreNewer = input.range.newestGroupIndex < input.totalGroupCount - 1
   const hasMoreOlder = (() => {
     if (scopedHasMoreBefore === true) return true
     if (scopedHasMoreBefore === false) {
@@ -234,24 +223,72 @@ const createWindowFromRange = (
   })()
 
   return {
-    range: { oldestGroupIndex, newestGroupIndex },
+    range: { oldestGroupIndex: input.range.oldestGroupIndex, newestGroupIndex: input.range.newestGroupIndex },
     edge,
     displayMessages: chronologicalMessages.toReversed(),
-    displayGroups: groups,
+    displayGroups: input.groups,
     groupCapacity: boundedCapacity,
-    groupCount: groups.length,
+    groupCount: input.groups.length,
     hasMoreOlder,
     hasMoreNewer,
     oldestMessageId: chronologicalMessages[0]?.id,
     newestMessageId: chronologicalMessages.at(-1)?.id,
     authoritativeHasMoreBefore: scopedHasMoreBefore,
     authoritativeHasMoreAfter: scopedHasMoreAfter,
-    authoritativeOldestMessageId: scopedHasMoreBefore === undefined ? undefined : projectionOldestId,
-    authoritativeNewestMessageId: scopedHasMoreAfter === undefined ? undefined : projectionNewestId,
+    authoritativeOldestMessageId: scopedHasMoreBefore === undefined ? undefined : input.projectionOldestId,
+    authoritativeNewestMessageId: scopedHasMoreAfter === undefined ? undefined : input.projectionNewestId,
     boundedViewportObservability: observability ?? buildObservability(false, 0, null)
   }
 }
 
+const createWindowFromRange = (
+  model: MessageViewportGroupModel,
+  range: MessageGroupRange | null,
+  groupCapacity: number,
+  edge: MessageWindow['edge'],
+  authoritative?: WindowTransitionAuthority,
+  observability?: MessageWindow['boundedViewportObservability']
+): MessageWindow => {
+  if (!range || model.groups.length === 0) {
+    return createWindowFromGroups({
+      groups: [],
+      range: null,
+      totalGroupCount: model.groups.length,
+      projectionOldestId: model.groups[0]?.messages[0]?.id,
+      projectionNewestId: model.groups.at(-1)?.messages.at(-1)?.id,
+      groupCapacity,
+      edge,
+      authoritative,
+      observability
+    })
+  }
+  const oldestGroupIndex = Math.max(0, range.oldestGroupIndex)
+  const newestGroupIndex = Math.min(model.groups.length - 1, range.newestGroupIndex)
+  if (oldestGroupIndex > newestGroupIndex) {
+    return createWindowFromGroups({
+      groups: [],
+      range: null,
+      totalGroupCount: model.groups.length,
+      projectionOldestId: model.groups[0]?.messages[0]?.id,
+      projectionNewestId: model.groups.at(-1)?.messages.at(-1)?.id,
+      groupCapacity: clampViewportCapacity(groupCapacity),
+      edge,
+      authoritative,
+      observability
+    })
+  }
+  return createWindowFromGroups({
+    groups: model.groups.slice(oldestGroupIndex, newestGroupIndex + 1),
+    range: { oldestGroupIndex, newestGroupIndex },
+    totalGroupCount: model.groups.length,
+    projectionOldestId: model.groups[0]?.messages[0]?.id,
+    projectionNewestId: model.groups.at(-1)?.messages.at(-1)?.id,
+    groupCapacity,
+    edge,
+    authoritative,
+    observability
+  })
+}
 /**
  * Creates a window anchored at the newest groups in the topic.
  *
@@ -1199,6 +1236,55 @@ const isPureTailAppend = (messages: Message[], previousMessages: Message[]): boo
 }
 
 /**
+ * The one retained-tail range/capacity/observability decision shared by the
+ * parked-tail expansion, the send-append tail reveal, and the validated
+ * append fast path below: retain the oldest boundary, grow capacity with the
+ * retained range up to the calibration bound, and only then trim the older
+ * edge by the exact excess. Inherited omission (groups before the retained
+ * oldest are resident-but-undisplayed) is reported identically here.
+ */
+const resolveRetainedTailRange = (
+  oldestGroupIndex: number,
+  lastGroupIndex: number,
+  capacity: number
+): {
+  range: MessageGroupRange
+  groupCapacity: number
+  observability: NonNullable<MessageWindow['boundedViewportObservability']>
+} | null => {
+  const calibrationDefault = MESSAGE_WINDOW_VIEWPORT_CAPACITY_CALIBRATION_DEFAULT
+  const count = lastGroupIndex - oldestGroupIndex + 1
+  if (count <= 0) return null
+  if (count <= calibrationDefault) {
+    const boundedCapacity = Math.max(capacity, count)
+    const inheritedOmission = oldestGroupIndex > 0
+    return {
+      range: { oldestGroupIndex, newestGroupIndex: lastGroupIndex },
+      groupCapacity: boundedCapacity,
+      observability: {
+        calibrationDefault,
+        boundedCapacity,
+        didTrim: inheritedOmission,
+        trimmedGroups: inheritedOmission ? oldestGroupIndex : 0,
+        trimmedEdge: inheritedOmission ? 'older' : null
+      }
+    }
+  }
+  const requiredTrim = count - calibrationDefault
+  return {
+    range: { oldestGroupIndex: oldestGroupIndex + requiredTrim, newestGroupIndex: lastGroupIndex },
+    groupCapacity: calibrationDefault,
+    observability: {
+      calibrationDefault,
+      boundedCapacity: calibrationDefault,
+      didTrim: true,
+      trimmedGroups: requiredTrim,
+      trimmedEdge: 'older'
+    }
+  }
+}
+
+/**
  * Unified boundary-retention expansion for a parked latest-edge window.
  *
  * Same-route pure append with the committed window parked at the resident tail
@@ -1231,47 +1317,15 @@ const expandParkedTailWindow = (
   const committed = getRangeFromDisplayMessages(model, currentWindow.displayMessages)
   if (!committed) return null
   const lastGroupIndex = model.groups.length - 1
-  const oldest = committed.oldestGroupIndex
-  const count = lastGroupIndex - oldest + 1
-  if (count <= 0) return null
-  const calibrationDefault = MESSAGE_WINDOW_VIEWPORT_CAPACITY_CALIBRATION_DEFAULT
-  if (count <= calibrationDefault) {
-    const boundedCapacity = Math.max(capacity, count)
-    // Inherited omission (same convention as createLatest): groups before the
-    // retained oldest are resident-but-undisplayed, so local older traversal
-    // stays available when store authority is exhausted. Without this the
-    // expansion would report hasMoreOlder=false and break older traversal.
-    const inheritedOmission = oldest > 0
-    return createWindowFromRange(
-      model,
-      { oldestGroupIndex: oldest, newestGroupIndex: lastGroupIndex },
-      boundedCapacity,
-      'latest',
-      cleanAuth,
-      {
-        calibrationDefault,
-        boundedCapacity,
-        didTrim: inheritedOmission,
-        trimmedGroups: inheritedOmission ? oldest : 0,
-        trimmedEdge: inheritedOmission ? 'older' : null
-      }
-    )
-  }
-  const requiredTrim = count - calibrationDefault
-  const observability: MessageWindow['boundedViewportObservability'] = {
-    calibrationDefault,
-    boundedCapacity: calibrationDefault,
-    didTrim: true,
-    trimmedGroups: requiredTrim,
-    trimmedEdge: 'older'
-  }
+  const retained = resolveRetainedTailRange(committed.oldestGroupIndex, lastGroupIndex, capacity)
+  if (!retained) return null
   return createWindowFromRange(
     model,
-    { oldestGroupIndex: oldest + requiredTrim, newestGroupIndex: lastGroupIndex },
-    calibrationDefault,
+    retained.range,
+    retained.groupCapacity,
     'latest',
     cleanAuth,
-    observability
+    retained.observability
   )
 }
 
@@ -1403,6 +1457,176 @@ const tryRefreshWindowEntities = (
   }
 }
 
+/**
+ * Validated parked pure-append expansion without grouping the loaded history.
+ *
+ * A latest-edge window parked at the resident tail, where the new projection
+ * is the previous projection with rows appended AFTER it and every prefix row
+ * is the very same entity object (`messages[i] === previousMessages[i]`).
+ * Strict identity proves the prefix grouping inputs cannot have changed, so
+ * no comparator runs over it: cloned entities, any non-append shape, a held
+ * reading row, and a committed pagination target all return null and keep
+ * the full derivation (reading and browsing commits stay baseline-owned).
+ *
+ * The previous group count is one scalar boundary count using the canonical
+ * semantic key — never a full-history boundary array or set — and must prove
+ * the committed range still ends at the previous tail group. The committed
+ * display groups are then validated by rebuilding them with the canonical
+ * builder over the bounded displayed tail plus the appended suffix (the
+ * builder itself merges a same-semantic-key seam; a duplicate id there makes
+ * its id map smaller than the row count, which this call rejects), and
+ * comparing every rebuilt group with the committed one: a corrupted committed
+ * range/group/display order cannot be trusted, because the full derivation
+ * re-derives those facts anew. Construction reuses `createWindowFromGroups`
+ * with the true full-projection edges and total group count, so authority
+ * scoping and the retained-tail trim/observability stay single-sourced.
+ *
+ * `atPhysicalBottom` needs no gate here: with no held row the retained index
+ * is null by construction, and the follow verdict is the existing
+ * `resolveAppendedTailFollow` rule resolved from the real inputs and the
+ * computed latest-oldest bound — exactly as the full derivation resolves it.
+ */
+const tryExpandParkedTailAppend = (
+  messages: Message[],
+  previousMessages: Message[],
+  currentWindow: MessageWindow,
+  options?: MessageWindowExpansionOptions
+): ReconciledWindowOutcome | null => {
+  if (typeof options?.retainMessageId === 'string' && options.retainMessageId.length > 0) return null
+  if (currentWindow.edge !== 'latest' || currentWindow.paginationTarget === true) return null
+  const capacity = clampViewportCapacity(currentWindow.groupCapacity)
+  if (capacity === 0) return null
+  const range = currentWindow.range
+  if (!range || range.oldestGroupIndex < 0 || range.newestGroupIndex < range.oldestGroupIndex) return null
+  if (currentWindow.displayMessages.length === 0 || currentWindow.displayGroups.length === 0) return null
+  if (currentWindow.displayGroups.length !== range.newestGroupIndex - range.oldestGroupIndex + 1) return null
+  if (previousMessages.length === 0 || messages.length <= previousMessages.length) return null
+  const previousTail = previousMessages.at(-1)
+  if (!previousTail || currentWindow.displayMessages[0]?.id !== previousTail.id) return null
+
+  // Strict identity prefix plus the scalar group-boundary count. Same-object
+  // rows keep their id/role/askId (the only grouping inputs), so the count
+  // addresses the previous projection's groups exactly.
+  let previousGroupCount = 0
+  let lastSemanticKey: string | null = null
+  for (let index = 0; index < previousMessages.length; index++) {
+    const previous = previousMessages[index]
+    if (!previous || messages[index] !== previous) return null
+    const semanticKey = getMessageGroupSemanticKey(previous)
+    if (semanticKey !== lastSemanticKey) {
+      previousGroupCount += 1
+      lastSemanticKey = semanticKey
+    }
+  }
+  if (previousGroupCount === 0) return null
+  if (range.newestGroupIndex !== previousGroupCount - 1) return null
+  if (range.oldestGroupIndex !== previousGroupCount - currentWindow.displayGroups.length) return null
+
+  // One bound: the builder's id map is a duplicate tripwire over exactly the
+  // rows being regrouped — the displayed tail plus the appended suffix.
+  const displayedCount = currentWindow.displayMessages.length
+  const tailStart = previousMessages.length - displayedCount
+  if (tailStart < 0) return null
+  // The displayed tail must begin at a true group boundary. If its first row
+  // shares the predecessor's semantic key, the tail starts mid-group and the
+  // builder would fabricate a partial first group the full derivation (which
+  // re-derives groups over the whole projection) never emits: fall back.
+  if (tailStart > 0) {
+    const predecessor = previousMessages[tailStart - 1]
+    const firstDisplayed = messages[tailStart]
+    if (!predecessor || !firstDisplayed) return null
+    if (getMessageGroupSemanticKey(predecessor) === getMessageGroupSemanticKey(firstDisplayed)) return null
+  }
+  const tailMessages = messages.slice(tailStart)
+  const tailModel = createMessageViewportGroupModel(tailMessages)
+  if (tailModel.messageIdToGroup.size !== tailMessages.length) return null
+  const tailGroups = tailModel.groups.map((group) => ({
+    ...group,
+    range: { start: group.range.start + tailStart, end: group.range.end + tailStart }
+  }))
+  const totalGroupCount = previousGroupCount + tailGroups.length - currentWindow.displayGroups.length
+  if (totalGroupCount < tailGroups.length) return null
+
+  // The committed groups must be exactly the builder's head of this tail.
+  // The one legitimate divergence is the builder extending the LAST committed
+  // group across the seam with appended rows: the builder owns that merge, so
+  // here the last group is checked by strict prefix of its existing refs only
+  // (key, semantic key, start, and every committed member in place) — never
+  // by re-deriving why the rebuilt group may be longer. The remainder of the
+  // rebuilt tail is the appended expansion.
+  const committedCount = currentWindow.displayGroups.length
+  if (committedCount > tailGroups.length) return null
+  for (let groupIndex = 0; groupIndex < committedCount; groupIndex++) {
+    const committed = currentWindow.displayGroups[groupIndex]
+    const rebuilt = tailGroups[groupIndex]
+    if (!committed || !rebuilt) return null
+    if (committed.key !== rebuilt.key || committed.semanticKey !== rebuilt.semanticKey) return null
+    if (committed.range.start !== rebuilt.range.start) return null
+    // A corrupted last-group end must never pass merely because it is last:
+    // every committed index up to the committed end stays pinned; only
+    // indices strictly beyond it (the builder's seam extension) are excused.
+    for (let offset = 0; offset < committed.messages.length; offset++) {
+      if (committed.messages[offset] !== rebuilt.messages[offset]) return null
+    }
+    if (groupIndex < committedCount - 1) {
+      if (committed.range.end !== rebuilt.range.end) return null
+      if (committed.messages.length !== rebuilt.messages.length) return null
+    }
+    // The committed end must sit inside the rebuilt group at the committed
+    // member count: any other placement means the committed slice is not a
+    // prefix of the rebuilt group.
+    if (
+      groupIndex === committedCount - 1 &&
+      committed.range.end !== committed.range.start + committed.messages.length - 1
+    )
+      return null
+  }
+  if (
+    currentWindow.oldestMessageId !== undefined &&
+    currentWindow.oldestMessageId !== currentWindow.displayGroups[0]?.messages[0]?.id
+  )
+    return null
+  if (
+    currentWindow.newestMessageId !== undefined &&
+    currentWindow.newestMessageId !== currentWindow.displayGroups.at(-1)?.messages.at(-1)?.id
+  )
+    return null
+  for (let index = 0; index < displayedCount; index++) {
+    if (currentWindow.displayMessages[index] !== tailMessages[displayedCount - 1 - index]) return null
+  }
+
+  const retained = resolveRetainedTailRange(range.oldestGroupIndex, totalGroupCount - 1, capacity)
+  if (!retained) return null
+  const trimCount = retained.range.oldestGroupIndex - range.oldestGroupIndex
+  if (trimCount < 0 || trimCount > tailGroups.length) return null
+  const slicedGroups = tailGroups.slice(trimCount)
+  if (slicedGroups.length !== retained.range.newestGroupIndex - retained.range.oldestGroupIndex + 1) return null
+
+  return {
+    window: createWindowFromGroups({
+      groups: slicedGroups,
+      range: retained.range,
+      totalGroupCount,
+      projectionOldestId: messages[0]?.id,
+      projectionNewestId: messages.at(-1)?.id,
+      groupCapacity: retained.groupCapacity,
+      edge: 'latest',
+      authoritative: retainedAuthorityDeclaration(currentWindow),
+      observability: retained.observability
+    }),
+    // No held row reaches here, so the retained index is null by construction;
+    // still resolve the one shared follow rule from the real inputs.
+    followsAppendedTail: resolveAppendedTailFollow(
+      messages,
+      previousMessages,
+      currentWindow,
+      null,
+      Math.max(0, totalGroupCount - capacity),
+      options
+    )
+  }
+}
+
 const reconcileInternal = (
   messages: Message[],
   previousMessages: Message[],
@@ -1417,6 +1641,11 @@ const reconcileInternal = (
   // derivation below.
   const refreshed = tryRefreshWindowEntities(messages, previousMessages, currentWindow, options)
   if (refreshed) return { window: refreshed, followsAppendedTail: false }
+  // Strict-identity parked pure append: prove the prefix by reference, regroup
+  // only the bounded displayed tail plus the suffix, and carry the shared
+  // follow verdict. Held-row / pagination commits fall through untouched.
+  const parkedAppend = tryExpandParkedTailAppend(messages, previousMessages, currentWindow, options)
+  if (parkedAppend) return parkedAppend
   const rawCapacity = currentWindow.groupCapacity
   const capacity = clampViewportCapacity(rawCapacity)
   // Retained boundary as an edge-scoped declaration: a flag survives only while
@@ -1691,45 +1920,16 @@ const appendTailWindow = (
     Math.max(0, model.groups.length - Math.max(capacity, Math.min(count, hardcap))),
     options
   )
-  if (count <= hardcap) {
-    const boundedCapacity = Math.max(capacity, count)
-    // Inherited omission (same convention as the parked-tail expansion):
-    // groups before the retained oldest are resident-but-undisplayed, so
-    // local older traversal stays available.
-    const inheritedOmission = oldest > 0
-    return {
-      window: createWindowFromRange(
-        model,
-        { oldestGroupIndex: oldest, newestGroupIndex: lastGroupIndex },
-        boundedCapacity,
-        'latest',
-        cleanAuth,
-        {
-          calibrationDefault: hardcap,
-          boundedCapacity,
-          didTrim: inheritedOmission,
-          trimmedGroups: inheritedOmission ? oldest : 0,
-          trimmedEdge: inheritedOmission ? 'older' : null
-        }
-      ),
-      followsAppendedTail: followAppendedTail
-    }
-  }
-  const requiredTrim = count - hardcap
+  const retained = resolveRetainedTailRange(oldest, lastGroupIndex, capacity)
+  if (!retained) return fallback()
   return {
     window: createWindowFromRange(
       model,
-      { oldestGroupIndex: oldest + requiredTrim, newestGroupIndex: lastGroupIndex },
-      hardcap,
+      retained.range,
+      retained.groupCapacity,
       'latest',
       cleanAuth,
-      {
-        calibrationDefault: hardcap,
-        boundedCapacity: hardcap,
-        didTrim: true,
-        trimmedGroups: requiredTrim,
-        trimmedEdge: 'older'
-      }
+      retained.observability
     ),
     followsAppendedTail: followAppendedTail
   }
