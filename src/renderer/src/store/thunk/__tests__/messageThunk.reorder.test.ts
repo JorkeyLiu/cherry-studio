@@ -3,6 +3,8 @@ import type { Message } from '@renderer/types/newMessage'
 import { AssistantMessageStatus } from '@renderer/types/newMessage'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { reorderMessageGroupThunk } from '../messageGroupReorder'
+
 vi.mock('@logger', () => ({
   loggerService: {
     withContext: () => ({
@@ -76,6 +78,13 @@ vi.mock('i18next', () => ({
   t: (key: string) => key
 }))
 
+// Load the real newMessage module once at file scope (outside any single
+// test), so its heavy module graph is not charged to one test's timeout.
+const actualNewMessage = (await vi.importActual('@renderer/store/newMessage')) as unknown as {
+  messagesSlice: typeof messagesSlice
+  newMessagesActions: typeof newMessagesActions
+}
+
 const createMessage = (overrides: Partial<Message>): Message => ({
   id: 'message-id',
   role: 'assistant',
@@ -134,7 +143,6 @@ describe('reorderMessageGroupThunk — semantic authority reorder', () => {
   })
 
   it('calls ONE semantic DB command with anchor + group order BEFORE any Redux commit', async () => {
-    const { reorderMessageGroupThunk } = await import('../messageGroupReorder')
     const { state } = makeLoadedState()
     const dispatch = vi.fn()
     const getState = vi.fn(() => state)
@@ -160,7 +168,6 @@ describe('reorderMessageGroupThunk — semantic authority reorder', () => {
   })
 
   it('never reads loaded messages to build a full topic list (no selectLoadedMessagesForTopic)', async () => {
-    const { reorderMessageGroupThunk } = await import('../messageGroupReorder')
     const { state } = makeLoadedState()
     const dispatch = vi.fn()
 
@@ -176,7 +183,6 @@ describe('reorderMessageGroupThunk — semantic authority reorder', () => {
   })
 
   it('dispatches exactly one ids-only action carrying the authority order', async () => {
-    const { reorderMessageGroupThunk } = await import('../messageGroupReorder')
     const { state } = makeLoadedState()
     const dispatch = vi.fn()
 
@@ -192,7 +198,6 @@ describe('reorderMessageGroupThunk — semantic authority reorder', () => {
   })
 
   it('does NOT dispatch updateTopicUpdatedAt itself (data source owns the single timestamp dispatch)', async () => {
-    const { reorderMessageGroupThunk } = await import('../messageGroupReorder')
     const { state } = makeLoadedState()
     const dispatch = vi.fn()
 
@@ -204,7 +209,6 @@ describe('reorderMessageGroupThunk — semantic authority reorder', () => {
   })
 
   it('does NOT touch Redux when the DB command fails (no divergent state)', async () => {
-    const { reorderMessageGroupThunk } = await import('../messageGroupReorder')
     const { state } = makeLoadedState()
     const dispatch = vi.fn()
     mocks.reorderAnswerGroup.mockRejectedValue(new Error('CONFLICT'))
@@ -218,7 +222,6 @@ describe('reorderMessageGroupThunk — semantic authority reorder', () => {
   })
 
   it('fail-closed with zero dispatch when a response member has no loaded entity', async () => {
-    const { reorderMessageGroupThunk } = await import('../messageGroupReorder')
     const { state } = makeLoadedState()
     // assistant-2 is in the loaded id list but missing from entities.
     delete (state.messages.entities as Record<string, unknown>)['assistant-2']
@@ -232,7 +235,6 @@ describe('reorderMessageGroupThunk — semantic authority reorder', () => {
   })
 
   it('no-ops without a DB call on empty group ids', async () => {
-    const { reorderMessageGroupThunk } = await import('../messageGroupReorder')
     const { state } = makeLoadedState()
     const dispatch = vi.fn()
 
@@ -245,10 +247,7 @@ describe('reorderMessageGroupThunk — semantic authority reorder', () => {
 
 describe('reorderLoadedMessageIdsForTopic — real reducer projection semantics', () => {
   it('permutes only loaded group slots; outside messages and entities untouched', async () => {
-    const actual = (await vi.importActual('@renderer/store/newMessage')) as unknown as {
-      messagesSlice: typeof messagesSlice
-      newMessagesActions: typeof newMessagesActions
-    }
+    const actual = actualNewMessage
     const userMessage = createMessage({ id: 'user-1', role: 'user', askId: undefined })
     const firstAssistantMessage = createMessage({ id: 'assistant-1', askId, useful: true })
     const secondAssistantMessage = createMessage({ id: 'assistant-2', askId, foldSelected: true })
@@ -286,10 +285,7 @@ describe('reorderLoadedMessageIdsForTopic — real reducer projection semantics'
   })
 
   it('never injects a window-outside member; only the loaded intersection moves', async () => {
-    const actual = (await vi.importActual('@renderer/store/newMessage')) as unknown as {
-      messagesSlice: typeof messagesSlice
-      newMessagesActions: typeof newMessagesActions
-    }
+    const actual = actualNewMessage
     const tailUser = createMessage({ id: 'user-tail', role: 'user', askId: undefined })
     const g1 = createMessage({ id: 'g-1', askId: 'ask-w' })
     const g2 = createMessage({ id: 'g-2', askId: 'ask-w' })
@@ -319,10 +315,7 @@ describe('reorderLoadedMessageIdsForTopic — real reducer projection semantics'
   })
 
   it('fail-closed no-op on slot-count mismatch (group claims a loaded member the order omits)', async () => {
-    const actual = (await vi.importActual('@renderer/store/newMessage')) as unknown as {
-      messagesSlice: typeof messagesSlice
-      newMessagesActions: typeof newMessagesActions
-    }
+    const actual = actualNewMessage
     const g1 = createMessage({ id: 'g-1', askId: 'ask-w' })
     const g2 = createMessage({ id: 'g-2', askId: 'ask-w' })
     const g3 = createMessage({ id: 'g-3', askId: 'ask-w' })

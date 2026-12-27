@@ -1,6 +1,13 @@
+import { bumpDeletionGeneration } from '@renderer/services/topicDeletionInvalidation'
 import type * as NewMessageModule from '@renderer/store/newMessage'
 import type { FetchMessagesWindowRequest, FetchMessagesWindowResponse } from '@shared/chatDb'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  dispatchDeferredRouteWindowRead,
+  isDeferredRouteWindowReceiptCurrent,
+  toDeferredJointPayload
+} from '../messageThunk'
 
 const { mocks } = vi.hoisted(() => ({
   mocks: {
@@ -198,8 +205,6 @@ describe('deferred route-window receipt (unified joint-publish identity)', () =>
   })
 
   it('deferred latest publishes nothing and returns a currently-valid receipt with fresh joint payload', async () => {
-    const { dispatchDeferredRouteWindowRead, isDeferredRouteWindowReceiptCurrent, toDeferredJointPayload } =
-      await import('../messageThunk')
     const state = baseState('t-receipt-1', 'b-new')
     const getState = () => state
     const { exec } = execDispatch(getState)
@@ -223,7 +228,6 @@ describe('deferred route-window receipt (unified joint-publish identity)', () =>
   })
 
   it('deferred around binds the fork anchor and carries authoritative window meta', async () => {
-    const { dispatchDeferredRouteWindowRead, isDeferredRouteWindowReceiptCurrent } = await import('../messageThunk')
     const state = baseState('t-receipt-2', 'b-new')
     const getState = () => state
     const { exec } = execDispatch(getState)
@@ -244,7 +248,6 @@ describe('deferred route-window receipt (unified joint-publish identity)', () =>
   })
 
   it('newer same-topic request supersedes the older receipt (late requestSeq cannot publish)', async () => {
-    const { dispatchDeferredRouteWindowRead, isDeferredRouteWindowReceiptCurrent } = await import('../messageThunk')
     let resolveFirst!: (v: FetchMessagesWindowResponse) => void
     const firstGate = new Promise<FetchMessagesWindowResponse>((r) => (resolveFirst = r))
     mocks.fetchMessagesWindow.mockImplementationOnce(() => firstGate)
@@ -269,7 +272,6 @@ describe('deferred route-window receipt (unified joint-publish identity)', () =>
   })
 
   it('route ABA invalidates the old receipt even when the route returns', async () => {
-    const { dispatchDeferredRouteWindowRead, isDeferredRouteWindowReceiptCurrent } = await import('../messageThunk')
     const state = baseState('t-receipt-4', 'b-a')
     let currentRoute: string | null = 'b-a'
     const getState = () => ({
@@ -292,7 +294,6 @@ describe('deferred route-window receipt (unified joint-publish identity)', () =>
   })
 
   it('active-route mismatch invalidates without a newer request', async () => {
-    const { dispatchDeferredRouteWindowRead, isDeferredRouteWindowReceiptCurrent } = await import('../messageThunk')
     const state = baseState('t-receipt-5', 'b-a')
     let currentRoute: string | null = 'b-a'
     const getState = () => ({
@@ -309,8 +310,6 @@ describe('deferred route-window receipt (unified joint-publish identity)', () =>
   })
 
   it('deletion during fetch invalidates the receipt', async () => {
-    const { dispatchDeferredRouteWindowRead, isDeferredRouteWindowReceiptCurrent } = await import('../messageThunk')
-    const { bumpDeletionGeneration } = await import('@renderer/services/topicDeletionInvalidation')
     const state = baseState('t-receipt-6', 'b-new')
     const getState = () => state
     const { exec } = execDispatch(getState)
@@ -321,7 +320,6 @@ describe('deferred route-window receipt (unified joint-publish identity)', () =>
   })
 
   it('route-generation and resident-applicability advances invalidate independently', async () => {
-    const { dispatchDeferredRouteWindowRead, isDeferredRouteWindowReceiptCurrent } = await import('../messageThunk')
     const state = baseState('t-receipt-7', 'b-new', 1, 0)
     let routeGen = 1
     let applicability = 0
@@ -342,7 +340,6 @@ describe('deferred route-window receipt (unified joint-publish identity)', () =>
   })
 
   it('topic switch invalidates the receipt', async () => {
-    const { dispatchDeferredRouteWindowRead, isDeferredRouteWindowReceiptCurrent } = await import('../messageThunk')
     const state = baseState('t-receipt-8', 'b-new')
     let currentTopic: string | null = 't-receipt-8'
     const getState = () => ({

@@ -3446,11 +3446,10 @@ describe('deferred top refresh — real mounted proof (production receipt/commit
         />
       )
       const { rerender } = render(view())
-      await act(async () => {})
       // Deferred bootstrap still single-flights the mount read: exactly one
       // bundled first read (latest + structure), pending-gated. The matching
       // event below joins it instead of firing a competing read.
-      expect(mocks.fetchMessagesWindow).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(mocks.fetchMessagesWindow).toHaveBeenCalledTimes(1))
       const firstReq = mocks.fetchMessagesWindow.mock.calls[0]?.[0]
       expect(firstReq?.kind).toBe('latest')
       expect(firstReq?.includeStructure).toBe(true)

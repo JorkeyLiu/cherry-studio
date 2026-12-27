@@ -430,7 +430,7 @@ describe('ProviderList connection switcher (no permanent rail, no pane tabs)', (
     const added = addProviderSpy.mock.calls[0][0]
     expect(added.name).toBe('My Connection')
     expect(screen.queryByTestId('provider-switcher-popover')).toBeNull()
-    expect(screen.getByTestId('provider-setting')).toHaveTextContent(added.id)
+    await vi.waitFor(() => expect(screen.getByTestId('provider-setting')).toHaveTextContent(added.id))
   })
 
   it('renames the current connection through the edit popup', async () => {
