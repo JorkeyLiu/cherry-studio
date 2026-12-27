@@ -25,7 +25,9 @@ const mocks = vi.hoisted(() => {
   return {
     dispatch: vi.fn(),
     checkRateLimit: vi.fn(async (..._args: any[]) => false),
-    takePreparedForSend: vi.fn(async (files: any[]) => ({ ready: files ?? [], failed: [] })),
+    takePreparedForSend: vi.fn(
+      async (files: any[]): Promise<PreparedAttachments> => ({ ready: files ?? [], failed: [] })
+    ),
     uploadFiles: vi.fn(async (files: any[], _options?: any) => files ?? []),
     thunkSendMessage: vi.fn((...args: any[]) => ({ type: 'mock/sendMessage', message: args[0], hooks: args[5] })),
     selectActiveBranchId: vi.fn((): string | null => null),
@@ -235,11 +237,16 @@ vi.mock('../InputbarTools', async () => {
   }
   return {
     default: () => {
-      const { setFiles } = provider.useInputbarToolsDispatch()
+      const { setFiles, getFilesRevision } = provider.useInputbarToolsDispatch()
       return React.createElement(
-        'button',
-        { 'data-testid': 'probe-add-file', onClick: () => setFiles((prev: any[]) => [...prev, probeFile]) },
-        'add-file'
+        React.Fragment,
+        null,
+        React.createElement(
+          'button',
+          { 'data-testid': 'probe-add-file', onClick: () => setFiles((prev: any[]) => [...prev, probeFile]) },
+          'add-file'
+        ),
+        React.createElement('span', { 'data-testid': 'probe-files-revision' }, String(getFilesRevision()))
       )
     }
   }
@@ -263,8 +270,9 @@ vi.mock('../tools/components/MentionModelsButton', () => ({
   default: () => null
 }))
 
+import type { PreparedAttachments } from '@renderer/services/AttachmentPreparation'
 import { CacheService } from '@renderer/services/CacheService'
-import { TopicType } from '@renderer/types'
+import { type FileMetadata, TopicType } from '@renderer/types'
 
 import Inputbar from '../Inputbar'
 
@@ -899,6 +907,83 @@ describe('Inputbar send collapse (accepted handover only)', () => {
     expect(screen.getByText('probe.txt')).not.toBeNull()
   })
 
+  it.each([false, true])(
+    'pure-text send (compression disabled=%s) leaves the empty attachment draft untouched',
+    async (disabled) => {
+      mocks.settings.disableImageCompression = disabled
+      const { container } = renderInputbar('topic-1')
+      const textarea = getTextarea(container)
+      fireEvent.change(textarea, { target: { value: 'text only' } })
+      textarea.focus()
+      const revisionBefore = Number(screen.getByTestId('probe-files-revision').textContent)
+      expect(revisionBefore).toBe(0)
+
+      await clickSend()
+      await act(async () => {})
+
+      // Sent text is consumed and the island collapses as before...
+      expect(textarea).toHaveValue('')
+      expect(islandCollapsed(container)).toBe(true)
+      expect(mocks.uploadFiles).not.toHaveBeenCalled()
+      // ...but nothing is written to the already-empty attachment draft: its
+      // ownership revision is unchanged, so subscribers see no spurious edit.
+      expect(Number(screen.getByTestId('probe-files-revision').textContent)).toBe(revisionBefore)
+
+      // Ownership still works afterwards: adding a file is the first edit.
+      fireEvent.click(screen.getByTestId('probe-add-file'))
+      await act(async () => {})
+      expect(screen.getByText('probe.txt')).not.toBeNull()
+      expect(Number(screen.getByTestId('probe-files-revision').textContent)).toBe(revisionBefore + 1)
+    }
+  )
+
+  it('retains failed attachments in the draft (and bumps its revision) on a send', async () => {
+    const failedFile: FileMetadata = {
+      id: 'probe-file-1',
+      name: 'probe.txt',
+      origin_name: 'probe.txt',
+      path: 'probe.txt',
+      size: 10,
+      ext: '.txt',
+      type: 'document',
+      created_at: null,
+      count: 1
+    }
+    const stored: FileMetadata = {
+      id: 'prepared-probe',
+      name: 'probe.webp',
+      origin_name: 'probe.png',
+      path: 'probe.webp',
+      size: 10,
+      ext: '.webp',
+      type: 'image',
+      created_at: null,
+      count: 1
+    }
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'send with attachment' } })
+    fireEvent.click(screen.getByTestId('probe-add-file'))
+    await act(async () => {})
+    mocks.takePreparedForSend.mockImplementationOnce(
+      async (): Promise<PreparedAttachments> => ({ ready: [stored], failed: [failedFile] })
+    )
+    const revisionBefore = Number(screen.getByTestId('probe-files-revision').textContent)
+    expect(revisionBefore).toBe(1)
+
+    // The failed-count warning is the send path's toast seam.
+    ;(window as any).toast = { warning: vi.fn() }
+    await clickSend()
+    await act(async () => {})
+    delete (window as any).toast
+
+    expect(mocks.getUserMessage.mock.calls[0][0]).toMatchObject({ files: [stored] })
+    expect(textarea).toHaveValue('')
+    // Failed attachments stay for the next send: real cleanup, revision moves.
+    expect(screen.getByText('probe.txt')).not.toBeNull()
+    expect(Number(screen.getByTestId('probe-files-revision').textContent)).toBe(revisionBefore + 1)
+  })
+
   it('keeps the island expanded when the send fails', async () => {
     mocks.takePreparedForSend.mockRejectedValueOnce(new Error('handover boom'))
     const { container } = renderInputbar('topic-1')
@@ -989,8 +1074,20 @@ describe('Inputbar attachment handover — decided by the compression setting', 
     fireEvent.click(screen.getByTestId('probe-add-file'))
     await act(async () => {})
 
-    const stored = { id: 'prepared-probe', name: 'probe.webp', origin_name: 'probe.png', ext: '.webp', type: 'image' }
-    mocks.takePreparedForSend.mockImplementationOnce(async () => ({ ready: [stored], failed: [] }))
+    const stored: FileMetadata = {
+      id: 'prepared-probe',
+      name: 'probe.webp',
+      origin_name: 'probe.png',
+      path: 'probe.webp',
+      size: 10,
+      ext: '.webp',
+      type: 'image',
+      created_at: null,
+      count: 1
+    }
+    mocks.takePreparedForSend.mockImplementationOnce(
+      async (): Promise<PreparedAttachments> => ({ ready: [stored], failed: [] })
+    )
 
     await clickSend()
     await act(async () => {})

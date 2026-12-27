@@ -360,7 +360,13 @@ const InputbarInner: FC<InputbarInnerProps> = ({
               // Attachments that failed preparation were never sent: they stay
               // in the composer so the next send retries them, and nothing is
               // lost by the accepted handover.
-              setFiles(prepared.failed)
+              // Pure-text send: the snapshot and the retained failures are both
+              // empty, and the unchanged revision proves the current draft is
+              // that same empty list — writing a fresh [] would only bump the
+              // attachment revision and notify subscribers of a non-edit.
+              if (sendFilesSnapshot.length > 0 || prepared.failed.length > 0) {
+                setFiles(prepared.failed)
+              }
               clearedAny = true
             }
             // Layout-only resize runs only when this send actually cleared.
