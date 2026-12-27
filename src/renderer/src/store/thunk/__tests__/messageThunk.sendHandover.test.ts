@@ -453,4 +453,141 @@ describe('sendMessage handover result (accepted)', () => {
     expect(mocks.appendMessage).toHaveBeenCalledTimes(3)
     expect(mocks.queueAdd).toHaveBeenCalledTimes(2)
   })
+  it(
+    'user-row milestone fires exactly once at the user ack, before the pending anchor completes',
+    { timeout: 60_000 },
+    async () => {
+      let resolveAnchor: (() => void) | undefined
+      mocks.ensureTopicAnchorEstablished.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveAnchor = resolve
+          })
+      )
+      const onUserRowAccepted = vi.fn()
+      const { sendMessage } = await import('../messageThunk')
+      const dispatch = vi.fn()
+      const pending = sendMessage(createUserMessage(), [], makeAssistant() as never, 't-1', undefined, {
+        onUserRowAccepted
+      })(dispatch, () => storeState as never)
+      await vi.waitFor(() => {
+        expect(mocks.ensureTopicAnchorEstablished).toHaveBeenCalledTimes(1)
+      })
+      expect(onUserRowAccepted).toHaveBeenCalledTimes(1)
+      expect(mocks.appendMessage).toHaveBeenCalledTimes(1)
+      expect(mocks.queueAdd).not.toHaveBeenCalled()
+      resolveAnchor!()
+      await expect(pending).resolves.toEqual({ accepted: true })
+      expect(onUserRowAccepted).toHaveBeenCalledTimes(1)
+      expect(mocks.appendMessage).toHaveBeenCalledTimes(2)
+      expect(mocks.queueAdd).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('user-row milestone fires before the pending assistant stub append resolves', { timeout: 60_000 }, async () => {
+    let resolveStub: ((ack: unknown) => void) | undefined
+    let stubArgs: unknown[] | undefined
+    let calls = 0
+    mocks.appendMessage.mockImplementation((async (...args: unknown[]) => {
+      calls += 1
+      if (calls === 1) return (echoAck as (...a: never[]) => unknown)(...(args as never[]))
+      stubArgs = args
+      return new Promise<unknown>((resolve) => {
+        resolveStub = resolve
+      })
+    }) as never)
+    const onUserRowAccepted = vi.fn()
+    const { sendMessage } = await import('../messageThunk')
+    const dispatch = vi.fn()
+    const pending = sendMessage(createUserMessage(), [], makeAssistant() as never, 't-1', undefined, {
+      onUserRowAccepted
+    })(dispatch, () => storeState as never)
+    await vi.waitFor(() => {
+      expect(mocks.appendMessage).toHaveBeenCalledTimes(2)
+    })
+    expect(onUserRowAccepted).toHaveBeenCalledTimes(1)
+    expect(mocks.queueAdd).not.toHaveBeenCalled()
+    resolveStub!((echoAck as (...a: never[]) => unknown)(...(stubArgs as never[])))
+    await expect(pending).resolves.toEqual({ accepted: true })
+    expect(onUserRowAccepted).toHaveBeenCalledTimes(1)
+    expect(mocks.queueAdd).toHaveBeenCalledTimes(1)
+  })
+
+  it(
+    'user-row milestone fires when a stale route filters publication of the acknowledged row',
+    { timeout: 60_000 },
+    async () => {
+      mocks.appendMessage.mockImplementation((async (...args: unknown[]) => {
+        const tb = storeState.topicBranch!
+        tb.activeBranchIdByTopic['t-1'] = 'b1'
+        tb.routeGenerationByTopic['t-1'] = 1
+        return (echoAck as (...a: never[]) => unknown)(...(args as never[]))
+      }) as never)
+      const onUserRowAccepted = vi.fn()
+      const { sendMessage } = await import('../messageThunk')
+      const dispatch = vi.fn()
+      const result = await sendMessage(
+        createUserMessage(),
+        [],
+        makeAssistant() as never,
+        't-1',
+        { route: null, generation: 0 },
+        { onUserRowAccepted }
+      )(dispatch, () => storeState as never)
+      expect(mocks.applyAppendAck).not.toHaveBeenCalled()
+      expect(onUserRowAccepted).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ accepted: true })
+      expect(mocks.queueAdd).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('no milestone on pre-ack failure; exactly one on late anchor failure', { timeout: 60_000 }, async () => {
+    const onUserRowAccepted = vi.fn()
+    const { sendMessage } = await import('../messageThunk')
+    const dispatch = vi.fn()
+    mocks.appendMessage.mockRejectedValueOnce(new Error('db down'))
+    const failed = await sendMessage(createUserMessage(), [], makeAssistant() as never, 't-1', undefined, {
+      onUserRowAccepted
+    })(dispatch, () => storeState as never)
+    expect(failed).toEqual({ accepted: false })
+    expect(onUserRowAccepted).not.toHaveBeenCalled()
+    mocks.ensureTopicAnchorEstablished.mockRejectedValueOnce(new Error('anchor down'))
+    const lateFailed = await sendMessage(createUserMessage(), [], makeAssistant() as never, 't-1', undefined, {
+      onUserRowAccepted
+    })(dispatch, () => storeState as never)
+    expect(lateFailed).toEqual({ accepted: true })
+    expect(onUserRowAccepted).toHaveBeenCalledTimes(1)
+    expect(mocks.queueAdd).not.toHaveBeenCalled()
+  })
+
+  it('a throwing milestone callback does not interrupt the handover pipeline', { timeout: 60_000 }, async () => {
+    const onUserRowAccepted = vi.fn(() => {
+      throw new Error('ui boom')
+    })
+    const { sendMessage } = await import('../messageThunk')
+    const dispatch = vi.fn()
+    const result = await sendMessage(createUserMessage(), [], makeAssistant() as never, 't-1', undefined, {
+      onUserRowAccepted
+    })(dispatch, () => storeState as never)
+    expect(result).toEqual({ accepted: true })
+    expect(onUserRowAccepted).toHaveBeenCalledTimes(1)
+    expect(mocks.appendMessage).toHaveBeenCalledTimes(2)
+    expect(mocks.queueAdd).toHaveBeenCalledTimes(1)
+  })
+
+  it('multi-model milestone fires exactly once for the single acknowledged user row', { timeout: 60_000 }, async () => {
+    const mentionA = { id: 'mention-a', provider: 'p', name: 'A', group: 'g' }
+    const mentionB = { id: 'mention-b', provider: 'p', name: 'B', group: 'g' }
+    const onUserRowAccepted = vi.fn()
+    const { sendMessage } = await import('../messageThunk')
+    const dispatch = vi.fn()
+    const userMessage = { ...createUserMessage(), mentions: [mentionA, mentionB] }
+    const result = await sendMessage(userMessage, [], makeAssistant() as never, 't-1', undefined, {
+      onUserRowAccepted
+    })(dispatch, () => storeState as never)
+    expect(result).toEqual({ accepted: true })
+    expect(onUserRowAccepted).toHaveBeenCalledTimes(1)
+    expect(mocks.appendMessage).toHaveBeenCalledTimes(3)
+    expect(mocks.queueAdd).toHaveBeenCalledTimes(2)
+  })
 })

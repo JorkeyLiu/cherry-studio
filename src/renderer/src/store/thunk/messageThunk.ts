@@ -1206,13 +1206,31 @@ export interface SendRoutePin {
 export interface SendMessageResult {
   accepted: boolean
 }
+/**
+ * Operation-scoped UI milestone for ONE ordinary send. `onUserRowAccepted`
+ * fires exactly once, synchronously, immediately after the user append's
+ * Main acknowledgment has been validated and its publication ATTEMPT has
+ * run (a stale route may filter the publication itself; the owned row is
+ * still acknowledged). It precedes the anchor establishment, the assistant
+ * stub append, and queue admission, so a caller may consume its sent draft
+ * at the earliest authoritative point without waiting for admission.
+ *
+ * The callback is a UI notification only: the thunk contains any throw it
+ * raises (logged, then swallowed) so it can never interrupt anchor, stub,
+ * queue, or the returned handover result. It carries no message, route, or
+ * registry state — the caller closes over its own send snapshot guards.
+ */
+export interface SendHandoverHooks {
+  onUserRowAccepted?: () => void
+}
 export const sendMessage =
   (
     userMessage: Message,
     userMessageBlocks: MessageBlock[],
     assistant: Assistant,
     topicId: Topic['id'],
-    routePin?: SendRoutePin
+    routePin?: SendRoutePin,
+    handoverHooks?: SendHandoverHooks
   ) =>
   async (dispatch: AppDispatch, getState: () => RootState): Promise<SendMessageResult> => {
     // LOCK-004: one correlation context per send, threaded explicitly through
@@ -1272,6 +1290,20 @@ export const sendMessage =
       // no assistant stub, no provider queue. Nothing authoritatively received.
       if (!userEntryValid) {
         return { accepted: false }
+      }
+      // User-row milestone: exactly once, at the earliest authoritative
+      // point of this send — the Main ack validated and its publication
+      // attempted above (a stale route may have filtered the publication;
+      // the owned row is still acknowledged). Fires before the
+      // attachment-only end, anchor establishment, assistant stub, and
+      // queue admission, so the caller can consume its sent draft without
+      // waiting for admission. UI notification only: a throw is contained
+      // (logged) and never interrupts the business pipeline or the
+      // returned handover result below.
+      try {
+        handoverHooks?.onUserRowAccepted?.()
+      } catch (hookError) {
+        logger.warn('sendMessage: user-row milestone callback failed (contained):', hookError as Error)
       }
       // Associated blocks ride the same atomic row/capability commit above
       // (rootReducer): no separate block dispatch follows.

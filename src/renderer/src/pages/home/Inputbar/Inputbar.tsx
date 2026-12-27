@@ -319,12 +319,37 @@ const InputbarInner: FC<InputbarInnerProps> = ({
         // display metadata on the pinned route. Files were prepared above.
         const { message, blocks } = getUserMessage(baseUserMessage)
         message.traceId = parent?.spanContext().traceId
-        // Await the handover (admission, never stream): the result reports only
-        // the authoritative user-row receipt. Only an accepted handover with an
-        // unchanged draft consumes it; anything typed or attached meanwhile is
-        // the next composition and is retained.
-        const handover = await dispatch(_sendMessage(message, blocks, sendAssistant, sendTopicId, sendRoutePin))
-        if (handover?.accepted) {
+        // Sent-draft consumption at the user-row milestone: the thunk fires
+        // this synchronously once Main has acknowledged the user row (after
+        // its publication attempt, even when a stale route filtered the
+        // publication) — before anchor, assistant stub, and queue admission.
+        // The existing revision guards are preserved verbatim: only an
+        // unchanged text/files draft is consumed, anything typed or attached
+        // meanwhile (including ABA edits and post-ack compositions) is the
+        // next composition and stays untouched. This is the ONLY clear for
+        // this send; the handover result below never clears again. The
+        // in-flight guard is held by runSend through admission regardless,
+        // so consumption cannot open a concurrent-send window. A throw from
+        // the draft stores is contained by the thunk and logged here, never
+        // interrupting anchor/stub/queue business.
+        // Collapse eligibility for this send, by draft revision only (never
+        // content). `draftUneditedAtAck` is judged when the milestone runs:
+        // both revisions still equal the send-time captures. The post-ack
+        // revisions are captured in the milestone's finally — the
+        // synchronous revision counters advance even when a draft store
+        // throws mid-cleanup, so the capture is valid on the throw path —
+        // and admission may collapse only if both revisions are still
+        // exactly those values. Any edit before the ack or after the ack
+        // cleanup therefore keeps the island expanded for the next
+        // composition, while an untouched send collapses exactly as before.
+        let draftUneditedAtAck = false
+        let postAckTextRevision: number | undefined
+        let postAckFilesRevision: number | undefined
+        const consumeSentDraft = () => {
+          // Judge collapse eligibility against the send-time captures before
+          // cleanup mutates the revisions.
+          draftUneditedAtAck =
+            getTextRevision() === expectedTextRevision && getFilesRevision() === expectedFilesRevision
           try {
             let clearedAny = false
             if (getTextRevision() === expectedTextRevision) {
@@ -342,19 +367,51 @@ const InputbarInner: FC<InputbarInnerProps> = ({
             if (clearedAny) {
               setTimeoutTimer('sendMessage_2', () => resizeTextArea(), 0)
             }
+          } catch (error) {
+            logger.warn('Failed to consume sent draft at user-row milestone:', error as Error)
           } finally {
-            // Stale-send guard: a topic switch during the awaits above must
-            // not collapse the new topic's composer. Draft cleanup above is
-            // revision-guarded and stays unconditional; only the island
-            // collapse is send-topic scoped.
-            if (latestTopicIdRef.current === sendTopicId) {
-              // Accepted handover collapses the island: the sent draft is done
-              // and the composer returns to its capsule. Focus stays on the
-              // retained editing surface, so the next message (or the first IME
-              // key) can start immediately. Never listen to SEND_MESSAGE or
-              // generating/loading state for this.
-              setIsExpanded(false)
-            }
+            // Capture the post-cleanup revisions unconditionally: the
+            // synchronous counters have already advanced for any setText/
+            // setFiles call the cleanup made, including one that threw.
+            postAckTextRevision = getTextRevision()
+            postAckFilesRevision = getFilesRevision()
+          }
+        }
+        // Await the handover (admission, never stream): the result still
+        // reports only the authoritative user-row receipt for callers, and
+        // the island collapse below remains scoped to it. Draft consumption
+        // already happened at the milestone above; nothing is cleared here.
+        const handover = await dispatch(
+          _sendMessage(message, blocks, sendAssistant, sendTopicId, sendRoutePin, {
+            onUserRowAccepted: consumeSentDraft
+          })
+        )
+        if (handover?.accepted) {
+          // Stale-send guards: a topic switch during the awaits above must
+          // not collapse the new topic's composer, and neither must an edit
+          // to the draft (see below). Draft cleanup at the milestone is
+          // revision-guarded and stays unconditional; only the island
+          // collapse is send-topic scoped.
+          // The collapse is also revision-scoped: an edit before the ack OR
+          // after the ack cleanup means the composer now holds the next
+          // composition, which an old admission must never collapse out from
+          // under the user (its focus/next keystroke behavior belongs to
+          // that composition). An untouched draft collapses exactly as
+          // before — including the contained-throw path, whose revisions
+          // were captured in the milestone finally.
+          const draftUneditedThroughAdmission =
+            draftUneditedAtAck &&
+            postAckTextRevision !== undefined &&
+            postAckFilesRevision !== undefined &&
+            getTextRevision() === postAckTextRevision &&
+            getFilesRevision() === postAckFilesRevision
+          if (latestTopicIdRef.current === sendTopicId && draftUneditedThroughAdmission) {
+            // Accepted handover collapses the island: the sent draft is done
+            // and the composer returns to its capsule. Focus stays on the
+            // retained editing surface, so the next message (or the first IME
+            // key) can start immediately. Never listen to SEND_MESSAGE or
+            // generating/loading state for this.
+            setIsExpanded(false)
           }
         }
       } catch (error) {

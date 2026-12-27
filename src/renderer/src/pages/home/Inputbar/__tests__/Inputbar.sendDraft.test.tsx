@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => {
     checkRateLimit: vi.fn(async (..._args: any[]) => false),
     takePreparedForSend: vi.fn(async (files: any[]) => ({ ready: files ?? [], failed: [] })),
     uploadFiles: vi.fn(async (files: any[], _options?: any) => files ?? []),
-    thunkSendMessage: vi.fn((...args: any[]) => ({ type: 'mock/sendMessage', message: args[0] })),
+    thunkSendMessage: vi.fn((...args: any[]) => ({ type: 'mock/sendMessage', message: args[0], hooks: args[5] })),
     selectActiveBranchId: vi.fn((): string | null => null),
     selectRouteGeneration: vi.fn((): number => 0),
     storeGetState: vi.fn(() => ({}) as any),
@@ -319,7 +319,14 @@ beforeEach(() => {
   mocks.selectActiveBranchId.mockClear()
   mocks.selectRouteGeneration.mockClear()
   mocks.storeGetState.mockClear()
-  mocks.dispatch.mockResolvedValue({ accepted: true } as any)
+  // Default dispatch mock: like the real thunk, fire the user-row milestone
+  // for accepted handovers. Tests that need the milestone timing under
+  // their own control install their own mockImplementationOnce below and
+  // invoke action.hooks.onUserRowAccepted() themselves.
+  mocks.dispatch.mockImplementation(async (action: any) => {
+    action?.hooks?.onUserRowAccepted?.()
+    return { accepted: true }
+  })
   mocks.checkRateLimit.mockResolvedValue(false as any)
   mocks.takePreparedForSend.mockImplementation(async (files: any[]) => ({ ready: files ?? [], failed: [] }))
   mocks.selectActiveBranchId.mockReturnValue(null)
@@ -498,14 +505,17 @@ describe('Inputbar send-draft lifecycle', () => {
       await act(async () => {})
       expect(mocks.thunkSendMessage).toHaveBeenCalledTimes(1)
       expect(textarea).toHaveValue('kept draft')
-      mocks.dispatch.mockResolvedValueOnce({ accepted: true } as any)
+      mocks.dispatch.mockImplementationOnce(async (action: any) => {
+        action?.hooks?.onUserRowAccepted?.()
+        return { accepted: true }
+      })
       fireEvent.click(screen.getByTestId('send-message-button'))
       await act(async () => {})
       await act(async () => {})
       expect(mocks.thunkSendMessage).toHaveBeenCalledTimes(2)
       expect(textarea).toHaveValue('')
     })
-    it('(e) handover waits for admission not stream: no sync clear, guard serializes rapid sends', async () => {
+    it('(e) handover waits for admission not stream: no clear before the milestone, guard serializes rapid sends', async () => {
       let resolveDispatch: ((result: unknown) => void) | undefined
       const { container } = renderInputbar('topic-1')
       const textarea = getTextarea(container)
@@ -520,11 +530,20 @@ describe('Inputbar send-draft lifecycle', () => {
       )
       fireEvent.click(screen.getByTestId('send-message-button'))
       await act(async () => {})
-      // Admission still pending: nothing cleared yet, second activation is refused.
+      // Admission (and the user-row milestone) still pending: nothing cleared
+      // yet, and the second activation is refused by the in-flight guard.
       expect(textarea).toHaveValue('first')
       fireEvent.click(screen.getByTestId('send-message-button'))
       await act(async () => {})
       expect(mocks.thunkSendMessage).toHaveBeenCalledTimes(1)
+      // The real thunk fires the milestone before admission settles.
+      const pendingAction = mocks.dispatch.mock.calls.find((call: any[]) => call[0]?.type === 'mock/sendMessage')?.[0]
+      act(() => {
+        pendingAction.hooks.onUserRowAccepted()
+      })
+      expect(textarea).toHaveValue('')
+      await act(async () => {})
+      await act(async () => {})
       resolveDispatch!({ accepted: true })
       await act(async () => {})
       await act(async () => {})
@@ -536,6 +555,130 @@ describe('Inputbar send-draft lifecycle', () => {
       await act(async () => {})
       expect(mocks.thunkSendMessage).toHaveBeenCalledTimes(2)
       expect(textarea).toHaveValue('')
+    })
+
+    it('(f) milestone consumes the unchanged draft while admission is still pending; post-ack edits and reentry stay guarded', async () => {
+      let resolveDispatch: ((result: unknown) => void) | undefined
+      const { container } = renderInputbar('topic-1')
+      const textarea = getTextarea(container)
+      fireEvent.change(textarea, { target: { value: 'consume at ack' } })
+      mocks.dispatch.mockClear()
+      mocks.dispatch.mockImplementationOnce(
+        () =>
+          new Promise<any>((resolve) => {
+            resolveDispatch = resolve
+          })
+      )
+      fireEvent.click(screen.getByTestId('send-message-button'))
+      await act(async () => {})
+      const action = mocks.dispatch.mock.calls.find((call: any[]) => call[0]?.type === 'mock/sendMessage')?.[0]
+      expect(action).toBeDefined()
+      const hooks = action.hooks
+      expect(hooks).toBeDefined()
+      // Before the milestone: admission pending, draft untouched, reentry refused.
+      expect(textarea).toHaveValue('consume at ack')
+      fireEvent.click(screen.getByTestId('send-message-button'))
+      await act(async () => {})
+      expect(mocks.thunkSendMessage).toHaveBeenCalledTimes(1)
+      // User-row acknowledgement: synchronous immediate consumption.
+      act(() => {
+        hooks.onUserRowAccepted()
+      })
+      expect(textarea).toHaveValue('')
+      // A composition started after the ack belongs to the next message: the
+      // late admission settlement must not clear it or reentry must stay refused.
+      fireEvent.change(textarea, { target: { value: 'next composition' } })
+      fireEvent.click(screen.getByTestId('send-message-button'))
+      await act(async () => {})
+      expect(mocks.thunkSendMessage).toHaveBeenCalledTimes(1)
+      resolveDispatch!({ accepted: true })
+      await act(async () => {})
+      await act(async () => {})
+      expect(textarea).toHaveValue('next composition')
+      // Once the first send fully settles, the next composition can send.
+      fireEvent.click(screen.getByTestId('send-message-button'))
+      await act(async () => {})
+      await act(async () => {})
+      expect(mocks.thunkSendMessage).toHaveBeenCalledTimes(2)
+      expect(mocks.getUserMessage.mock.calls[1][0]).toMatchObject({ content: 'next composition' })
+      expect(textarea).toHaveValue('')
+    })
+
+    it('(g) a throwing milestone callback still collapses and clears; business pipeline continues', async () => {
+      const { container } = renderInputbar('topic-1')
+      const textarea = getTextarea(container)
+      fireEvent.change(textarea, { target: { value: 'boom at ack' } })
+      mocks.dispatch.mockClear()
+      const setSpy = vi.spyOn(CacheService, 'set').mockImplementationOnce(() => {
+        throw new Error('post-accept boom')
+      })
+      // Fire the milestone like the real thunk (which contains UI throws);
+      // the callback's own draft-store containment is exercised here, and
+      // the thunk-side containment is pinned in messageThunk.sendHandover.
+      mocks.dispatch.mockImplementationOnce((action: any) => {
+        action.hooks.onUserRowAccepted()
+        return Promise.resolve({ accepted: true })
+      })
+      try {
+        await clickSend()
+      } finally {
+        setSpy.mockRestore()
+      }
+      expect(textarea).toHaveValue('')
+      expect(container.querySelector('#inputbar')?.classList.contains('is-collapsed')).toBe(true)
+    })
+
+    it('(h) post-ack edit before admission settles is retained (no second clear)', async () => {
+      let resolveDispatch: ((result: unknown) => void) | undefined
+      const { container } = renderInputbar('topic-1')
+      const textarea = getTextarea(container)
+      fireEvent.change(textarea, { target: { value: 'first' } })
+      mocks.dispatch.mockClear()
+      mocks.dispatch.mockImplementationOnce(
+        () =>
+          new Promise<any>((resolve) => {
+            resolveDispatch = resolve
+          })
+      )
+      fireEvent.click(screen.getByTestId('send-message-button'))
+      await act(async () => {})
+      const action = mocks.dispatch.mock.calls.find((call: any[]) => call[0]?.type === 'mock/sendMessage')?.[0]
+      act(() => {
+        action.hooks.onUserRowAccepted()
+      })
+      expect(textarea).toHaveValue('')
+      fireEvent.change(textarea, { target: { value: 'typed after ack' } })
+      resolveDispatch!({ accepted: true })
+      await act(async () => {})
+      await act(async () => {})
+      expect(textarea).toHaveValue('typed after ack')
+    })
+
+    it('(i) late failure after milestone: draft already consumed, no fragile re-clear, island stays expanded', async () => {
+      let rejectDispatch: ((error: unknown) => void) | undefined
+      const { container } = renderInputbar('topic-1')
+      const textarea = getTextarea(container)
+      fireEvent.change(textarea, { target: { value: 'consumed then fails' } })
+      mocks.dispatch.mockClear()
+      mocks.dispatch.mockImplementationOnce(
+        () =>
+          new Promise<any>((_resolve, reject) => {
+            rejectDispatch = reject
+          })
+      )
+      fireEvent.click(screen.getByTestId('send-message-button'))
+      await act(async () => {})
+      const action = mocks.dispatch.mock.calls.find((call: any[]) => call[0]?.type === 'mock/sendMessage')?.[0]
+      act(() => {
+        action.hooks.onUserRowAccepted()
+      })
+      expect(textarea).toHaveValue('')
+      fireEvent.change(textarea, { target: { value: 'keep me' } })
+      rejectDispatch!(new Error('late boom'))
+      await act(async () => {})
+      await act(async () => {})
+      expect(textarea).toHaveValue('keep me')
+      expect(container.querySelector('#inputbar')?.classList.contains('is-collapsed')).toBe(false)
     })
   })
 })
@@ -553,7 +696,10 @@ describe('Inputbar send collapse (accepted handover only)', () => {
     expect(islandCollapsed(container)).toBe(false)
 
     mocks.dispatch.mockClear()
-    mocks.dispatch.mockResolvedValueOnce({ accepted: true } as any)
+    mocks.dispatch.mockImplementationOnce(async (action: any) => {
+      action?.hooks?.onUserRowAccepted?.()
+      return { accepted: true }
+    })
     await clickSend()
     await act(async () => {})
     expect(textarea).toHaveValue('')
@@ -625,6 +771,134 @@ describe('Inputbar send collapse (accepted handover only)', () => {
     expect(newTextarea).toHaveValue('topic-2 draft')
   })
 
+  it('does not collapse when the next composition starts before the ack (pre-ack edit)', async () => {
+    let resolveDispatch: ((result: unknown) => void) | undefined
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'sent text' } })
+    textarea.focus()
+    expect(islandCollapsed(container)).toBe(false)
+    mocks.dispatch.mockClear()
+    mocks.dispatch.mockImplementationOnce(
+      () =>
+        new Promise<any>((resolve) => {
+          resolveDispatch = resolve
+        })
+    )
+    fireEvent.click(screen.getByTestId('send-message-button'))
+    await act(async () => {})
+    // Edit during the pending handover, before the user-row milestone.
+    fireEvent.change(textarea, { target: { value: 'editing already' } })
+    const action = mocks.dispatch.mock.calls.find((call: any[]) => call[0]?.type === 'mock/sendMessage')?.[0]
+    act(() => {
+      action.hooks.onUserRowAccepted()
+    })
+    // Independent revision guard: the pre-ack edit is retained, not cleared.
+    expect(textarea).toHaveValue('editing already')
+    resolveDispatch!({ accepted: true })
+    await act(async () => {})
+    await act(async () => {})
+    // Admission must not collapse the actively edited composer.
+    expect(islandCollapsed(container)).toBe(false)
+    expect(document.activeElement).toBe(textarea)
+    expect(textarea).toHaveValue('editing already')
+  })
+
+  it('does not collapse when the next composition starts after the ack (post-ack edit)', async () => {
+    let resolveDispatch: ((result: unknown) => void) | undefined
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'sent text' } })
+    textarea.focus()
+    expect(islandCollapsed(container)).toBe(false)
+    mocks.dispatch.mockClear()
+    mocks.dispatch.mockImplementationOnce(
+      () =>
+        new Promise<any>((resolve) => {
+          resolveDispatch = resolve
+        })
+    )
+    fireEvent.click(screen.getByTestId('send-message-button'))
+    await act(async () => {})
+    const action = mocks.dispatch.mock.calls.find((call: any[]) => call[0]?.type === 'mock/sendMessage')?.[0]
+    act(() => {
+      action.hooks.onUserRowAccepted()
+    })
+    expect(textarea).toHaveValue('')
+    // Next composition begins while admission is still pending.
+    fireEvent.change(textarea, { target: { value: 'next draft' } })
+    resolveDispatch!({ accepted: true })
+    await act(async () => {})
+    await act(async () => {})
+    expect(islandCollapsed(container)).toBe(false)
+    expect(document.activeElement).toBe(textarea)
+    expect(textarea).toHaveValue('next draft')
+  })
+
+  it('does not collapse after an ABA edit before the ack (revision, not content)', async () => {
+    let resolveDispatch: ((result: unknown) => void) | undefined
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'hello' } })
+    textarea.focus()
+    expect(islandCollapsed(container)).toBe(false)
+    mocks.dispatch.mockClear()
+    mocks.dispatch.mockImplementationOnce(
+      () =>
+        new Promise<any>((resolve) => {
+          resolveDispatch = resolve
+        })
+    )
+    fireEvent.click(screen.getByTestId('send-message-button'))
+    await act(async () => {})
+    // Away and back to the exact sent text: content equal, revision advanced.
+    fireEvent.change(textarea, { target: { value: 'hello world' } })
+    fireEvent.change(textarea, { target: { value: 'hello' } })
+    const action = mocks.dispatch.mock.calls.find((call: any[]) => call[0]?.type === 'mock/sendMessage')?.[0]
+    act(() => {
+      action.hooks.onUserRowAccepted()
+    })
+    expect(textarea).toHaveValue('hello')
+    resolveDispatch!({ accepted: true })
+    await act(async () => {})
+    await act(async () => {})
+    expect(islandCollapsed(container)).toBe(false)
+    expect(document.activeElement).toBe(textarea)
+    expect(textarea).toHaveValue('hello')
+  })
+
+  it('does not collapse when an attachment is added after the ack', async () => {
+    let resolveDispatch: ((result: unknown) => void) | undefined
+    const { container } = renderInputbar('topic-1')
+    const textarea = getTextarea(container)
+    fireEvent.change(textarea, { target: { value: 'sent text' } })
+    textarea.focus()
+    expect(islandCollapsed(container)).toBe(false)
+    mocks.dispatch.mockClear()
+    mocks.dispatch.mockImplementationOnce(
+      () =>
+        new Promise<any>((resolve) => {
+          resolveDispatch = resolve
+        })
+    )
+    fireEvent.click(screen.getByTestId('send-message-button'))
+    await act(async () => {})
+    const action = mocks.dispatch.mock.calls.find((call: any[]) => call[0]?.type === 'mock/sendMessage')?.[0]
+    act(() => {
+      action.hooks.onUserRowAccepted()
+    })
+    expect(textarea).toHaveValue('')
+    fireEvent.click(screen.getByTestId('probe-add-file'))
+    await act(async () => {})
+    expect(screen.getByText('probe.txt')).not.toBeNull()
+    resolveDispatch!({ accepted: true })
+    await act(async () => {})
+    await act(async () => {})
+    expect(islandCollapsed(container)).toBe(false)
+    expect(document.activeElement).toBe(textarea)
+    expect(screen.getByText('probe.txt')).not.toBeNull()
+  })
+
   it('keeps the island expanded when the send fails', async () => {
     mocks.takePreparedForSend.mockRejectedValueOnce(new Error('handover boom'))
     const { container } = renderInputbar('topic-1')
@@ -647,7 +921,10 @@ describe('Inputbar send collapse (accepted handover only)', () => {
     expect(islandCollapsed(container)).toBe(false)
 
     mocks.dispatch.mockClear()
-    mocks.dispatch.mockResolvedValueOnce({ accepted: true } as any)
+    mocks.dispatch.mockImplementationOnce(async (action: any) => {
+      action?.hooks?.onUserRowAccepted?.()
+      return { accepted: true }
+    })
     const setSpy = vi.spyOn(CacheService, 'set').mockImplementationOnce(() => {
       throw new Error('post-accept boom')
     })
