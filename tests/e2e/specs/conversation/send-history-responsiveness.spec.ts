@@ -26,8 +26,7 @@
  * stability, history selection/content preservation, follow-bottom), while
  * structural/count protection lives in the component test
  * (MessageGroup.historyFanout). Requires a fresh production build before the
- * run (`pnpm build`, then `pnpm test:e2e <this file>`); this file is
- * preparation only and was never executed here.
+ * run (`pnpm build`, then `pnpm test:e2e <this file>`).
  */
 import type { Page } from '@playwright/test'
 
@@ -186,7 +185,11 @@ async function seedTopicViaMainAuthority(
         const chatDb = api?.chatDb
         if (!chatDb || typeof chatDb.ensureTopic !== 'function' || typeof chatDb.pasteMessagesToTopic !== 'function')
           return { ok: false, err: 'chatDb missing' }
-        const ensured = await chatDb.ensureTopic({ topicId, assistantId, name })
+        // Seed-only: this is a pre-named historical topic, not a fresh topic
+        // awaiting auto-naming. Marking it ineligible prevents the post-send
+        // auto-naming summary request from polluting the exactly-one
+        // ordinary-send request proof (the count assertion stays unfiltered).
+        const ensured = await chatDb.ensureTopic({ topicId, assistantId, name, isAutoNamingEligible: false })
         if (!ensured || ensured.ok !== true) return { ok: false, err: `ensureTopic failed ${JSON.stringify(ensured)}` }
         const pasted = await chatDb.pasteMessagesToTopic({ topicId, entries })
         if (!pasted || pasted.ok !== true) return { ok: false, err: `paste failed ${JSON.stringify(pasted)}` }
