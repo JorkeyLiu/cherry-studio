@@ -130,22 +130,205 @@ async function findStreamingBlock(page: import('@playwright/test').Page): Promis
 const CONTINUITY_DRAFT = 'DRAFT-A-keep-12345'
 const CONTINUITY_ANCHOR_TOL = 12 // topic-scroll-save-restore OFFSET_TOL geometry
 
-/** Center-viewport stable anchor: the message under the viewport middle plus its intra-row offset. */
-async function readCenterAnchor(page: import('@playwright/test').Page): Promise<{ id: string; offset: number } | null> {
-  return page.evaluate(() => {
-    const cont = document.querySelector('#messages')
-    if (!cont) return null
-    const cr = cont.getBoundingClientRect()
-    const cy = cr.top + cr.height / 2
-    const nodes = Array.from(document.querySelectorAll('[data-message-id]'))
-    for (const node of nodes) {
-      const r = (node as HTMLElement).getBoundingClientRect()
-      if (r.top <= cy && r.bottom >= cy) {
-        return { id: (node as HTMLElement).getAttribute('data-message-id')!, offset: Math.round(r.top - cr.top) }
+interface ContinuitySnapshot {
+  scrollTop: number | null
+  messageId: string | null
+  intraRowOffset: number | null
+  isAtBottom: boolean
+}
+
+interface ContinuitySample {
+  scrollTop: number
+  scrollHeight: number
+  clientHeight: number
+  distBottom: number
+  /** Center-viewport anchor: the message under the viewport middle plus its intra-row offset. */
+  centerAnchor: { id: string; offset: number } | null
+  anchor: { found: boolean; height: number; offset: number | null; visibleHeight: number }
+  snapshot: ContinuitySnapshot | null
+}
+
+/**
+ * One atomic aggregate sample: live scroll geometry, the center-viewport
+ * anchor, the requested row's geometry, and the committed route snapshot
+ * (canonical `scroll:topic-<id>::main` key first, legacy topic key as the
+ * schema-compat fallback — the same read topic-scroll-save-restore uses).
+ * A single evaluate keeps every field on one geometry instant, so a failure
+ * diag can distinguish a stale/bottom snapshot from live-geometry drift.
+ */
+async function readContinuitySample(
+  page: import('@playwright/test').Page,
+  topicId: string,
+  anchorId: string | null
+): Promise<ContinuitySample | null> {
+  return page.evaluate(
+    ({ topicId, anchorId }: { topicId: string; anchorId: string | null }) => {
+      const cont = document.querySelector('#messages') as HTMLElement | null
+      if (!cont) return null
+      const cr = cont.getBoundingClientRect()
+      const cy = cr.top + cr.height / 2
+      let centerAnchor: { id: string; offset: number } | null = null
+      for (const node of Array.from(document.querySelectorAll('[data-message-id]'))) {
+        const r = (node as HTMLElement).getBoundingClientRect()
+        if (r.top <= cy && r.bottom >= cy) {
+          centerAnchor = {
+            id: (node as HTMLElement).getAttribute('data-message-id')!,
+            offset: Math.round(r.top - cr.top)
+          }
+          break
+        }
       }
+      let anchor = { found: false, height: 0, offset: null as number | null, visibleHeight: 0 }
+      if (anchorId) {
+        const el = document.querySelector(`#messages [data-message-id="${anchorId}"]`) as HTMLElement | null
+        if (el && el.isConnected && window.getComputedStyle(el).display !== 'none') {
+          const r = el.getBoundingClientRect()
+          anchor = {
+            found: true,
+            height: r.height,
+            offset: Math.round(r.top - cr.top),
+            visibleHeight: Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top)
+          }
+        }
+      }
+      let snapshot: ContinuitySnapshot | null = null
+      for (const key of [`scroll:topic-${topicId}::main`, `scroll:topic-${topicId}`]) {
+        const val = (window as any).keyv?.get(key)
+        if (val && typeof val === 'object' && 'scrollTop' in val) {
+          const rec = val as Record<string, unknown>
+          snapshot = {
+            scrollTop: typeof rec.scrollTop === 'number' && Number.isFinite(rec.scrollTop) ? rec.scrollTop : null,
+            messageId:
+              typeof rec.messageId === 'string' && rec.messageId.length > 0
+                ? rec.messageId
+                : typeof rec.anchorId === 'string'
+                  ? rec.anchorId
+                  : null,
+            intraRowOffset:
+              typeof rec.intraRowOffset === 'number' && Number.isFinite(rec.intraRowOffset) ? rec.intraRowOffset : null,
+            isAtBottom: !!(rec.isAtBottom as boolean)
+          }
+          break
+        }
+      }
+      return {
+        scrollTop: cont.scrollTop,
+        scrollHeight: cont.scrollHeight,
+        clientHeight: cont.clientHeight,
+        distBottom: cont.scrollHeight - cont.clientHeight - cont.scrollTop,
+        centerAnchor,
+        anchor,
+        snapshot
+      }
+    },
+    { topicId, anchorId }
+  )
+}
+
+/**
+ * Leave gate: after real wheel reading intent, wait until production has
+ * COMMITTED a non-bottom route snapshot for the live viewport — the
+ * topic-scroll-save-restore `waitForNonBottomSnapshot` contract, tightened
+ * to this position: snapshot `isAtBottom === false` with a finite anchor
+ * offset, live distance-from-bottom > 300px (that helper's non-bottom
+ * bound), and the committed `scrollTop` matching the live `scrollTop`
+ * within the same 12px geometry tolerance, so a stale bottom/default
+ * snapshot can never satisfy it. The center anchor must additionally hold
+ * the identical id+offset over 3 consecutive samples. Bounded poll; on
+ * timeout the last aggregate sample is thrown as failure evidence.
+ */
+async function waitForCommittedReadingAnchor(
+  page: import('@playwright/test').Page,
+  topicId: string,
+  timeoutMs = 15000
+): Promise<{ anchor: { id: string; offset: number }; sample: ContinuitySample }> {
+  const deadline = Date.now() + timeoutMs
+  let stableCount = 0
+  let stableKey = ''
+  let last: ContinuitySample | null = null
+  while (Date.now() < deadline) {
+    last = await readContinuitySample(page, topicId, null)
+    const snap = last?.snapshot
+    const center = last?.centerAnchor
+    const committed =
+      !!last &&
+      !!snap &&
+      !snap.isAtBottom &&
+      !!snap.messageId &&
+      snap.intraRowOffset !== null &&
+      snap.scrollTop !== null &&
+      Math.abs(snap.scrollTop - last.scrollTop) <= CONTINUITY_ANCHOR_TOL &&
+      last.distBottom > 300 &&
+      !!center
+    const key = center ? `${center.id}@${center.offset}` : ''
+    if (committed && center) {
+      if (key === stableKey) {
+        stableCount++
+      } else {
+        stableKey = key
+        stableCount = 1
+      }
+      if (stableCount >= 3) return { anchor: center, sample: last! }
+    } else {
+      stableKey = key
+      stableCount = 0
     }
-    return null
-  })
+    await page.waitForTimeout(250)
+  }
+  const diag = JSON.stringify({ topicId, timeoutMs, last })
+  console.log(`[E2E] Committed reading-anchor wait timed out: ${diag}`)
+  throw new Error(`no committed non-bottom route snapshot matching live reading position: ${diag}`)
+}
+
+/**
+ * Return gate: poll until the pre-leave center anchor is attached with
+ * visible height > 0 AND its offset has converged to within the unchanged
+ * 12px tolerance of the leave offset, holding the identical rounded offset
+ * over 3 consecutive samples. A restore still in flight (placed/searching
+ * intermediate geometry) therefore never satisfies the gate by timing luck,
+ * while a stable-but-wrong position fails after the bounded poll with the
+ * last aggregate geometry+snapshot sample as evidence — real drift and
+ * probe timing stay distinguishable.
+ */
+async function waitForRestoredCenterAnchor(
+  page: import('@playwright/test').Page,
+  topicId: string,
+  target: { id: string; offset: number },
+  timeoutMs = 30000
+): Promise<{ sample: ContinuitySample; polls: number }> {
+  const deadline = Date.now() + timeoutMs
+  let stableCount = 0
+  let stableOffset: number | null = null
+  let last: ContinuitySample | null = null
+  let polls = 0
+  while (Date.now() < deadline) {
+    polls++
+    last = await readContinuitySample(page, topicId, target.id)
+    const offset = last?.anchor.offset
+    const converged =
+      !!last &&
+      last.anchor.found &&
+      last.anchor.visibleHeight > 0 &&
+      offset !== null &&
+      offset !== undefined &&
+      Math.abs(offset - target.offset) <= CONTINUITY_ANCHOR_TOL
+    if (converged && offset !== null) {
+      if (offset === stableOffset) {
+        stableCount++
+      } else {
+        stableOffset = offset
+        stableCount = 1
+      }
+      if (stableCount >= 3) return { sample: last!, polls }
+    } else {
+      stableOffset = null
+      stableCount = 0
+    }
+    await page.waitForTimeout(250)
+  }
+  const diag = JSON.stringify({ topicId, target, timeoutMs, polls, last })
+  console.log(`[E2E] Restored-anchor convergence wait timed out: ${diag}`)
+  throw new Error(`center anchor did not converge within ${CONTINUITY_ANCHOR_TOL}px over consecutive samples: ${diag}`)
 }
 
 /** Wait until a topic's newest assistant message and all its blocks reach terminal status. */
@@ -479,9 +662,15 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
       await page.mouse.wheel(0, -900)
       await page.waitForTimeout(300)
     }
-    const anchor = await readCenterAnchor(page)
-    expect(anchor).not.toBeNull()
-    console.log(`[E2E] Leave anchor: ${anchor!.id} offset=${anchor!.offset}`)
+    // Leave gate: the live center read alone is not a restore target — wait
+    // until the real wheel intent has committed a non-bottom route snapshot
+    // for this exact live position (topic-scroll-save-restore pattern), then
+    // take the anchor from that converged sample.
+    const committed = await waitForCommittedReadingAnchor(page, topicA)
+    const anchor = committed.anchor
+    console.log(
+      `[E2E] Leave anchor: ${anchor!.id} offset=${anchor!.offset} committedSnapshot=${JSON.stringify(committed.sample.snapshot)} liveScrollTop=${Math.round(committed.sample.scrollTop)} distBottom=${Math.round(committed.sample.distBottom)}`
+    )
 
     // ═══════════════════════════════════════════════════════════════════
     // 5. LEAVE to B — real sidebar; route + DOM + draft preserved by switch
@@ -563,16 +752,19 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
     // ═══════════════════════════════════════════════════════════════════
     // 7. RETURN SETTLES — anchor drift in tolerance; B terminal from any route
     // ═══════════════════════════════════════════════════════════════════
-    const anchorOffsetAfter = await page.evaluate((id: string) => {
-      const cont = document.querySelector('#messages')
-      const node = document.querySelector(`#messages [data-message-id="${id}"]`)
-      if (!cont || !node) return null
-      const cr = cont.getBoundingClientRect()
-      const r = (node as HTMLElement).getBoundingClientRect()
-      return Math.round(r.top - cr.top)
-    }, anchor!.id)
+    // Return gate: poll until the anchor is attached with visible height
+    // > 0 and its center offset has converged within the unchanged 12px
+    // tolerance, stable over consecutive samples — never a single probe of
+    // possibly in-flight restore geometry.
+    const restored = await waitForRestoredCenterAnchor(page, topicA, anchor!)
+    const anchorOffsetAfter = restored.sample.anchor.offset
+    expect(restored.sample.anchor.found).toBe(true)
+    expect(restored.sample.anchor.visibleHeight).toBeGreaterThan(0)
     expect(anchorOffsetAfter).not.toBeNull()
     expect(Math.abs(anchorOffsetAfter! - anchor!.offset)).toBeLessThanOrEqual(CONTINUITY_ANCHOR_TOL)
+    console.log(
+      `[E2E] Restored anchor converged: id=${anchor!.id} leaveOffset=${anchor!.offset} returnOffset=${anchorOffsetAfter} polls=${restored.polls} snapshot=${JSON.stringify(restored.sample.snapshot)} liveScrollTop=${Math.round(restored.sample.scrollTop)} distBottom=${Math.round(restored.sample.distBottom)}`
+    )
     // Shared-input semantics: B's own send consumed the box; no B text leaks into A.
     await expect(textarea).toHaveValue('', { timeout: 5000 })
     // B completes in the background (store predicate, route-independent).
