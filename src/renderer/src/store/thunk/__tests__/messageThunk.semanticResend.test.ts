@@ -31,7 +31,7 @@ vi.mock('@renderer/utils/queue', () => ({
   getTopicQueue: () => ({ add: (t: () => Promise<unknown>) => t() }),
   waitForTopicQueue: vi.fn()
 }))
-vi.mock('@renderer/utils/abortController', () => ({ addAbortController: vi.fn() }))
+vi.mock('@renderer/utils/abortController', () => ({ addAbortController: vi.fn(), removeAbortController: vi.fn() }))
 vi.mock('swr', () => ({ mutate: vi.fn() }))
 vi.mock('i18next', () => ({
   default: { use: vi.fn().mockReturnThis(), init: vi.fn(), t: (k: string) => k },

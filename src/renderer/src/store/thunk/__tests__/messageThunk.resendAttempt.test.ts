@@ -24,6 +24,7 @@ import { AssistantExecutionState } from '@renderer/services/messageStreaming/exe
 import { WriteBarrier } from '@renderer/services/messageStreaming/writeBarrier'
 import type { Message } from '@renderer/types/newMessage'
 import { AssistantMessageStatus, MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
+import { abortCompletion, abortMap, addAbortController, removeAbortController } from '@renderer/utils/abortController'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // --- Mocks ----------------------------------------------------------------
@@ -86,10 +87,6 @@ vi.mock('@renderer/utils/queue', () => ({
   // Execute queued tasks inline so closure capture is observable.
   getTopicQueue: () => ({ add: (task: () => Promise<unknown>) => task() }),
   waitForTopicQueue: vi.fn()
-}))
-
-vi.mock('@renderer/utils/abortController', () => ({
-  addAbortController: vi.fn()
 }))
 
 vi.mock('swr', () => ({
@@ -506,6 +503,118 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
     const editUpdates = { id: 'assistant-1', content: 'edit' } as never
     await updateMessageAndBlocksThunk('topic-1', editUpdates, [])(vi.fn())
     expect(mocks.updateMessageAndBlocks).toHaveBeenCalledWith('topic-1', editUpdates, [], [], undefined, null)
+  })
+})
+
+describe('per-execution abort callback registration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    abortMap.delete('user-msg-1')
+    storeState = {
+      messages: { entities: {}, messageIdsByTopic: {} },
+      messageBlocks: { entities: {} },
+      assistants: { assistants: [] }
+    }
+    mocks.transformMessagesAndFetch.mockResolvedValue(undefined)
+    mocks.selectLoadedMessagesForTopic.mockImplementation(() => [])
+    mocks.updateBlocks.mockResolvedValue(undefined)
+    mocks.updateMessage.mockResolvedValue(undefined)
+    mocks.updateMessageAndBlocks.mockResolvedValue({ affectedFileIds: [], remainingReferenceCounts: {} })
+  })
+
+  async function runSingleExecution(
+    transformImpl: (fetchArgs: any) => Promise<void>
+  ): Promise<ReturnType<typeof vi.fn>> {
+    const { resendMessageThunk } = await import('../messageThunk')
+    const userMsg = createUserMessage()
+    const assistantA = createMessage({ id: 'assistant-A', askId: userMsg.id, blocks: ['block-A'] })
+    storeState.messages.entities[userMsg.id] = userMsg
+    storeState.messages.entities[assistantA.id] = assistantA
+    storeState.messages.messageIdsByTopic['topic-1'] = [userMsg.id, assistantA.id]
+    syncMainRouteCap()
+    storeState.messageBlocks.entities['block-A'] = { id: 'block-A', messageId: 'assistant-A' }
+    storeState.assistants.assistants = [{ id: 'assistant-1', topics: [], settings: {}, prompt: '' } as never]
+    mocks.selectLoadedMessagesForTopic.mockReturnValue([userMsg, assistantA])
+    mocks.resendUserMessages.mockResolvedValue({
+      affectedFileIds: [],
+      remainingReferenceCounts: {},
+      topicId: 'topic-1',
+      askId: userMsg.id,
+      userMessage: userMsg,
+      userBlocks: [],
+      executionMessages: [{ message: assistantA, blocks: [] }],
+      removedBlockIds: [],
+      createdMessageIds: [],
+      attempts: [{ messageId: 'assistant-A', attemptId: 'attempt-A' }]
+    })
+    mocks.transformMessagesAndFetch.mockImplementation(transformImpl)
+    const dispatch = vi.fn()
+    const getState = () => storeState as never
+    await resendMessageThunk('topic-1', userMsg, {
+      id: 'assistant-1',
+      model: { id: 'm1', provider: 'p', name: 'n', group: 'g' },
+      topics: [],
+      settings: {}
+    } as never)(dispatch, getState as never)
+    // The queue task runs inline but settles on later microtasks; drain them
+    // so the execution finally (terminal join + abort unregister) has run.
+    await flushMicrotasks()
+    await flushMicrotasks()
+    return dispatch
+  }
+
+  it('unregisters its abort callback on success, preserving a second same-askId registration', async () => {
+    const secondAbort = vi.fn()
+    const evidence: { registered?: Array<() => void> } = {}
+    try {
+      await runSingleExecution(async () => {
+        // Evidence is recorded, not asserted, inside the fetch: assertions
+        // there would be swallowed by the production catch.
+        evidence.registered = [...(abortMap.get('user-msg-1') ?? [])]
+        addAbortController('user-msg-1', secondAbort)
+      })
+
+      expect(mocks.transformMessagesAndFetch).toHaveBeenCalledTimes(1)
+      expect(evidence.registered).toHaveLength(1)
+      // Only this execution's callback was removed; the second registration
+      // under the same askId survives untouched.
+      expect(abortMap.get('user-msg-1')).toEqual([secondAbort])
+      // Removal is idempotent: unregistering the same callback again no-ops.
+      expect(() => removeAbortController('user-msg-1', evidence.registered![0])).not.toThrow()
+      expect(abortMap.get('user-msg-1')).toEqual([secondAbort])
+      // The preserved registration is still the live abort path for the askId.
+      abortCompletion('user-msg-1')
+      expect(secondAbort).toHaveBeenCalledTimes(1)
+      expect(abortMap.get('user-msg-1')).toEqual([])
+    } finally {
+      abortMap.delete('user-msg-1')
+      resetExecutionOverlayForTests()
+    }
+  })
+
+  it('unregisters its abort callback on failure without dispatching loading false from the execution catch', async () => {
+    const secondAbort = vi.fn()
+    const evidence: { registered?: Array<() => void> } = {}
+    try {
+      const dispatch = await runSingleExecution(async () => {
+        evidence.registered = [...(abortMap.get('user-msg-1') ?? [])]
+        addAbortController('user-msg-1', secondAbort)
+        throw new Error('provider boom')
+      })
+
+      expect(mocks.transformMessagesAndFetch).toHaveBeenCalledTimes(1)
+      expect(evidence.registered).toHaveLength(1)
+      expect(abortMap.get('user-msg-1')).toEqual([secondAbort])
+      // Non-vacuous: the execution did dispatch loading true...
+      const dispatched = dispatch.mock.calls.map(([action]: any[]) => action)
+      expect(dispatched.some((a: any) => a?.type === 'setTopicLoading' && a?.p?.loading === true)).toBe(true)
+      // ...but its catch must not release loading; the queue-idle finish
+      // owner (finishTopicLoading via the store) owns that release.
+      expect(dispatched.some((a: any) => a?.type === 'setTopicLoading' && a?.p?.loading === false)).toBe(false)
+    } finally {
+      abortMap.delete('user-msg-1')
+      resetExecutionOverlayForTests()
+    }
   })
 })
 

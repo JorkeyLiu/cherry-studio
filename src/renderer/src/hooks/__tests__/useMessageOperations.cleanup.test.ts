@@ -9,7 +9,10 @@ const mocks = vi.hoisted(() => ({
   updateMessageAndBlocksThunk: vi.fn(),
   selectAnswerMessageThunk: vi.fn(),
   consumeFileCleanupResult: vi.fn(),
-  estimateMessageBlocksUsage: vi.fn()
+  estimateMessageBlocksUsage: vi.fn(),
+  setTopicLoading: vi.fn((p: unknown) => ({ type: 'newMessages/setTopicLoading', payload: p })),
+  selectLoadedMessagesForTopic: vi.fn(),
+  abortCompletion: vi.fn()
 }))
 
 vi.mock('@logger', () => ({
@@ -46,8 +49,11 @@ vi.mock('@renderer/store/thunk/messageThunk', () => ({
 
 vi.mock('@renderer/store/messageBlock', () => ({ updateOneBlock: vi.fn() }))
 vi.mock('@renderer/store/newMessage', () => ({
-  newMessagesActions: { setTopicLoading: vi.fn() },
-  selectLoadedMessagesForTopic: vi.fn()
+  newMessagesActions: { setTopicLoading: mocks.setTopicLoading },
+  selectLoadedMessagesForTopic: mocks.selectLoadedMessagesForTopic
+}))
+vi.mock('@renderer/utils/abortController', () => ({
+  abortCompletion: mocks.abortCompletion
 }))
 vi.mock('@renderer/services/ClipboardService', () => ({ deleteSingleMessage: vi.fn() }))
 vi.mock('@renderer/services/EventService', () => ({ EVENT_NAMES: {}, EventEmitter: { emit: vi.fn() } }))
@@ -179,5 +185,27 @@ describe('useMessageOperations atomic cleanup callers', () => {
     ).rejects.toThrow('restart trace failed')
 
     expect(onCommit).toHaveBeenCalledExactlyOnceWith(['block-1'])
+  })
+
+  it('pauseMessages aborts streaming askIds without synchronously dispatching setTopicLoading false', async () => {
+    mocks.selectLoadedMessagesForTopic.mockReturnValue([
+      { id: 'assistant-1', topicId: 'topic-1', askId: 'user-1', status: 'processing' },
+      { id: 'assistant-2', topicId: 'topic-1', askId: 'user-1', status: 'pending' },
+      { id: 'assistant-3', topicId: 'topic-1', askId: 'user-2', status: 'processing' },
+      { id: 'user-9', topicId: 'topic-1', status: 'success' }
+    ])
+    const { useMessageOperations } = await import('../useMessageOperations')
+    const { result } = renderHook(() => useMessageOperations({ id: 'topic-1' } as any))
+
+    await result.current.pauseMessages()
+
+    // Each distinct streaming askId is aborted once (duplicate askId deduped).
+    expect(mocks.abortCompletion).toHaveBeenCalledTimes(2)
+    expect(mocks.abortCompletion).toHaveBeenCalledWith('user-1')
+    expect(mocks.abortCompletion).toHaveBeenCalledWith('user-2')
+    // Loading release belongs to the queue-idle finish owner after the
+    // aborted execution settles — pauseMessages must not dispatch it here.
+    expect(mocks.setTopicLoading).not.toHaveBeenCalled()
+    expect(mocks.dispatch).not.toHaveBeenCalled()
   })
 })
