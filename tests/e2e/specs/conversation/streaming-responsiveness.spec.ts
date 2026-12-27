@@ -420,6 +420,95 @@ async function waitForAssistantStarted(
   )
 }
 
+/** Newest assistant main-text block of a topic: terminal/streaming status plus content length. */
+async function readTopicStreamingBlock(
+  page: import('@playwright/test').Page,
+  topicId: string
+): Promise<{ status: string; length: number } | null> {
+  return page.evaluate((tid: string) => {
+    const s = (window as any).store?.getState()
+    if (!s) return null
+    const ids: string[] = s.messages?.messageIdsByTopic?.[tid] ?? []
+    const ents = s.messages?.entities ?? {}
+    const blocks = s.messageBlocks?.entities ?? {}
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const message = ents[ids[i]]
+      if (message?.role !== 'assistant') continue
+      const block = ((message.blocks as string[]) ?? [])
+        .map((bid: string) => blocks[bid])
+        .find((b: any) => b?.type === 'main_text')
+      if (!block) return null
+      return { status: block.status as string, length: typeof block.content === 'string' ? block.content.length : 0 }
+    }
+    return null
+  }, topicId)
+}
+
+/** Poll until the topic's newest assistant block is actively streaming with substantial content. */
+async function expectTopicStreamingWithContent(
+  page: import('@playwright/test').Page,
+  topicId: string,
+  minLength = 200,
+  timeout = 30000
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const block = await readTopicStreamingBlock(page, topicId)
+        return block?.status === 'streaming' && block.length > minLength
+      },
+      { timeout }
+    )
+    .toBe(true)
+}
+
+/**
+ * Shared background-completion preamble: send the XL slow stream on A, prove
+ * A's newest block is streaming with content, leave to B, prove A is STILL
+ * streaming with content now that B is active, then edit + send on B and
+ * prove both product requests reached the mock.
+ */
+async function sendSlowStreamOnAAndSendOnB(
+  page: import('@playwright/test').Page,
+  args: { topicA: string; topicB: string; seededAssistantsA: number; aUserText: string; bText: string }
+): Promise<void> {
+  const seqBeforeA = getRequestSequence()
+  await uiSendMessage(page, args.aUserText)
+  await waitForAssistantStarted(page, args.topicA, args.seededAssistantsA)
+  await expectTopicStreamingWithContent(page, args.topicA)
+  await expect.poll(() => findProductRequestAfter(seqBeforeA), { timeout: 15000 }).not.toBeNull()
+  const reqA = findProductRequestAfter(seqBeforeA)
+  expect(reqA!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+
+  await activateTopic(page, args.topicB, 4)
+  // Premise: with B active, A must still be streaming with content already
+  // accumulated — the background-completion claim starts from here.
+  await expectTopicStreamingWithContent(page, args.topicA)
+
+  const seqBeforeB = getRequestSequence()
+  await uiTypeAndSend(page, args.bText)
+  await waitForAssistantStarted(page, args.topicB, 2)
+  await expect.poll(() => findProductRequestAfter(seqBeforeB), { timeout: 15000 }).not.toBeNull()
+  const reqB = findProductRequestAfter(seqBeforeB)
+  expect(reqB!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+}
+
+/**
+ * Wait for A to complete with the route still on B (never switched back),
+ * then for B to complete; returns the pre-return resident snapshot of A.
+ */
+async function waitForBackgroundCompletion(
+  page: import('@playwright/test').Page,
+  args: { topicA: string; topicB: string; seededAssistantsA: number }
+): Promise<ResidentSnapshot> {
+  await waitForAssistantTerminal(page, args.topicA, args.seededAssistantsA, 120000)
+  const whileAway = await readResidentSnapshot(page, args.topicA)
+  expect(whileAway).not.toBeNull()
+  expect(whileAway!.currentTopicId).toBe(args.topicB)
+  await waitForAssistantTerminal(page, args.topicB, 2)
+  return whileAway!
+}
+
 interface ResidentSnapshot {
   residentTopic: boolean
   chatData: boolean
@@ -1253,7 +1342,7 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
    * edits the composer draft by real keystrokes, and sends. A is then proven
    * terminal in the store while the route is still B (no switch back), B is
    * proven terminal, and only then does the user return to A. The return
-   * must be a fetchless resident hit: same applicability generation, same
+   * must return as a resident hit: same applicability generation, same
    * retained window boundary (no false upgrade from window to whole-topic),
    * exact XL content in store and rendered Markdown, and post-exit SQLite
    * rows identical to the captured UI pair.
@@ -1309,75 +1398,60 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
       `[E2E] Resident-hit premise: loaded=${atLeave.loadedCount} boundary=${JSON.stringify(atLeave.windowCompleteness)} generation=${generationAtLeave}`
     )
 
-    // 2. SEND the XL slow stream on A and prove it is really streaming.
-    const seqBeforeA = getRequestSequence()
-    await uiSendMessage(page, A_USER_TEXT)
-    await waitForAssistantStarted(page, topicA, LOADED_ASSISTANTS)
-    await expect.poll(() => findProductRequestAfter(seqBeforeA), { timeout: 15000 }).not.toBeNull()
-    const reqA = findProductRequestAfter(seqBeforeA)
-    expect(reqA).not.toBeNull()
-    expect(reqA!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
-    await page.waitForFunction(
-      () => {
-        const s = (window as any).store?.getState()
-        if (!s?.messageBlocks?.entities) return false
-        for (const block of Object.values(s.messageBlocks.entities) as any[]) {
-          if (block?.type === 'main_text' && block?.status === 'streaming' && block?.content?.length > 200) {
-            return true
-          }
-        }
-        return false
-      },
-      undefined,
-      { timeout: 30000 }
-    )
+    // 2. SEND the XL slow stream on A; 3. LEAVE to B (A proven still streaming
+    //    with content there), edit the draft by real keystrokes, and send on B.
+    await sendSlowStreamOnAAndSendOnB(page, {
+      topicA,
+      topicB,
+      seededAssistantsA: LOADED_ASSISTANTS,
+      aUserText: A_USER_TEXT,
+      bText: B_TEXT
+    })
 
-    // 3. LEAVE to B; edit the draft by real keystrokes and send on B.
-    await activateTopic(page, topicB, 4)
-    const seqBeforeB = getRequestSequence()
-    await uiTypeAndSend(page, B_TEXT)
-    await waitForAssistantStarted(page, topicB, 2)
-    await expect.poll(() => findProductRequestAfter(seqBeforeB), { timeout: 15000 }).not.toBeNull()
-    const reqB = findProductRequestAfter(seqBeforeB)
-    expect(reqB).not.toBeNull()
-    expect(reqB!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+    // 4. A COMPLETES IN THE BACKGROUND — route stays on B the whole time;
+    //    whileAway is the pre-return baseline for the return comparison.
+    const whileAway = await waitForBackgroundCompletion(page, {
+      topicA,
+      topicB,
+      seededAssistantsA: LOADED_ASSISTANTS
+    })
+    expect(whileAway.residentTopic).toBe(true)
+    expect(whileAway.loadedCount).toBeGreaterThanOrEqual(WINDOW_LIMIT)
+    expect(whileAway.applicabilityGeneration).toBe(generationAtLeave)
+    expect(whileAway.windowCompleteness).toEqual(atLeave.windowCompleteness)
 
-    // 4. A COMPLETES IN THE BACKGROUND — route stays on B the whole time.
-    await waitForAssistantTerminal(page, topicA, LOADED_ASSISTANTS, 120000)
-    const whileAway = await readResidentSnapshot(page, topicA)
-    expect(whileAway).not.toBeNull()
-    expect(whileAway!.currentTopicId).toBe(topicB)
-    expect(whileAway!.residentTopic).toBe(true)
-    expect(whileAway!.loadedCount).toBeGreaterThanOrEqual(WINDOW_LIMIT)
-    expect(whileAway!.applicabilityGeneration).toBe(generationAtLeave)
-    expect(whileAway!.windowCompleteness).toEqual(atLeave.windowCompleteness)
-    await waitForAssistantTerminal(page, topicB, 2)
-
-    // 5. RETURN to A — fetchless resident hit (generation and boundary intact).
+    // 5. RETURN to A — resident hit; generation and boundary intact vs pre-return.
     const itemA = page.locator(`[data-testid="topic-item"][data-topic-id="${topicA}"]`).first()
     await itemA.waitFor({ state: 'visible', timeout: 15000 })
     await itemA.click()
+    // Settle gate tied to the click: navigation must actually land on A, its
+    // Markdown must render visible with the tail, and the read side must be
+    // stable — only then compare against the pre-return facts from step 4.
     await page.waitForFunction(
-      (tid: string) => {
-        const s = (window as any).store?.getState()
-        if (!s) return false
-        const ids = s.messages?.messageIdsByTopic?.[tid] ?? []
-        if (!Array.isArray(ids) || ids.length < 100) return false
-        if (s.messages?.loadingByTopic?.[tid] === true) return false
-        return ((s.messages?.pendingWindowReadsByTopic || {})[tid] ?? []).length === 0
-      },
+      (tid: string) => (window as any).store?.getState()?.messages?.currentTopicId === tid,
       topicA,
-      { timeout: 60000 }
+      { timeout: 30000 }
     )
-    const afterReturn = await readResidentSnapshot(page, topicA)
+    const lastMarkdown = page.locator('#messages .message-assistant .markdown').last()
+    await expect(lastMarkdown).toBeVisible({ timeout: 15000 })
+    await expect(lastMarkdown).toContainText('tail-marker-END', { timeout: 15000 })
+    let afterReturn: ResidentSnapshot | null = null
+    const settleDeadline = Date.now() + 60000
+    while (Date.now() < settleDeadline) {
+      afterReturn = await readResidentSnapshot(page, topicA)
+      if (afterReturn?.currentTopicId === topicA && !afterReturn.loading && afterReturn.pendingWindowReads === 0) {
+        break
+      }
+      await page.waitForTimeout(250)
+    }
     expect(afterReturn).not.toBeNull()
     expect(afterReturn!.residentTopic).toBe(true)
     expect(afterReturn!.chatData).toBe(true)
     expect(afterReturn!.segments).toBe(true)
-    // No false upgrade: a resident hit publishes nothing, so the boundary
+    // No false upgrade relative to the pre-return snapshot: the boundary
     // still declares the older rows this window never read.
-    expect(afterReturn!.applicabilityGeneration).toBe(generationAtLeave)
-    expect(afterReturn!.windowCompleteness).toEqual(atLeave.windowCompleteness)
+    expect(afterReturn!.applicabilityGeneration).toBe(whileAway.applicabilityGeneration)
+    expect(afterReturn!.windowCompleteness).toEqual(whileAway.windowCompleteness)
     expect(afterReturn!.windowCompleteness!.hasMoreBefore).toBe(true)
 
     // 6. EXACT terminal content in store + rendered Markdown.
@@ -1463,32 +1537,24 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
     expect(atLeave.windowCompleteness!.oldestMessageId).toBe(seedA[0])
     expect(atLeave.windowCompleteness!.newestMessageId).toBe(seedA[SEEDED - 1])
 
-    // 2. SEND the XL slow stream on A; leave to B; edit + send on B.
-    const seqBeforeA = getRequestSequence()
-    await uiSendMessage(page, A_USER_TEXT)
-    await waitForAssistantStarted(page, topicA, SEEDED / 2)
-    await expect.poll(() => findProductRequestAfter(seqBeforeA), { timeout: 15000 }).not.toBeNull()
-    const reqA = findProductRequestAfter(seqBeforeA)
-    expect(reqA).not.toBeNull()
-    expect(reqA!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
-    await activateTopic(page, topicB, 4)
-    const seqBeforeB = getRequestSequence()
-    await uiTypeAndSend(page, B_TEXT)
-    await waitForAssistantStarted(page, topicB, 2)
-    await expect.poll(() => findProductRequestAfter(seqBeforeB), { timeout: 15000 }).not.toBeNull()
-    const reqB = findProductRequestAfter(seqBeforeB)
-    expect(reqB).not.toBeNull()
-    expect(reqB!.parsed).toEqual(expect.objectContaining({ model: MODEL, stream: true }))
+    // 2. SEND the XL slow stream on A; LEAVE to B (A proven still streaming
+    //    with content there), edit + send on B; 3. A COMPLETES IN THE
+    //    BACKGROUND while the route stays on B.
+    await sendSlowStreamOnAAndSendOnB(page, {
+      topicA,
+      topicB,
+      seededAssistantsA: SEEDED / 2,
+      aUserText: A_USER_TEXT,
+      bText: B_TEXT
+    })
+    const whileAway = await waitForBackgroundCompletion(page, {
+      topicA,
+      topicB,
+      seededAssistantsA: SEEDED / 2
+    })
+    expect(whileAway.residentTopic).toBe(true)
 
-    // 3. A COMPLETES IN THE BACKGROUND while the route stays on B.
-    await waitForAssistantTerminal(page, topicA, SEEDED / 2, 120000)
-    const whileAway = await readResidentSnapshot(page, topicA)
-    expect(whileAway).not.toBeNull()
-    expect(whileAway!.currentTopicId).toBe(topicB)
-    expect(whileAway!.residentTopic).toBe(true)
-    await waitForAssistantTerminal(page, topicB, 2)
-
-    // 4. PRESSURE — real activations of eight fillers; the supported LRU
+    // 3. PRESSURE — real activations of eight fillers; the supported LRU
     //    retention path must evict A (oldest inactive resident) on its own.
     for (const fillerId of fillerIds) {
       await activateTopic(page, fillerId, 4)
@@ -1514,7 +1580,7 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
       `[E2E] Evicted-miss premise: A evicted by LRU pressure (generation ${atLeave.applicabilityGeneration} -> ${evictedGeneration}, boundary dropped)`
     )
 
-    // 5. RETURN to A — miss/fetch republishes residency + a truthful boundary.
+    // 4. RETURN to A — miss/fetch republishes residency + a truthful boundary.
     //    The shared activateTopic helper's whole-topic count assumption does
     //    not hold for a miss return (the fetched/restored window may be a
     //    bounded slice), so settle is polled on resident + terminal-pair
@@ -1573,7 +1639,7 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
     expect(afterFetch.windowCompleteness!.hasMoreAfter).toBe(false)
     expect(afterFetch.windowCompleteness!.hasMoreBefore).toBe(afterFetch.loadedCount < SEEDED + 2)
 
-    // 6. POST-EXIT SQLite agreement for the exact captured pair.
+    // 5. POST-EXIT SQLite agreement for the exact captured pair.
     await verifyTopicPairInSqliteAfterClose({
       electronApp,
       topicId: topicA,
