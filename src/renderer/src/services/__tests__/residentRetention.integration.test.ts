@@ -714,8 +714,10 @@ describe('B-01..B-05 retention integration — renderer-local only (production r
         createdAt: new Date().toISOString()
       }
     } as any)
-    // Byte cache must have been invalidated by renderer-local subscriber — immediate correctness, no stale cache
-    expect(retention.__test_getByteCacheMap().has('t-byte-mutate')).toBe(false)
+    // S5 metering: the subscriber no longer deletes caches eagerly; the primed
+    // entry remains but must not be trusted — enforce-time dependency
+    // verification recomputes exact bytes (proven by the oversized assertions below).
+    expect(retention.__test_getByteCacheMap().has('t-byte-mutate')).toBe(true)
     const recomputed = retention.__test_computeBytes('t-byte-mutate', store.getState())
     expect(recomputed).toBeGreaterThan(RETENTION_MAX_BYTES)
     // Now enforce should treat as oversized and evict

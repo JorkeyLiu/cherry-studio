@@ -130,14 +130,16 @@ describe('S7.10 residentRetention — 0ms background registration split', () => 
     // prime cache
     expect(retention.__test_computeBytes('t-byte-eager', store.getState())).toBeGreaterThan(0)
     expect(retention.__test_getByteCacheMap().has('t-byte-eager')).toBe(true)
-    // mutate messages before background task — subscriber should invalidate cache eagerly
+    // mutate messages before background task — S5: cache entry is retained
+    // but dependency-verified at enforce time (never trusted stale); the
+    // explicit invalidation below still clears it.
     store.dispatch(
       newMessagesActions.addMessage({
         topicId: 't-byte-eager',
         message: { id: 'm-extra', role: 'user', topicId: 't-byte-eager', blocks: [] } as any
       })
     )
-    expect(retention.__test_getByteCacheMap().has('t-byte-eager')).toBe(false)
+    expect(retention.__test_getByteCacheMap().has('t-byte-eager')).toBe(true)
     // enforce before background should not use stale cache (recompute huge)
     // Add huge block via direct dispatch to make fail-closed if stale used would be small
     retention.invalidateRetentionByteCache('t-byte-eager')
@@ -179,8 +181,9 @@ describe('S7.10 residentRetention — 0ms background registration split', () => 
         createdAt: new Date().toISOString()
       }
     } as any)
-    // cache must have been invalidated eagerly via subscriber before background
-    expect(retention.__test_getByteCacheMap().has('t-stale-cache')).toBe(false)
+    // S5: entry retained by subscriber; enforce-time verification must not
+    // trust it (recomputed oversized asserted below) — no stale-byte escape.
+    expect(retention.__test_getByteCacheMap().has('t-stale-cache')).toBe(true)
     // still pending background
     expect(retention.isRetentionBackgroundPendingForTests()).toBe(true)
     // verify recomputed bytes is oversized

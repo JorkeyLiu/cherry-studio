@@ -38,7 +38,112 @@ const logger = loggerService.withContext('ResidentRetention')
 // ---------------------------------------------------------------------------
 
 const lastAccessByTopic = new Map<string, number>()
-const byteCache = new Map<string, { bytes: number; generation: number }>()
+
+// S5 metering: a cached byte value is trusted at enforce time only after its
+// true dependency on the current projection is verified — the indexed id
+// lists, and every message/block/segment entity object identity captured at
+// compute time (held weakly, so this cache never retains evicted or replaced
+// large payloads). A local mutation in topic A therefore leaves topic B's
+// entry verifiable without re-canonicalizing B, while a same-generation
+// replacement, a missing entity, or a newly appearing orphan block fails
+// verification and recomputes exact canonical bytes (fail-closed on error).
+interface EntityDepRef {
+  id: string
+  ref: WeakRef<object>
+}
+interface ByteCacheEntry {
+  bytes: number
+  generation: number
+  completenessKey: string
+  messageRefs: EntityDepRef[]
+  blockRefs: EntityDepRef[]
+  segmentRefs: EntityDepRef[]
+  orphanRefs: EntityDepRef[]
+  failClosed: boolean
+}
+const byteCache = new Map<string, ByteCacheEntry>()
+
+// Once-per-block-table orphan index shared by every topic verified/computed
+// against the same entities table — built at enforce/compute time, never in
+// the store subscriber (no per-dispatch scan, no per-topic full scan). Keyed
+// weakly by the entities table object; deps key by the real table key so a
+// key/id mismatch can never hide an orphan from the lookup.
+let orphanIndex: { tableRef: WeakRef<object>; byMessageId: Map<string, EntityDepRef[]> } | null = null
+
+function getOrphanIndex(blockEntities: Record<string, unknown>): Map<string, EntityDepRef[]> {
+  if (orphanIndex && orphanIndex.tableRef.deref() === (blockEntities as object)) {
+    return orphanIndex.byMessageId
+  }
+  const byMessageId = new Map<string, EntityDepRef[]>()
+  for (const [tableKey, b] of Object.entries(blockEntities) as Array<[string, Record<string, unknown> | undefined]>) {
+    if (!b || typeof b !== 'object') continue
+    const mid = (b as any).messageId
+    if (typeof mid !== 'string') continue
+    const dep: EntityDepRef = { id: tableKey, ref: new WeakRef(b as object) }
+    const list = byMessageId.get(mid)
+    if (list) list.push(dep)
+    else byMessageId.set(mid, [dep])
+  }
+  orphanIndex = { tableRef: new WeakRef(blockEntities as object), byMessageId }
+  return byMessageId
+}
+
+function depMatchesCurrent(dep: EntityDepRef, current: unknown): boolean {
+  // A deref() of undefined (collected entity) must never match a missing
+  // current entity: both checks require a live object on both sides.
+  if (!current || typeof current !== 'object') return false
+  const held = dep.ref.deref()
+  return !!held && held === current
+}
+
+function verifyByteCacheHit(topicId: string, state: any, entry: ByteCacheEntry, generation: number): boolean {
+  if (entry.failClosed || entry.generation !== generation) return false
+  const regEntry = state?.residentRegistry?.entries?.[topicId]
+  if (!regEntry) return false
+  const completenessKey = `${!!regEntry.chatData}|${!!regEntry.segments}|${!!regEntry.residentTopic}`
+  if (entry.completenessKey !== completenessKey) return false
+  const messageIds: string[] = state?.messages?.messageIdsByTopic?.[topicId] ?? []
+  if (!Array.isArray(messageIds)) return false
+  const msgEntities = state?.messages?.entities ?? {}
+  if (entry.messageRefs.length !== messageIds.length) return false
+  for (let i = 0; i < messageIds.length; i++) {
+    if (entry.messageRefs[i].id !== messageIds[i]) return false
+    if (!depMatchesCurrent(entry.messageRefs[i], msgEntities[messageIds[i]])) return false
+  }
+  const blockEntities = state?.messageBlocks?.entities ?? {}
+  for (const dep of entry.blockRefs) {
+    if (!depMatchesCurrent(dep, blockEntities[dep.id])) return false
+  }
+  const segEntities = state?.topicSegments?.segments?.entities ?? {}
+  const segsByTopic: string[] = state?.topicSegments?.segmentsByTopic?.[topicId] ?? []
+  if (!Array.isArray(segsByTopic)) return false
+  if (entry.segmentRefs.length !== segsByTopic.length) return false
+  for (let i = 0; i < segsByTopic.length; i++) {
+    if (entry.segmentRefs[i].id !== segsByTopic[i]) return false
+    if (!depMatchesCurrent(entry.segmentRefs[i], segEntities[segsByTopic[i]])) return false
+  }
+  // Orphan dependency: blocks whose messageId belongs to this topic but which
+  // were not referenced via a message's blocks array at compute time. The
+  // shared once-per-table index makes this an O(topic) check, not a full scan.
+  const referenced = new Set(entry.blockRefs.map((d) => d.id))
+  const currentOrphans: EntityDepRef[] = []
+  const byMessageId = getOrphanIndex(blockEntities)
+  for (const mid of messageIds) {
+    const list = byMessageId.get(mid)
+    if (!list) continue
+    for (const dep of list) {
+      if (!referenced.has(dep.id)) currentOrphans.push(dep)
+    }
+  }
+  if (currentOrphans.length !== entry.orphanRefs.length) return false
+  const orphanById = new Map(entry.orphanRefs.map((d) => [d.id, d]))
+  for (const dep of currentOrphans) {
+    const snap = orphanById.get(dep.id)
+    const snapHeld = snap?.ref.deref()
+    if (!snap || !snapHeld || snapHeld !== dep.ref.deref()) return false
+  }
+  return true
+}
 
 interface RetentionCounters {
   ttlSweeps: number
@@ -73,9 +178,6 @@ const prevPinned = new Map<string, boolean>()
 let prevCurrentTopic: string | null = null
 let queueIdleUnsubscribe: (() => void) | null = null
 let windowReadIdleUnsubscribe: (() => void) | null = null
-let prevMessagesForBytes: any = null
-let prevBlocksForBytes: any = null
-let prevSegmentsForBytes: any = null
 let pendingBackgroundTimer: ReturnType<typeof setTimeout> | null = null
 
 // ---------------------------------------------------------------------------
@@ -102,7 +204,7 @@ function computeLogicalBytesForTopic(topicId: string, state: any): number {
     if (!entry || !entry.residentTopic) return 0
     const generation = entry.applicabilityGeneration ?? 0
     const cached = byteCache.get(topicId)
-    if (cached && cached.generation === generation) return cached.bytes
+    if (cached && verifyByteCacheHit(topicId, state, cached, generation)) return cached.bytes
 
     const messageIds: string[] = state?.messages?.messageIdsByTopic?.[topicId] ?? []
     const msgEntities = state?.messages?.entities ?? {}
@@ -132,15 +234,23 @@ function computeLogicalBytesForTopic(topicId: string, state: any): number {
       }
     }
     // Also include orphan blocks whose messageId is in this topic's message set but not referenced via blocks array
-    // (partial projection case) — ensure completeness for byte accounting
-    const msgIdSet = new Set(messageIds)
-    for (const b of Object.values(blockEntities) as Array<Record<string, unknown> | undefined>) {
-      if (!b) continue
-      const mid = (b as any).messageId
-      const bid = (b as any).id
-      if (typeof mid === 'string' && msgIdSet.has(mid) && typeof bid === 'string' && !seenBlockIds.has(bid)) {
-        blocks.push(b)
-        seenBlockIds.add(bid)
+    // (partial projection case) — ensure completeness for byte accounting.
+    // Via the shared once-per-table orphan index (built here at compute time,
+    // not per dispatch and not rescanned per topic).
+    const orphanRefs: EntityDepRef[] = []
+    {
+      const byMessageId = getOrphanIndex(blockEntities)
+      for (const mid of messageIds) {
+        const list = byMessageId.get(mid)
+        if (!list) continue
+        for (const dep of list) {
+          if (seenBlockIds.has(dep.id)) continue
+          const live = dep.ref.deref()
+          if (!live || blockEntities[dep.id] !== live) continue
+          blocks.push(live as unknown as Record<string, unknown>)
+          seenBlockIds.add(dep.id)
+          orphanRefs.push(dep)
+        }
       }
     }
 
@@ -166,7 +276,16 @@ function computeLogicalBytesForTopic(topicId: string, state: any): number {
       applicabilityGeneration: generation
     }
     const result = canonicalizeLogicalPayload(input)
-    byteCache.set(topicId, { bytes: result.byteLength, generation })
+    byteCache.set(topicId, {
+      bytes: result.byteLength,
+      generation,
+      completenessKey: `${!!entry.chatData}|${!!entry.segments}|${!!entry.residentTopic}`,
+      messageRefs: messages.map((m) => ({ id: String((m as any).id), ref: new WeakRef(m as object) })),
+      blockRefs: blocks.map((b) => ({ id: String((b as any).id), ref: new WeakRef(b as object) })),
+      segmentRefs: segments.map((seg) => ({ id: String((seg as any).id), ref: new WeakRef(seg as object) })),
+      orphanRefs,
+      failClosed: false
+    })
     return result.byteLength
   } catch (e) {
     logger.warn('[residentRetention] logical payload compute failed — fail-closed as oversized', { topicId } as any)
@@ -177,7 +296,20 @@ function computeLogicalBytesForTopic(topicId: string, state: any): number {
     try {
       const entry = state?.residentRegistry?.entries?.[topicId]
       const generation = entry?.applicabilityGeneration ?? 0
-      byteCache.set(topicId, { bytes: failBytes, generation })
+      // Fail-closed sentinel carries no verifiable fingerprint: it is never
+      // trusted as a hit (verifyByteCacheHit rejects failClosed), so a later
+      // repair recomputes instead of reusing the sentinel — and an identical
+      // anomaly at enforce time recomputes to the same sentinel deterministically.
+      byteCache.set(topicId, {
+        bytes: failBytes,
+        generation,
+        completenessKey: '',
+        messageRefs: [],
+        blockRefs: [],
+        segmentRefs: [],
+        orphanRefs: [],
+        failClosed: true
+      })
     } catch {}
     return failBytes
   }
@@ -245,11 +377,9 @@ export function setRetentionLastAccessForTests(topicId: string, at: number): voi
 export function resetRetentionForTests(): void {
   lastAccessByTopic.clear()
   byteCache.clear()
+  orphanIndex = null
   prevPinned.clear()
   prevCurrentTopic = null
-  prevMessagesForBytes = null
-  prevBlocksForBytes = null
-  prevSegmentsForBytes = null
   counters.ttlSweeps = 0
   counters.ttlEvicted = 0
   counters.oversizedEvicted = 0
@@ -492,41 +622,16 @@ export function startResidentRetention(store: Store): void {
       lastAccessByTopic.set(tid, Date.now())
     }
   }
-  prevMessagesForBytes = initState?.messages ?? null
-  prevBlocksForBytes = initState?.messageBlocks ?? null
-  prevSegmentsForBytes = initState?.topicSegments ?? null
 
   // Eager correctness setup: store subscriber + deletion reclamation handler + byte-cache invalidation
   storeUnsubscribe = store.subscribe(() => {
     try {
       const state = store.getState()
-      // Invalidate byte cache on ordinary resident message/block/segment projection mutations
-      // immediate correctness — no stale byte cache may permit escape from B-02/B-05.
-      try {
-        const curMsgs = state?.messages ?? null
-        const curBlocks = state?.messageBlocks ?? null
-        const curSegs = state?.topicSegments ?? null
-        const msgsChanged = prevMessagesForBytes !== curMsgs
-        const blocksChanged = prevBlocksForBytes !== curBlocks
-        const segsChanged = prevSegmentsForBytes !== curSegs
-        if (msgsChanged || blocksChanged || segsChanged) {
-          // Invalidate all resident byte entries when any projection slice mutated.
-          // Conservative and fail-closed; recomputation on next enforce collects fresh bytes.
-          const regs = state?.residentRegistry?.entries ?? {}
-          for (const tid of Object.keys(regs)) {
-            if (regs[tid]?.residentTopic) byteCache.delete(tid)
-          }
-          // Also handle case where registry entry not yet resident but cache exists from prior residency
-          // (hard-delete path already clears, but mutation before eviction still needs invalidation)
-          if (msgsChanged || blocksChanged) {
-            // If slices changed but no resident entries, still clear any orphan cache to stay fail-closed
-            // (no-op if empty)
-          }
-          prevMessagesForBytes = curMsgs
-          prevBlocksForBytes = curBlocks
-          prevSegmentsForBytes = curSegs
-        }
-      } catch {}
+      // S5 metering: the subscriber never deletes byte caches — a cache entry
+      // is trusted at enforce/compute time only after its weak dependency
+      // fingerprint verifies against the current projection
+      // (verifyByteCacheHit), so a local mutation in topic A cannot force
+      // unrelated topic B through canonicalize/serialization again.
       const current = state?.messages?.currentTopicId ?? null
       if (prevCurrentTopic !== null && prevCurrentTopic !== current) {
         // previous active deactivated
@@ -607,11 +712,9 @@ export function stopResidentRetention(): void {
     setRetentionClearHandler(null)
   } catch {}
   boundStore = null
+  orphanIndex = null
   prevPinned.clear()
   prevCurrentTopic = null
-  prevMessagesForBytes = null
-  prevBlocksForBytes = null
-  prevSegmentsForBytes = null
 }
 
 export function isRetentionTimerActiveForTests(): boolean {
@@ -636,6 +739,11 @@ export function __test_getLastAccessMap(): Map<string, number> {
   return new Map(lastAccessByTopic)
 }
 
-export function __test_getByteCacheMap(): Map<string, { bytes: number; generation: number }> {
-  return new Map(byteCache)
+export function __test_getByteCacheMap(): Map<string, { bytes: number; generation: number; failClosed: boolean }> {
+  return new Map(
+    Array.from(byteCache.entries()).map(([k, v]) => [
+      k,
+      { bytes: v.bytes, generation: v.generation, failClosed: v.failClosed }
+    ])
+  )
 }
