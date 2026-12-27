@@ -139,7 +139,8 @@ describe('Chat base session — task dialogs never hide or remount Chat', () => 
     await waitFor(() => expect(screen.getByTestId('task-dialog')).toBeVisible())
 
     go('/')
-    await waitFor(() => expect(screen.queryByTestId('task-dialog')).not.toBeInTheDocument())
+    // Settings is resident: closing hides its dialog rather than unmounting it.
+    await waitFor(() => expect(screen.getByTestId('task-dialog')).not.toBeVisible())
 
     // No remount: identical node, uncontrolled draft state intact.
     expect(screen.getByTestId('home-page')).toBe(homeEl)
@@ -170,7 +171,8 @@ describe('Chat base session — task dialogs never hide or remount Chat', () => 
     expect(homeEffects.keyHandler).toHaveBeenCalledTimes(2)
 
     go('/')
-    await waitFor(() => expect(screen.queryByTestId('task-dialog')).not.toBeInTheDocument())
+    // Settings is resident: closing hides its dialog rather than unmounting it.
+    await waitFor(() => expect(screen.getByTestId('task-dialog')).not.toBeVisible())
 
     // Closing the dialog is not a remount: still no reset, still one setup.
     expect(homeEffects.resetMinimumSize).not.toHaveBeenCalled()
@@ -198,8 +200,12 @@ describe('Chat base session — task dialogs never hide or remount Chat', () => 
     expect(screen.getByTestId('home-page')).toBeVisible()
 
     go('/')
-    await waitFor(() => expect(screen.queryByTestId('task-dialog')).not.toBeInTheDocument())
+    // Knowledge is a management task: it unmounts on close; the resident
+    // Settings dialog behind it only stays hidden.
+    await waitFor(() => expect(screen.queryByTestId('knowledge-page')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('task-dialog')).not.toBeVisible())
     expect(screen.getByTestId('home-page')).toBe(homeEl)
+    expect(screen.getByTestId('home-page')).toBeVisible()
     expect(screen.getByTestId('home-draft')).toHaveValue('after-first-visit')
   })
 
@@ -227,7 +233,8 @@ describe('Chat base session — task dialogs never hide or remount Chat', () => 
     await waitFor(() => expect(screen.getByTestId('settings-page')).toBeInTheDocument())
 
     go('/')
-    await waitFor(() => expect(screen.queryByTestId('task-dialog')).not.toBeInTheDocument())
+    // Settings is resident: closing hides its dialog rather than unmounting it.
+    await waitFor(() => expect(screen.getByTestId('task-dialog')).not.toBeVisible())
 
     go('/settings/provider')
     // Stable lazy identity: the already-resolved module renders without
