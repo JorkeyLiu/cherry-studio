@@ -754,15 +754,18 @@ const fetchAndProcessAssistantResponseImpl = async (
   // lifecycle, never by a mounted page. Pinned to this execution's fixed
   // route + assistant message + resend attempt with a unique local execution
   // id and a per-execution monotonic sequence. Subscribers read immutable
-  // snapshots captured from `executionState` on the existing streaming
+  // blocks captured from `executionState` on the existing streaming
   // cadence (see `notifyExecutionDelta` wiring below); there is no new
-  // timer/RAF here and no read of the whole Redux table.
+  // timer/RAF here and no read of the whole Redux table. The overlay
+  // consumes only blocks, so supply the ordered frozen blocks directly:
+  // a full `snapshot()` would also deep-copy the message/roster on every
+  // capture for no reader, while its blocks are these same frozen refs.
   const execOverlay = registerExecutionOverlay({
     topicId,
     route: execRoute,
     messageId: assistantMsgId,
     resendAttemptId,
-    snapshot: () => executionState.snapshot()
+    snapshot: () => ({ blocks: executionState.getOrderedBlocks() })
   })
   // F2: one write barrier per execution; all persistence this execution
   // produces is tracked here for finalization quiescence.

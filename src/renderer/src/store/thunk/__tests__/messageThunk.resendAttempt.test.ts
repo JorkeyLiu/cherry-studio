@@ -12,6 +12,12 @@
  * Main issuer can never observe a partially flushed streaming state.
  */
 
+import {
+  getComposedOverlayBlocks,
+  resetExecutionOverlayForTests,
+  routeKeyForExecutionOverlay,
+  subscribeExecutionOverlay
+} from '@renderer/services/executionOverlayRegistry'
 import { BlockManager } from '@renderer/services/messageStreaming/BlockManager'
 import { createCallbacks } from '@renderer/services/messageStreaming/callbacks'
 import { AssistantExecutionState } from '@renderer/services/messageStreaming/executionState'
@@ -291,6 +297,71 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
         expect(attempt).toBe(expected)
       }
     }
+  })
+
+  it('subscribed overlay deltas capture ordered blocks without a full execution snapshot', async () => {
+    const { resendMessageThunk } = await import('../messageThunk')
+    const userMsg = createUserMessage()
+    const assistantA = createMessage({ id: 'assistant-A', askId: userMsg.id, blocks: ['block-A'] })
+    storeState.messages.entities[userMsg.id] = userMsg
+    storeState.messages.entities[assistantA.id] = assistantA
+    storeState.messages.messageIdsByTopic['topic-1'] = [userMsg.id, assistantA.id]
+    syncMainRouteCap()
+    storeState.messageBlocks.entities['block-A'] = { id: 'block-A', messageId: 'assistant-A' }
+    storeState.assistants.assistants = [{ id: 'assistant-1', topics: [], settings: {}, prompt: '' } as never]
+    mocks.selectLoadedMessagesForTopic.mockReturnValue([userMsg, assistantA])
+    mocks.resendUserMessages.mockResolvedValue({
+      affectedFileIds: [],
+      remainingReferenceCounts: {},
+      topicId: 'topic-1',
+      askId: userMsg.id,
+      userMessage: userMsg,
+      userBlocks: [],
+      executionMessages: [{ message: assistantA, blocks: [] }],
+      removedBlockIds: [],
+      createdMessageIds: [],
+      attempts: [{ messageId: 'assistant-A', attemptId: 'attempt-A' }]
+    })
+
+    // Real overlay route subscribed before the execution starts, so every
+    // subscribed delta captures. Evidence is recorded during the live fetch
+    // and only asserted after the thunk settles — assertions inside the
+    // fetch mock would be swallowed by the production catch.
+    const routeKey = routeKeyForExecutionOverlay('topic-1', null)
+    const listener = vi.fn()
+    const unsubscribe = subscribeExecutionOverlay(routeKey, listener)
+    const snapshotSpy = vi.spyOn(AssistantExecutionState.prototype, 'snapshot')
+    const evidence: { listenerCalls?: number; composedContent?: unknown; snapshotCalls?: number } = {}
+    mocks.transformMessagesAndFetch.mockImplementation(async (fetchArgs: any) => {
+      const manager = fetchArgs.blockManager as BlockManager
+      manager.smartBlockUpdate('block-A', { content: 'x' }, MessageBlockType.MAIN_TEXT, true)
+      evidence.listenerCalls = listener.mock.calls.length
+      evidence.composedContent = (
+        getComposedOverlayBlocks(routeKey, ['block-A']).get('block-A') as { content?: unknown }
+      )?.content
+      evidence.snapshotCalls = snapshotSpy.mock.calls.length
+    })
+    try {
+      const dispatch = vi.fn()
+      const getState = () => storeState as never
+      await resendMessageThunk('topic-1', userMsg, {
+        id: 'assistant-1',
+        model: { id: 'm1', provider: 'p', name: 'n', group: 'g' },
+        topics: [],
+        settings: {}
+      } as never)(dispatch, getState as never)
+    } finally {
+      snapshotSpy.mockRestore()
+      unsubscribe()
+      resetExecutionOverlayForTests()
+    }
+
+    expect(mocks.transformMessagesAndFetch).toHaveBeenCalledTimes(1)
+    // Non-vacuous: the subscribed delta really notified and recaptured.
+    expect(evidence.listenerCalls).toBeGreaterThan(0)
+    expect(evidence.composedContent).toBe('x')
+    // At capture time (pre-terminal) the overlay supplier needed no full snapshot.
+    expect(evidence.snapshotCalls).toBe(0)
   })
 
   it('a superseded execution keeps carrying its own stale id (never adopts the new one)', async () => {
