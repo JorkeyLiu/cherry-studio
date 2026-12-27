@@ -1487,10 +1487,11 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
    * exceed the renderer's inactive-resident bound (8), so the supported LRU
    * retention path evicts A — proven in the store (no index, no retained
    * boundary, generation advanced) without any fabricated dispatch. The
-   * return to A is therefore a miss: a fresh fetch republishes residency and
-   * a boundary that truthfully describes the fetched window against Main's
+   * return to A is therefore a miss: the return read republishes residency
+   * and a boundary that truthfully describes its window against Main's
    * 42 rows, with exact content in store/UI and identical post-exit SQLite
-   * rows.
+   * rows. The return may adopt a same-generation in-flight restore or take
+   * a new-generation latest read (see step 4) — either way it republishes.
    *
    * Evidence classes: as the resident-hit sibling, plus store-proven
    * eviction facts from real topic activations only.
@@ -1580,64 +1581,108 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
       `[E2E] Evicted-miss premise: A evicted by LRU pressure (generation ${atLeave.applicabilityGeneration} -> ${evictedGeneration}, boundary dropped)`
     )
 
-    // 4. RETURN to A — miss/fetch republishes residency + a truthful boundary.
+    // 4. RETURN to A — the return read republishes residency + a truthful
+    //    boundary. Applicability generation is a fence, not a publish
+    //    counter: eviction advanced it (step 3) so any pre-eviction
+    //    publication must discard, but the return itself has two lawful
+    //    forms. It may adopt a same-topic same-route in-flight restore
+    //    whose publication token was captured at registration, publishing
+    //    jointly under that same generation with no bump; or, with no
+    //    pending restore, it bumps the generation and reads latest under
+    //    the new one. Both satisfy `generation >= evictedGeneration` and
+    //    neither may fall below the eviction fence — requiring strictly
+    //    greater would wrongly reject the same-generation adoption.
     //    The shared activateTopic helper's whole-topic count assumption does
-    //    not hold for a miss return (the fetched/restored window may be a
-    //    bounded slice), so settle is polled on resident + terminal-pair
-    //    facts, with the last snapshot as failure evidence.
+    //    not hold for a miss return (the returned window may be a bounded
+    //    slice), so settle is polled on the full stable predicate below:
+    //    current topic, joint residency (chatData + segments), a published
+    //    window boundary, this topic not loading, no pending window read,
+    //    generation at or above the eviction fence, and the exact terminal
+    //    pair. The UI tail is then awaited and the snapshot re-read: only
+    //    the post-UI re-read grounds the boundary, content, and SQLite
+    //    assertions below.
     const itemA = page.locator(`[data-testid="topic-item"][data-topic-id="${topicA}"]`).first()
     await itemA.waitFor({ state: 'visible', timeout: 15000 })
     await itemA.click()
+    const isStableReturn = (snapshot: ResidentSnapshot | null, candidate: TerminalPair | null): boolean =>
+      snapshot?.currentTopicId === topicA &&
+      snapshot.residentTopic &&
+      snapshot.chatData &&
+      snapshot.segments &&
+      snapshot.windowCompleteness !== null &&
+      !snapshot.loading &&
+      snapshot.pendingWindowReads === 0 &&
+      snapshot.applicabilityGeneration >= evictedGeneration &&
+      candidate?.userContent === A_USER_TEXT &&
+      candidate.assistantContent === expectedXL &&
+      candidate.assistantMessageStatus === 'success' &&
+      candidate.assistantBlockStatus === 'success'
     let pair: TerminalPair | null = null
     let afterFetch: ResidentSnapshot | null = null
     const returnDeadline = Date.now() + 60000
     while (Date.now() < returnDeadline) {
       afterFetch = await readResidentSnapshot(page, topicA)
       pair = await readTerminalPair(page, topicA)
-      if (
-        afterFetch?.currentTopicId === topicA &&
-        afterFetch.residentTopic &&
-        afterFetch.chatData &&
-        afterFetch.segments &&
-        !afterFetch.loading &&
-        afterFetch.pendingWindowReads === 0 &&
-        pair?.assistantContent === expectedXL &&
-        pair.assistantMessageStatus === 'success' &&
-        pair.assistantBlockStatus === 'success'
-      ) {
+      if (isStableReturn(afterFetch, pair)) {
         break
       }
       await page.waitForTimeout(250)
     }
-    if (!afterFetch?.residentTopic || !pair) {
+    if (!isStableReturn(afterFetch, pair)) {
       throw new Error(
-        `miss return never republished residency/terminal pair: ${JSON.stringify({ afterFetch, pair: pair?.assistantMessageId ?? null })}`
+        `evicted return never republished stable residency/boundary/terminal pair: ${JSON.stringify({ afterFetch, pair: pair?.assistantMessageId ?? null })}`
       )
     }
-    expect(pair.userContent).toBe(A_USER_TEXT)
-    expect(pair.assistantContent).toBe(expectedXL)
-    expect(pair.assistantMessageStatus).toBe('success')
-    expect(pair.assistantBlockStatus).toBe('success')
+    expect(pair!.userContent).toBe(A_USER_TEXT)
+    expect(pair!.assistantContent).toBe(expectedXL)
+    expect(pair!.assistantMessageStatus).toBe('success')
+    expect(pair!.assistantBlockStatus).toBe('success')
     await expect(page.locator('#messages .message-assistant .markdown').last()).toContainText('tail-marker-END', {
       timeout: 15000
     })
-    expect(afterFetch.applicabilityGeneration).toBeGreaterThan(evictedGeneration)
-    expect(afterFetch.loadedCount).toBeGreaterThan(0)
-    expect(afterFetch.lastLoadedId).toBe(pair.assistantMessageId)
+
+    // Re-read AFTER the UI tail is visible: the assertions below (and the
+    // post-exit SQLite pair) bind to this final stable snapshot, not to
+    // the pre-UI one above.
+    let finalPair: TerminalPair | null = null
+    let finalAfterFetch: ResidentSnapshot | null = null
+    const finalDeadline = Date.now() + 60000
+    while (Date.now() < finalDeadline) {
+      finalAfterFetch = await readResidentSnapshot(page, topicA)
+      finalPair = await readTerminalPair(page, topicA)
+      if (isStableReturn(finalAfterFetch, finalPair)) {
+        break
+      }
+      await page.waitForTimeout(250)
+    }
+    if (!isStableReturn(finalAfterFetch, finalPair)) {
+      throw new Error(
+        `post-UI re-read never restabilized residency/boundary/terminal pair: ${JSON.stringify({ afterFetch: finalAfterFetch, pair: finalPair?.assistantMessageId ?? null })}`
+      )
+    }
+    pair = finalPair
+    afterFetch = finalAfterFetch
+    // Fence, not publish count: same-generation adoption leaves the
+    // generation exactly at evictedGeneration; a latest read advances it.
+    // Regression below the eviction fence is the only failure asserted here.
+    expect(afterFetch!.applicabilityGeneration).toBeGreaterThanOrEqual(evictedGeneration)
+    expect(afterFetch!.loadedCount).toBeGreaterThan(0)
+    expect(afterFetch!.lastLoadedId).toBe(pair!.assistantMessageId)
     console.log(
-      `[E2E] Miss return settled: loaded=${afterFetch.loadedCount}/${SEEDED + 2} boundary=${JSON.stringify(afterFetch.windowCompleteness)} generation=${afterFetch.applicabilityGeneration}`
+      `[E2E] Evicted return settled: loaded=${afterFetch!.loadedCount}/${SEEDED + 2} boundary=${JSON.stringify(afterFetch!.windowCompleteness)} generation=${afterFetch!.applicabilityGeneration}`
     )
-    // The republished boundary describes the fresh Main read, not a resident
-    // carry-over: its endpoints are the loaded projection's endpoints, and
-    // hasMoreBefore stays true exactly while the fetched window omits older
-    // rows of the 42-row topic (SQL-verified below) — a partial fetch can
+    // The republished boundary describes the return read's window, not a
+    // resident carry-over (eviction dropped the old boundary in step 3):
+    // its endpoints are the loaded projection's endpoints, and
+    // hasMoreBefore stays true exactly while the returned window omits older
+    // rows of the 42-row topic (SQL-verified below) — a partial window can
     // never masquerade as whole-topic completeness.
-    expect(afterFetch.windowCompleteness).not.toBeNull()
-    expect(afterFetch.windowCompleteness!.route).toBeNull()
-    expect(afterFetch.windowCompleteness!.oldestMessageId).toBe(afterFetch.firstLoadedId)
-    expect(afterFetch.windowCompleteness!.newestMessageId).toBe(afterFetch.lastLoadedId)
-    expect(afterFetch.windowCompleteness!.hasMoreAfter).toBe(false)
-    expect(afterFetch.windowCompleteness!.hasMoreBefore).toBe(afterFetch.loadedCount < SEEDED + 2)
+    expect(afterFetch!.windowCompleteness).not.toBeNull()
+    expect(afterFetch!.windowCompleteness!.route).toBeNull()
+    expect(afterFetch!.windowCompleteness!.oldestMessageId).toBe(afterFetch!.firstLoadedId)
+    expect(afterFetch!.windowCompleteness!.newestMessageId).toBe(afterFetch!.lastLoadedId)
+    expect(afterFetch!.windowCompleteness!.hasMoreAfter).toBe(false)
+    expect(afterFetch!.windowCompleteness!.hasMoreBefore).toBe(afterFetch!.loadedCount < SEEDED + 2)
 
     // 5. POST-EXIT SQLite agreement for the exact captured pair.
     await verifyTopicPairInSqliteAfterClose({
@@ -1649,7 +1694,7 @@ test.describe('Streaming responsiveness (LOCK-004)', () => {
       expectedMessageCount: SEEDED + 2
     })
     console.log(
-      `[E2E] Evicted-miss background completion verified: refetched generation=${afterFetch!.applicabilityGeneration}`
+      `[E2E] Evicted-miss background completion verified: republished generation=${afterFetch!.applicabilityGeneration}`
     )
   })
 })
