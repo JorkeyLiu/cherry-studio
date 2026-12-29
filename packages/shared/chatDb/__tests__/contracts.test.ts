@@ -3097,7 +3097,7 @@ describe('validateChatDbResult — valid success envelopes', () => {
         value: {
           affectedFileIds: ['f1'],
           remainingReferenceCounts: { f1: 0 },
-          attempts: [{ messageId: 'm-1', attemptId: 'attempt-1' }]
+          attempts: [{ messageId: 'm-1', attemptId: 'attempt-1', attemptRevision: 1, attemptEpoch: 'epoch-1' }]
         },
         effects: {
           closure: { scope: 'topics', topicIds: ['t1'] },

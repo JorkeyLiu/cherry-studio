@@ -49,6 +49,20 @@ export const ERR_UNAVAILABLE = 'UNAVAILABLE'
 /** The database is busy (locked, timeout, or concurrent operation conflict). */
 export const ERR_BUSY = 'BUSY_ERROR'
 
+/**
+ * A carrier write presented a resend attempt that is not the current Main
+ * authority for its target(s): superseded by a later accepted reset, never
+ * issued on this connection, or issued for a different message. This is a
+ * normal generation outcome (the presenting execution is stale), not a
+ * storage failure: `retryable` is false and the zero-write rejection carries
+ * `details.reason` ('superseded' | 'unknown-attempt' | 'attempt-message-mismatch')
+ * plus `details.resendAttemptId`.
+ */
+export const ERR_SUPERSEDED = 'SUPERSEDED_ERROR'
+
+/** Why a carrier attempt was rejected as not-current (see ERR_SUPERSEDED). */
+export type SupersededAttemptReason = 'superseded' | 'unknown-attempt' | 'attempt-message-mismatch'
+
 // ---------------------------------------------------------------------------
 // Constructors
 // ---------------------------------------------------------------------------
@@ -101,4 +115,24 @@ export function isSuccess<T>(result: ChatDbResult<T>): result is ChatDbSuccess<T
  */
 export function isFailure<T>(result: ChatDbResult<T>): result is ChatDbFailure {
   return result.ok === false
+}
+
+/**
+ * Create the normal superseded-generation failure (see ERR_SUPERSEDED).
+ * Non-retryable; carries the rejection reason and presenting attempt id.
+ */
+export function supersededFailure(resendAttemptId: string, reason: SupersededAttemptReason): ChatDbFailure {
+  return fail(ERR_SUPERSEDED, 'Resend attempt is not the current authority for its target', false, {
+    reason,
+    resendAttemptId
+  })
+}
+
+/**
+ * Type guard: result is the normal superseded-generation failure. Renderer
+ * handling treats this as "drop this generation", never as a user/storage
+ * error. Ordinary no-carrier writes never produce it.
+ */
+export function isSupersededFailure<T>(result: ChatDbResult<T>): result is ChatDbFailure {
+  return result.ok === false && result.error.code === ERR_SUPERSEDED
 }

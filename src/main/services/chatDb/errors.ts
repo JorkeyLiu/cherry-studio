@@ -29,6 +29,7 @@ import {
   ERR_IDENTITY_VIOLATION,
   ERR_NOT_FOUND,
   ERR_STORAGE,
+  ERR_SUPERSEDED,
   ERR_UNAVAILABLE,
   ERR_VALIDATION,
   fail,
@@ -104,6 +105,24 @@ export class ChatDbForeignKeyError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'ChatDbForeignKeyError'
+  }
+}
+
+/**
+ * Carrier resend attempt is not the current Main authority for its target(s)
+ * (superseded by a later accepted reset, never issued on this connection, or
+ * issued for a different message). Maps to ERR_SUPERSEDED (non-retryable)
+ * with `details.reason` + `details.resendAttemptId`; the mutation that threw
+ * it rolls back with zero writes.
+ */
+export class ChatDbSupersededError extends Error {
+  readonly resendAttemptId: string
+  readonly reason: 'superseded' | 'unknown-attempt' | 'attempt-message-mismatch'
+  constructor(message: string, resendAttemptId: string, reason: ChatDbSupersededError['reason']) {
+    super(message)
+    this.name = 'ChatDbSupersededError'
+    this.resendAttemptId = resendAttemptId
+    this.reason = reason
   }
 }
 
@@ -269,6 +288,14 @@ export function mapErrorToResult(error: unknown, context: string): ChatDbFailure
     if (error instanceof ChatDbForeignKeyError) {
       logger.warn(`[${context}] FK violation: ${sanitizeMessage(error.message)}`)
       return fail(ERR_FOREIGN_KEY, error.message, false)
+    }
+
+    if (error instanceof ChatDbSupersededError) {
+      logger.warn(`[${context}] Superseded attempt (${error.reason})`)
+      return fail(ERR_SUPERSEDED, error.message, false, {
+        reason: error.reason,
+        resendAttemptId: error.resendAttemptId
+      })
     }
 
     // --- Priority 2: SQLite structured code inspection ---

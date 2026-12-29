@@ -129,8 +129,8 @@ describe('semantic resend/regenerate renderer', () => {
       createdMessageIds: [],
       mutableMessageIds: [],
       attempts: [
-        { messageId: 'a-1', attemptId: 'att-1' },
-        { messageId: 'a-2', attemptId: 'att-2' }
+        { messageId: 'a-1', attemptId: 'att-1', attemptRevision: 2, attemptEpoch: 'test-epoch' },
+        { messageId: 'a-2', attemptId: 'att-2', attemptRevision: 3, attemptEpoch: 'test-epoch' }
       ]
     })
     const dispatch = vi.fn()
@@ -178,7 +178,7 @@ describe('semantic resend/regenerate renderer', () => {
       removedBlockIds: [],
       createdMessageIds: ['a-new'],
       mutableMessageIds: ['a-new'],
-      attempts: [{ messageId: 'a-new', attemptId: 'att-n' }]
+      attempts: [{ messageId: 'a-new', attemptId: 'att-n', attemptRevision: 4, attemptEpoch: 'test-epoch' }]
     })
     const dispatch = vi.fn()
     await resendMessageThunk('t-1', u, { id: 'as-1', model: fullModel(), topics: [], settings: {} } as never)(
@@ -216,7 +216,7 @@ describe('semantic resend/regenerate renderer', () => {
       removedBlockIds: [],
       createdMessageIds: ['a-new'],
       mutableMessageIds: ['a-new'],
-      attempts: [{ messageId: 'a-new', attemptId: 'att-n' }]
+      attempts: [{ messageId: 'a-new', attemptId: 'att-n', attemptRevision: 5, attemptEpoch: 'test-epoch' }]
     })
     const dispatch = vi.fn()
     await resendMessageThunk('t-1', u, { id: 'as-1', model: fullModel(), topics: [], settings: {} } as never)(
@@ -261,7 +261,7 @@ describe('semantic resend/regenerate renderer', () => {
       removedBlockIds: [],
       createdMessageIds: ['a-new'],
       mutableMessageIds: ['a-new'],
-      attempts: [{ messageId: 'a-new', attemptId: 'att-n' }]
+      attempts: [{ messageId: 'a-new', attemptId: 'att-n', attemptRevision: 6, attemptEpoch: 'test-epoch' }]
     })
     const dispatch = vi.fn()
     await resendMessageThunk('t-1', u, { id: 'as-1', model: fullModel(), topics: [], settings: {} } as never)(
@@ -292,7 +292,7 @@ describe('semantic resend/regenerate renderer', () => {
       removedBlockIds: [],
       createdMessageIds: [],
       mutableMessageIds: [],
-      attempts: [{ messageId: 'a-1', attemptId: 'att-1' }]
+      attempts: [{ messageId: 'a-1', attemptId: 'att-1', attemptRevision: 7, attemptEpoch: 'test-epoch' }]
     })
     const dispatch = vi.fn()
     await regenerateAssistantResponseThunk('t-1', a1, {
@@ -328,7 +328,7 @@ describe('semantic resend/regenerate renderer', () => {
       removedBlockIds: [],
       createdMessageIds: [],
       mutableMessageIds: [],
-      attempts: [{ messageId: 'a-1', attemptId: 'att-1' }]
+      attempts: [{ messageId: 'a-1', attemptId: 'att-1', attemptRevision: 8, attemptEpoch: 'test-epoch' }]
     })
     const dispatch = vi.fn()
     await regenerateAssistantResponseThunk('t-1', a1, {
@@ -423,7 +423,7 @@ describe('semantic resend/regenerate renderer', () => {
       removedBlockIds: [],
       createdMessageIds: ['a-new'],
       mutableMessageIds: ['a-new'],
-      attempts: [{ messageId: 'a-new', attemptId: 'att-n' }]
+      attempts: [{ messageId: 'a-new', attemptId: 'att-n', attemptRevision: 9, attemptEpoch: 'test-epoch' }]
     })
     const dispatch = vi.fn()
     await resendMessageThunk('t-1', u, { id: 'as-1', model: extra, topics: [], settings: {} } as never)(
@@ -475,7 +475,7 @@ describe('semantic resend/regenerate renderer', () => {
       removedBlockIds: [],
       createdMessageIds: [],
       mutableMessageIds: [],
-      attempts: [{ messageId: 'a-1', attemptId: 'att-1' }]
+      attempts: [{ messageId: 'a-1', attemptId: 'att-1', attemptRevision: 10, attemptEpoch: 'test-epoch' }]
     })
     const dispatch = vi.fn()
     await regenerateAssistantResponseThunk('t-1', a1, {
@@ -508,7 +508,7 @@ describe('semantic resend/regenerate renderer', () => {
       removedBlockIds: [],
       createdMessageIds: [],
       mutableMessageIds: [],
-      attempts: [{ messageId: 'a-1', attemptId: 'att-1' }]
+      attempts: [{ messageId: 'a-1', attemptId: 'att-1', attemptRevision: 11, attemptEpoch: 'test-epoch' }]
     })
     const dispatch = vi.fn()
     await regenerateAssistantResponseThunk('t-1', a1, {

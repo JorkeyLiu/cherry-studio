@@ -208,10 +208,28 @@ export type ResendAttemptIdCarrier = {
   resendAttemptId?: string
 }
 
-/** Strictly-closed per-message attempt mapping entry (only messageId + attemptId). */
+/** Strictly-closed per-message attempt mapping entry (messageId + attemptId + attemptRevision + attemptEpoch). */
 export interface ResendAttemptMapping {
   messageId: string
   attemptId: string
+  /**
+   * Main issuance order for this attempt: a per-connection monotonic safe
+   * integer allocated inside the accepting reset transaction (starts at 1,
+   * strictly increases per issued mapping on that connection). Consumers
+   * compare this Main order — never IPC arrival order — to decide which
+   * generation is latest for a message. Allocated from a dedicated
+   * per-connection counter (never a per-message max), so deleting and
+   * recreating a message can never rewind the order.
+   */
+  attemptRevision: number
+  /**
+   * Per-connection source epoch: a random id generated when this
+   * connection's attempt authority is first created. Revisions restart on
+   * a new connection/DB, so consumers must only compare revisions within
+   * the same epoch; a different epoch (or attemptId) is a different
+   * authority lineage. Compare the (attemptEpoch, attemptRevision) pair.
+   */
+  attemptEpoch: string
 }
 
 /** @see IpcChannel.ChatDb_AppendMessage */
@@ -280,6 +298,14 @@ export interface AppendMessageResponse {
    * never infers from branchId.
    */
   mutableMessageIds: string[]
+  /**
+   * Main-minted initial-generation attempt for a genuinely created
+   * ASSISTANT row (absent for user rows, patches of existing rows, and
+   * connections without attempt authority). The renderer carries this
+   * attemptId immutably on that execution's later carrier writes; a later
+   * accepted reset for the same message supersedes it.
+   */
+  attempt?: ResendAttemptMapping
 }
 
 /**
@@ -2928,6 +2954,12 @@ export interface InsertMessagesAfterAnchorResponse extends FileCleanupResult {
    * never infers from branchId.
    */
   mutableMessageIds: string[]
+  /**
+   * Main-minted initial-generation attempts for genuinely inserted
+   * ASSISTANT rows, in insertion order (absent when no assistant row was
+   * genuinely inserted). Patched pre-existing rows never appear here.
+   */
+  attempts?: ResendAttemptMapping[]
 }
 
 // ---------------------------------------------------------------------------
@@ -3071,8 +3103,8 @@ export interface SemanticResendResponse extends FileCleanupResult {
  * @see IpcChannel.ChatDb_ResetMessagesForResend
  *
  * Existing file-cleanup facts plus the Main-authoritative per-message attempt
- * mapping (SYNC-DATA-055 issuer slice). Each mapping entry is strictly closed
- * (only messageId + attemptId). IpcChannel string unchanged.
+ * mapping. Each mapping entry is strictly closed
+ * (only messageId + attemptId + attemptRevision + attemptEpoch). IpcChannel string unchanged.
  */
 export interface ResetMessagesForResendResponse extends FileCleanupResult {
   /** Per-message attempt mapping, one entry per reset message (strictly closed entries). */

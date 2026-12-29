@@ -185,7 +185,13 @@ const MessageItem: FC<Props> = ({
   // the same edit-mode commit with no transition while reserving height.
   // The floating edit-mode selection action bar is a separate overlay and
   // is unaffected.
-  const showMenubar = !hideMenuBar && !isEditing && !isProcessing
+  // Same-response retry stays available while the assistant message is still
+  // executing: during processing the footer renders with ONLY the assistant
+  // regenerate action (see onlyAssistantRegenerate below). Every other
+  // mutation affordance stays hidden until the message settles; editing
+  // still hides the whole footer.
+  const showProcessingRegenerate = !hideMenuBar && !isEditing && isProcessing && isAssistantMessage
+  const showMenubar = (!hideMenuBar && !isEditing && !isProcessing) || showProcessingRegenerate
   // LOCK-105: message style is always bubble; every assistant-message
   // toolbar sits on the LEFT side (not only the last assistant message).
   // User-message positioning is unchanged.
@@ -357,6 +363,7 @@ const MessageItem: FC<Props> = ({
                       messageContainerRef={messageContainerRef as React.RefObject<HTMLDivElement>}
                       setModel={setModel}
                       onUpdateUseful={onUpdateUseful}
+                      onlyAssistantRegenerate={showProcessingRegenerate}
                     />
                   ) : (
                     <MessageMenubarShell

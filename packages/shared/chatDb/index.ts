@@ -257,14 +257,20 @@ export {
   ERR_INVALID_STATE,
   ERR_NOT_FOUND,
   ERR_STORAGE,
+  ERR_SUPERSEDED,
   ERR_UNAVAILABLE,
   ERR_VALIDATION,
   fail,
   isFailure,
   isSuccess,
+  isSupersededFailure,
   ok,
+  supersededFailure,
   withMutationEffects
 } from './result'
+
+// Superseded-generation rejection reason (values carried in error.details.reason)
+export type { SupersededAttemptReason } from './result'
 
 // Runtime validation
 export {

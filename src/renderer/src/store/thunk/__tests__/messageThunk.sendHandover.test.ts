@@ -219,6 +219,8 @@ function freshState(): StoreState {
   }
 }
 
+let echoAttemptRevision = 0
+
 /** Echo a Main-issued creation acknowledgment for the appended message. */
 function echoAck(
   topicId: string,
@@ -229,12 +231,25 @@ function echoAck(
   _attempt: unknown,
   branchId: unknown
 ) {
+  const isAssistant = (message as { role?: string }).role === 'assistant'
   return {
     topicId,
     branchId: (branchId as string | null | undefined) ?? null,
     messageId: message.id,
     createdMessageIds: [message.id],
-    mutableMessageIds: [message.id]
+    mutableMessageIds: [message.id],
+    // Main mints an initial attempt for genuinely inserted assistants; the
+    // renderer binds it pre-queue and fails closed without it.
+    ...(isAssistant
+      ? {
+          attempt: {
+            messageId: message.id,
+            attemptId: `attempt-init-${message.id}`,
+            attemptRevision: ++echoAttemptRevision,
+            attemptEpoch: 'test-epoch'
+          }
+        }
+      : {})
   }
 }
 

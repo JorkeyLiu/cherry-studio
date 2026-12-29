@@ -10,6 +10,14 @@ import { validateChatDbRequest, validateChatDbResult } from '../index'
  */
 
 const ATTEMPT = 'attempt-issuer-1'
+const EPOCH = 'epoch-1'
+/** Strictly-closed mapping entry with Main issuance ordering. */
+const mapping = (messageId: string, attemptId: string, attemptRevision = 1, attemptEpoch: string = EPOCH) => ({
+  messageId,
+  attemptId,
+  attemptRevision,
+  attemptEpoch
+})
 
 describe('resend attempt carrier — six protected write requests', () => {
   it('append-message accepts an omitted carrier (ordinary path unchanged)', () => {
@@ -132,7 +140,7 @@ describe('resend attempt mapping — reset success response roundtrip', () => {
     expect(() =>
       validateChatDbResult('chatdb:reset-messages-for-resend', {
         ok: true,
-        value: { ...cleanup, attempts: [{ messageId: 'm-1', attemptId: ATTEMPT }] },
+        value: { ...cleanup, attempts: [mapping('m-1', ATTEMPT)] },
         effects: {
           closure: { scope: 'topics', topicIds: ['t-1'] },
           navigation: { scope: 'topics', topicIds: ['t-1'] }
@@ -167,13 +175,13 @@ describe('resend attempt mapping — reset success response roundtrip', () => {
     expect(() =>
       validateChatDbResult('chatdb:reset-messages-for-resend', {
         ok: true,
-        value: { ...cleanup, attempts: [{ messageId: 'm-1', attemptId: ATTEMPT, askId: 'u-1' }] }
+        value: { ...cleanup, attempts: [{ ...mapping('m-1', ATTEMPT), askId: 'u-1' }] }
       })
     ).toThrow()
     expect(() =>
       validateChatDbResult('chatdb:reset-messages-for-resend', {
         ok: true,
-        value: { ...cleanup, attempts: [{ messageId: 'm-1', attemptId: 'bad:colon' }] }
+        value: { ...cleanup, attempts: [mapping('m-1', 'bad:colon')] }
       })
     ).toThrow()
     expect(() =>
@@ -181,12 +189,169 @@ describe('resend attempt mapping — reset success response roundtrip', () => {
         ok: true,
         value: {
           ...cleanup,
-          attempts: [
-            { messageId: 'm-1', attemptId: ATTEMPT },
-            { messageId: 'm-1', attemptId: 'attempt-2' }
-          ]
+          attempts: [mapping('m-1', ATTEMPT), mapping('m-1', 'attempt-2', 2)]
         }
       })
     ).toThrow()
+  })
+})
+
+describe('attempt issuance ordering — revision/epoch are closed and distinct', () => {
+  const cleanup = { affectedFileIds: [], remainingReferenceCounts: {} }
+  const resetResult = (attempts: unknown) => ({
+    ok: true,
+    value: { ...cleanup, attempts },
+    effects: {
+      closure: { scope: 'topics', topicIds: ['t-1'] },
+      navigation: { scope: 'topics', topicIds: ['t-1'] }
+    }
+  })
+
+  it('accepts distinct (epoch, revision) pairs across messages', () => {
+    expect(() =>
+      validateChatDbResult(
+        'chatdb:reset-messages-for-resend',
+        resetResult([mapping('m-1', ATTEMPT, 3), mapping('m-2', 'attempt-2', 7)])
+      )
+    ).not.toThrow()
+    // Same revision under a different epoch is a different connection lineage.
+    expect(() =>
+      validateChatDbResult(
+        'chatdb:reset-messages-for-resend',
+        resetResult([mapping('m-1', ATTEMPT, 3), mapping('m-2', 'attempt-2', 3, 'epoch-2')])
+      )
+    ).not.toThrow()
+  })
+
+  it('rejects duplicate (epoch, revision), non-positive/non-integer revisions, and bad epochs', () => {
+    expect(() =>
+      validateChatDbResult(
+        'chatdb:reset-messages-for-resend',
+        resetResult([mapping('m-1', ATTEMPT, 3), mapping('m-2', 'attempt-2', 3)])
+      )
+    ).toThrow()
+    for (const badRevision of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() =>
+        validateChatDbResult('chatdb:reset-messages-for-resend', resetResult([mapping('m-1', ATTEMPT, badRevision)]))
+      ).toThrow()
+    }
+    expect(() =>
+      validateChatDbResult('chatdb:reset-messages-for-resend', resetResult([mapping('m-1', ATTEMPT, 1, 'bad:epoch')]))
+    ).toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:reset-messages-for-resend', resetResult([mapping('m-1', ATTEMPT, 1, '')]))
+    ).toThrow()
+    // Missing ordering fields reject (closed 4-key entry).
+    expect(() =>
+      validateChatDbResult('chatdb:reset-messages-for-resend', resetResult([{ messageId: 'm-1', attemptId: ATTEMPT }]))
+    ).toThrow()
+  })
+})
+
+describe('initial-generation attempt acks', () => {
+  const appendEffects = {
+    closure: { scope: 'topics', topicIds: ['t-1'] },
+    navigation: { scope: 'topics', topicIds: ['t-1'] },
+    structure: { scope: 'topics', topicIds: ['t-1'] }
+  }
+  const appendValue = (extra: Record<string, unknown>) => ({
+    topicId: 't-1',
+    branchId: null,
+    messageId: 'm-1',
+    createdMessageIds: ['m-1'],
+    mutableMessageIds: ['m-1'],
+    ...extra
+  })
+
+  it('append-message accepts an attempt only for the genuinely created message', () => {
+    expect(() =>
+      validateChatDbResult('chatdb:append-message', {
+        ok: true,
+        value: appendValue({ attempt: mapping('m-1', ATTEMPT) }),
+        effects: appendEffects
+      })
+    ).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:append-message', {
+        ok: true,
+        value: appendValue({ attempt: mapping('m-2', ATTEMPT) }),
+        effects: appendEffects
+      })
+    ).toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:append-message', {
+        ok: true,
+        value: { ...appendValue({ attempt: mapping('m-1', ATTEMPT) }), createdMessageIds: [], mutableMessageIds: [] },
+        effects: appendEffects
+      })
+    ).toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:append-message', {
+        ok: true,
+        value: appendValue({ attempt: { ...mapping('m-1', ATTEMPT), extra: 1 } }),
+        effects: appendEffects
+      })
+    ).toThrow()
+  })
+
+  const insertValue = (extra: Record<string, unknown>) => ({
+    affectedFileIds: [],
+    remainingReferenceCounts: {},
+    topicId: 't-1',
+    branchId: null,
+    afterMessageId: 'm-0',
+    insertedMessages: [{ id: 'm-1' }],
+    insertedBlocks: [],
+    insertedMessageIds: ['m-1'],
+    patchedMessageIds: [],
+    beforeMessageId: 'm-0',
+    nextMessageId: null,
+    mutableMessageIds: ['m-1'],
+    ...extra
+  })
+  const insertEffects = {
+    closure: { scope: 'topics', topicIds: ['t-1'] },
+    navigation: { scope: 'topics', topicIds: ['t-1'] },
+    structure: { scope: 'topics', topicIds: ['t-1'] }
+  }
+
+  it('insert-messages-after-anchor accepts attempts only for genuinely inserted ids', () => {
+    expect(() =>
+      validateChatDbResult('chatdb:insert-messages-after-anchor', {
+        ok: true,
+        value: insertValue({ attempts: [mapping('m-1', ATTEMPT, 5)] }),
+        effects: insertEffects
+      })
+    ).not.toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:insert-messages-after-anchor', {
+        ok: true,
+        value: insertValue({ attempts: [mapping('m-9', ATTEMPT, 5)] }),
+        effects: insertEffects
+      })
+    ).toThrow()
+    expect(() =>
+      validateChatDbResult('chatdb:insert-messages-after-anchor', {
+        ok: true,
+        value: insertValue({ attempts: [mapping('m-1', ATTEMPT, 0)] }),
+        effects: insertEffects
+      })
+    ).toThrow()
+  })
+})
+
+describe('superseded carrier failure envelope', () => {
+  it('accepts the SUPERSEDED_ERROR failure shape on a carrier write channel', () => {
+    expect(() =>
+      validateChatDbResult('chatdb:update-message', {
+        ok: false,
+        error: {
+          code: 'SUPERSEDED_ERROR',
+          message: 'Resend attempt is not the current authority for its target',
+          retryable: false,
+          details: { reason: 'superseded', resendAttemptId: ATTEMPT }
+        }
+      })
+    ).not.toThrow()
   })
 })

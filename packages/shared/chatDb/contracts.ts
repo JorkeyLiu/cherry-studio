@@ -362,6 +362,7 @@ const APPEND_MESSAGE_VALUE_KEYS = new Set([
   'branchId',
   'messageId',
   'createdMessageIds',
+  'attempt',
   'mutableMessageIds'
 ])
 
@@ -416,6 +417,18 @@ function validateAppendMessageResult(result: unknown): void {
     for (const id of mutable) {
       if (!created.includes(id)) {
         throw new ValidationError('result.value.mutableMessageIds', `[${channel}] mutable id must be a created id`)
+      }
+    }
+    if (v.attempt !== undefined) {
+      const attempt = validateResendAttemptMappingEntry(v.attempt, 'result.value.attempt')
+      if (attempt.messageId !== v.messageId) {
+        throw new ValidationError(
+          'result.value.attempt.messageId',
+          `[${channel}] attempt must map the appended message`
+        )
+      }
+      if (created.length !== 1) {
+        throw new ValidationError('result.value.attempt', `[${channel}] attempt requires a genuinely created message`)
       }
     }
   }
@@ -922,6 +935,59 @@ function validateResendAttemptId(value: unknown, at = 'request.resendAttemptId')
   }
   if (/[\uD800-\uDFFF]/.test(value)) {
     throw new ValidationError(at, 'Attempt id must not contain lone surrogates')
+  }
+}
+
+/**
+ * Validate one strictly-closed attempt mapping entry
+ * `{ messageId, attemptId, attemptRevision, attemptEpoch }` and return its
+ * normalized fields. `attemptRevision` is the Main per-connection monotonic
+ * issuance order (positive safe integer); `attemptEpoch` scopes revision
+ * comparability to one connection/DB session.
+ */
+function validateResendAttemptMappingEntry(
+  value: unknown,
+  at: string
+): { messageId: string; attemptId: string; attemptRevision: number; attemptEpoch: string } {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ValidationError(at, 'Expected attempt mapping object')
+  }
+  const rec = value as Record<string, unknown>
+  for (const key of Object.keys(rec)) {
+    if (!RESET_RESEND_ATTEMPT_KEYS.has(key)) {
+      throw new ValidationError(`${at}.${key}`, `Unknown key in attempt mapping: "${key}"`)
+    }
+  }
+  validateNonEmptyString(rec.messageId, `${at}.messageId`)
+  const attemptId = rec.attemptId
+  if (typeof attemptId !== 'string' || attemptId.length < 1 || attemptId.length > 256) {
+    throw new ValidationError(`${at}.attemptId`, 'Expected a non-empty string up to 256 characters')
+  }
+  if (attemptId.includes(':')) {
+    throw new ValidationError(`${at}.attemptId`, 'Attempt id must not contain ":"')
+  }
+  if (/[\uD800-\uDFFF]/.test(attemptId)) {
+    throw new ValidationError(`${at}.attemptId`, 'Attempt id must not contain lone surrogates')
+  }
+  const attemptRevision = rec.attemptRevision
+  if (typeof attemptRevision !== 'number' || !Number.isSafeInteger(attemptRevision) || attemptRevision < 1) {
+    throw new ValidationError(`${at}.attemptRevision`, 'Expected a positive safe-integer attempt revision')
+  }
+  const attemptEpoch = rec.attemptEpoch
+  if (typeof attemptEpoch !== 'string' || attemptEpoch.length < 1 || attemptEpoch.length > 256) {
+    throw new ValidationError(`${at}.attemptEpoch`, 'Expected a non-empty string up to 256 characters')
+  }
+  if (attemptEpoch.includes(':')) {
+    throw new ValidationError(`${at}.attemptEpoch`, 'Attempt epoch must not contain ":"')
+  }
+  if (/[\uD800-\uDFFF]/.test(attemptEpoch)) {
+    throw new ValidationError(`${at}.attemptEpoch`, 'Attempt epoch must not contain lone surrogates')
+  }
+  return {
+    messageId: rec.messageId as string,
+    attemptId,
+    attemptRevision,
+    attemptEpoch
   }
 }
 
@@ -3079,7 +3145,7 @@ const replayBranchOperationContract: ChatDbContract = {
 }
 
 const RESET_RESEND_VALUE_KEYS = new Set(['affectedFileIds', 'remainingReferenceCounts', 'attempts'])
-const RESET_RESEND_ATTEMPT_KEYS = new Set(['messageId', 'attemptId'])
+const RESET_RESEND_ATTEMPT_KEYS = new Set(['messageId', 'attemptId', 'attemptRevision', 'attemptEpoch'])
 
 const SEMANTIC_RESEND_VALUE_KEYS = new Set([
   'affectedFileIds',
@@ -3178,45 +3244,21 @@ function validateSemanticResendResult(channel: string): (result: unknown) => voi
         throw new ValidationError('result.value.attempts', `[${channel}] Expected attempts array`)
       }
       const seen = new Set<string>()
+      const seenOrders = new Set<string>()
       for (let i = 0; i < (v.attempts as unknown[]).length; i++) {
-        const entry = (v.attempts as unknown[])[i]
-        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-          throw new ValidationError(`result.value.attempts[${i}]`, `[${channel}] Expected attempt mapping object`)
-        }
-        const rec = entry as Record<string, unknown>
-        for (const key of Object.keys(rec)) {
-          if (!RESET_RESEND_ATTEMPT_KEYS.has(key)) {
-            throw new ValidationError(
-              `result.value.attempts[${i}].${key}`,
-              `[${channel}] Unknown key in attempt mapping: "${key}"`
-            )
-          }
-        }
-        validateNonEmptyString(rec.messageId, `result.value.attempts[${i}].messageId`)
-        const attemptId = rec.attemptId
-        if (typeof attemptId !== 'string' || attemptId.length < 1 || attemptId.length > 256) {
-          throw new ValidationError(
-            `result.value.attempts[${i}].attemptId`,
-            `[${channel}] Expected a non-empty string up to 256 characters`
-          )
-        }
-        if (attemptId.includes(':')) {
-          throw new ValidationError(
-            `result.value.attempts[${i}].attemptId`,
-            `[${channel}] Attempt id must not contain ":"`
-          )
-        }
-        if (/[\uD800-\uDFFF]/.test(attemptId)) {
-          throw new ValidationError(
-            `result.value.attempts[${i}].attemptId`,
-            `[${channel}] Attempt id must not contain lone surrogates`
-          )
-        }
-        const mid = rec.messageId as string
-        if (seen.has(mid)) {
+        const mapped = validateResendAttemptMappingEntry((v.attempts as unknown[])[i], `result.value.attempts[${i}]`)
+        if (seen.has(mapped.messageId)) {
           throw new ValidationError(`result.value.attempts[${i}].messageId`, `[${channel}] Duplicate attempt messageId`)
         }
-        seen.add(mid)
+        seen.add(mapped.messageId)
+        const orderKey = `${mapped.attemptEpoch}:${mapped.attemptRevision}`
+        if (seenOrders.has(orderKey)) {
+          throw new ValidationError(
+            `result.value.attempts[${i}].attemptRevision`,
+            `[${channel}] Duplicate attempt revision in epoch`
+          )
+        }
+        seenOrders.add(orderKey)
       }
       if (seen.size !== execIds.length || !execIds.every((id) => seen.has(id))) {
         throw new ValidationError('result.value.attempts', `[${channel}] attempts must map executionMessages 1:1`)
@@ -3270,7 +3312,7 @@ const resetMessagesForResendContract: ChatDbContract = {
   validateResult(result: unknown): void {
     // File-cleanup facts plus the strictly-closed per-message attempt mapping
     // (SYNC-DATA-055 issuer slice). Unknown value keys fail closed; each
-    // mapping entry carries only messageId + attemptId.
+    // mapping entry carries only messageId + attemptId + attemptRevision + attemptEpoch.
     validateResultEnvelope(result, 'chatdb:reset-messages-for-resend')
     const obj = result as Record<string, unknown>
     if (obj.ok === true) {
@@ -3306,51 +3348,24 @@ const resetMessagesForResendContract: ChatDbContract = {
         throw new ValidationError('result.value.attempts', '[chatdb:reset-messages-for-resend] Expected attempts array')
       }
       const seen = new Set<string>()
+      const seenOrders = new Set<string>()
       for (let i = 0; i < (v.attempts as unknown[]).length; i++) {
-        const entry = (v.attempts as unknown[])[i]
-        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-          throw new ValidationError(
-            `result.value.attempts[${i}]`,
-            '[chatdb:reset-messages-for-resend] Expected attempt mapping object'
-          )
-        }
-        const rec = entry as Record<string, unknown>
-        for (const key of Object.keys(rec)) {
-          if (!RESET_RESEND_ATTEMPT_KEYS.has(key)) {
-            throw new ValidationError(
-              `result.value.attempts[${i}].${key}`,
-              `[chatdb:reset-messages-for-resend] Unknown key in attempt mapping: "${key}"`
-            )
-          }
-        }
-        validateNonEmptyString(rec.messageId, `result.value.attempts[${i}].messageId`)
-        const attemptId = rec.attemptId
-        if (typeof attemptId !== 'string' || attemptId.length < 1 || attemptId.length > 256) {
-          throw new ValidationError(
-            `result.value.attempts[${i}].attemptId`,
-            '[chatdb:reset-messages-for-resend] Expected a non-empty string up to 256 characters'
-          )
-        }
-        if (attemptId.includes(':')) {
-          throw new ValidationError(
-            `result.value.attempts[${i}].attemptId`,
-            '[chatdb:reset-messages-for-resend] Attempt id must not contain ":"'
-          )
-        }
-        if (/[\uD800-\uDFFF]/.test(attemptId)) {
-          throw new ValidationError(
-            `result.value.attempts[${i}].attemptId`,
-            '[chatdb:reset-messages-for-resend] Attempt id must not contain lone surrogates'
-          )
-        }
-        const mid = rec.messageId as string
-        if (seen.has(mid)) {
+        const mapped = validateResendAttemptMappingEntry((v.attempts as unknown[])[i], `result.value.attempts[${i}]`)
+        if (seen.has(mapped.messageId)) {
           throw new ValidationError(
             `result.value.attempts[${i}].messageId`,
             '[chatdb:reset-messages-for-resend] Duplicate attempt messageId'
           )
         }
-        seen.add(mid)
+        seen.add(mapped.messageId)
+        const orderKey = `${mapped.attemptEpoch}:${mapped.attemptRevision}`
+        if (seenOrders.has(orderKey)) {
+          throw new ValidationError(
+            `result.value.attempts[${i}].attemptRevision`,
+            '[chatdb:reset-messages-for-resend] Duplicate attempt revision in epoch'
+          )
+        }
+        seenOrders.add(orderKey)
       }
     }
   }
@@ -6991,6 +7006,7 @@ const INSERT_AFTER_ANCHOR_VALUE_KEYS = new Set([
   'patchedMessageIds',
   'beforeMessageId',
   'nextMessageId',
+  'attempts',
   'mutableMessageIds'
 ])
 
@@ -7079,6 +7095,34 @@ function validateInsertMessagesAfterAnchorResult(result: unknown): void {
           'result.value.mutableMessageIds',
           `[${channel}] empty insert must carry empty mutability delta`
         )
+      }
+    }
+    if (v.attempts !== undefined) {
+      if (!Array.isArray(v.attempts)) {
+        throw new ValidationError('result.value.attempts', `[${channel}] Expected attempts array`)
+      }
+      const seenAttemptMessages = new Set<string>()
+      const seenAttemptOrders = new Set<string>()
+      for (let i = 0; i < (v.attempts as unknown[]).length; i++) {
+        const entry = validateResendAttemptMappingEntry((v.attempts as unknown[])[i], `result.value.attempts[${i}]`)
+        if (!inserted.includes(entry.messageId)) {
+          throw new ValidationError(
+            `result.value.attempts[${i}].messageId`,
+            `[${channel}] attempt must map a genuinely inserted id`
+          )
+        }
+        if (seenAttemptMessages.has(entry.messageId)) {
+          throw new ValidationError(`result.value.attempts[${i}].messageId`, `[${channel}] Duplicate attempt messageId`)
+        }
+        seenAttemptMessages.add(entry.messageId)
+        const orderKey = `${entry.attemptEpoch}:${entry.attemptRevision}`
+        if (seenAttemptOrders.has(orderKey)) {
+          throw new ValidationError(
+            `result.value.attempts[${i}].attemptRevision`,
+            `[${channel}] Duplicate attempt revision in epoch`
+          )
+        }
+        seenAttemptOrders.add(orderKey)
       }
     }
   }

@@ -103,6 +103,13 @@ interface Props {
   messageContainerRef: React.RefObject<HTMLDivElement>
   setModel: (model: Model) => void
   onUpdateUseful?: (msgId: string) => void
+  /**
+   * Processing-only rendering: expose solely the assistant-regenerate action
+   * (same selected response, continuous retry) while every other mutation
+   * affordance stays hidden. The regenerate renderer keeps its own gates
+   * (assistant-only, inherited rows hidden, confirm popover).
+   */
+  onlyAssistantRegenerate?: boolean
 }
 
 const logger = loggerService.withContext('MessageMenubar')
@@ -207,7 +214,8 @@ const MessageMenubarInner: FC<Omit<Props, 'assistant'> & { assistant: MessageAss
     topic,
     model,
     messageContainerRef,
-    onUpdateUseful
+    onUpdateUseful,
+    onlyAssistantRegenerate
   } = props
   const { t } = useTranslation()
   const [copied, setCopied] = useTemporaryValue(false, 2000)
@@ -556,7 +564,10 @@ const MessageMenubarInner: FC<Omit<Props, 'assistant'> & { assistant: MessageAss
   }, [message])
 
   const menubarScope: MessageMenubarScope = topic?.type ?? DEFAULT_MESSAGE_MENUBAR_SCOPE
-  const { buttonIds, dropdownRootAllowKeys } = getMessageMenubarConfig(menubarScope)
+  const { buttonIds: configuredButtonIds, dropdownRootAllowKeys } = getMessageMenubarConfig(menubarScope)
+  const buttonIds = onlyAssistantRegenerate
+    ? configuredButtonIds.filter((buttonId) => buttonId === 'assistant-regenerate')
+    : configuredButtonIds
 
   const isEditable = useMemo(() => {
     return findMainTextBlocks(message).length > 0 || isAssistantInterruptedThinkingOnlyMessage(message) // 使用 MCP Server 后会有大于一段 MatinTextBlock

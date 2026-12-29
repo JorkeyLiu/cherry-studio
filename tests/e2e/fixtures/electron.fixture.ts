@@ -54,6 +54,7 @@ import {
   clearMockAnthropicThinkingBehaviors,
   clearRequestLog,
   createMockServer,
+  type ScriptedMockServerHandle,
   findAnthropicRequestAfter,
   findAnthropicRequestsAfter,
   findProductRequest,
@@ -78,6 +79,18 @@ let _userDataDir: string
 
 // Exposed for post-shutdown SQLite verification
 let _chatDbPath: string | null = null
+
+// Live handle of the per-test mock server (scripted/synthetic stream seams).
+// Set by the mockPort fixture while its server is up; null otherwise.
+let _mockServerHandle: ScriptedMockServerHandle | null = null
+
+/**
+ * Returns the live per-test mock server handle. Valid only while the
+ * `mockPort` fixture is active (i.e. inside a test that requested it).
+ */
+export function getMockServerHandle(): ScriptedMockServerHandle | null {
+  return _mockServerHandle
+}
 
 // Runtime appDataPath captured from the running Electron process.
 // Set after app launch via probeAndAssertRuntimeAppData().
@@ -239,8 +252,17 @@ export const test = base.extend<ElectronFixtures>({
 
   mockPort: async ({}, use) => {
     const server = await createMockServer()
-    await use(server.port)
-    stopMockServer()
+    // The fixture owns the real server, whose literal implements the
+    // scripted queue; widen the base handle to the scripted subtype here
+    // only (base `createMockServer` typing stays compatible for all other
+    // consumers).
+    _mockServerHandle = server as ScriptedMockServerHandle
+    try {
+      await use(server.port)
+    } finally {
+      _mockServerHandle = null
+      stopMockServer()
+    }
   },
 
   electronApp: async ({ userDataDir, mockPort, ownedTmpRoot }, use) => {

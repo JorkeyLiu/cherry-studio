@@ -13,6 +13,14 @@
  */
 
 import {
+  claimAssistantExecutionForStart,
+  createAssistantExecutionIdentity,
+  getLatestAssistantExecution,
+  installAcceptedAssistantExecution,
+  resetAssistantExecutionMirrorForTests
+} from '@renderer/services/assistantExecutionMirror'
+import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
+import {
   getComposedOverlayBlocks,
   resetExecutionOverlayForTests,
   routeKeyForExecutionOverlay,
@@ -45,7 +53,9 @@ const { mocks } = vi.hoisted(() => ({
     transformMessagesAndFetch: vi.fn(),
     autoRenameTopic: vi.fn(),
     computeContextInfo: vi.fn(),
-    getAssistantSettings: vi.fn()
+    getAssistantSettings: vi.fn(),
+    estimateMessagesUsage: vi.fn(),
+    estimateUserPromptUsage: vi.fn()
   }
 }))
 
@@ -109,6 +119,11 @@ vi.mock('@renderer/services/ApiService', () => ({
 
 vi.mock('@renderer/hooks/useTopic', () => ({
   autoRenameTopic: mocks.autoRenameTopic
+}))
+
+vi.mock('@renderer/services/TokenService', () => ({
+  estimateMessagesUsage: mocks.estimateMessagesUsage,
+  estimateUserPromptUsage: mocks.estimateUserPromptUsage
 }))
 
 vi.mock('@renderer/services/contextInfoService', () => ({
@@ -219,6 +234,7 @@ const flushMicrotasks = (): Promise<void> => new Promise((r) => setImmediate(r))
 describe('F1: execution closure owns the attempt (no shared lookup)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetAssistantExecutionMirrorForTests()
     storeState = {
       messages: { entities: {}, messageIdsByTopic: {} },
       messageBlocks: { entities: {} },
@@ -258,8 +274,8 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
       removedBlockIds: [],
       createdMessageIds: [],
       attempts: [
-        { messageId: 'assistant-A', attemptId: 'attempt-A' },
-        { messageId: 'assistant-B', attemptId: 'attempt-B' }
+        { messageId: 'assistant-A', attemptId: 'attempt-A', attemptRevision: 2, attemptEpoch: 'test-epoch' },
+        { messageId: 'assistant-B', attemptId: 'attempt-B', attemptRevision: 3, attemptEpoch: 'test-epoch' }
       ]
     })
 
@@ -318,7 +334,7 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
       executionMessages: [{ message: assistantA, blocks: [] }],
       removedBlockIds: [],
       createdMessageIds: [],
-      attempts: [{ messageId: 'assistant-A', attemptId: 'attempt-A' }]
+      attempts: [{ messageId: 'assistant-A', attemptId: 'attempt-A', attemptRevision: 4, attemptEpoch: 'test-epoch' }]
     })
 
     // Real overlay route subscribed before the execution starts, so every
@@ -427,8 +443,8 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
     expect(barrierB.pendingCount).toBe(0)
   })
 
-  it('legacy reset without a mapping omits the carrier', async () => {
-    const { resendMessageThunk, updateMessage } = await import('../messageThunk')
+  it('reset without a mapping fails closed: no execution, no projection, no carrier-less write', async () => {
+    const { resendMessageThunk } = await import('../messageThunk')
     mocks.resendUserMessages.mockResolvedValueOnce({
       affectedFileIds: [],
       remainingReferenceCounts: {},
@@ -452,22 +468,21 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
     mocks.selectLoadedMessagesForTopic.mockReturnValue([userMsg, assistantMsg])
     const dispatch = vi.fn()
     const getState = () => storeState as never
-    await resendMessageThunk('topic-1', userMsg, {
-      id: 'assistant-1',
-      model: { id: 'm1', provider: 'p', name: 'n', group: 'g' },
-      topics: [],
-      settings: {}
-    } as never)(dispatch, getState as never)
-
-    await updateMessage('topic-1', 'assistant-1', { content: 'x' } as never)
-    expect(mocks.updateMessage).toHaveBeenCalledWith(
-      'topic-1',
-      'assistant-1',
-      { content: 'x' },
-      undefined,
-      null,
-      undefined
-    )
+    await expect(
+      resendMessageThunk('topic-1', userMsg, {
+        id: 'assistant-1',
+        model: { id: 'm1', provider: 'p', name: 'n', group: 'g' },
+        topics: [],
+        settings: {}
+      } as never)(dispatch, getState as never)
+    ).rejects.toThrow('Missing attempt mapping')
+    // Fail closed: nothing queued/executed, no undefined-carrier DB write, and
+    // the loaded row was never projected from the unmapped ack.
+    expect(mocks.transformMessagesAndFetch).not.toHaveBeenCalled()
+    expect(mocks.updateBlocks).not.toHaveBeenCalled()
+    expect(mocks.updateMessage).not.toHaveBeenCalled()
+    const dispatchedTypes = dispatch.mock.calls.map(([a]: any[]) => a?.type)
+    expect(dispatchedTypes).not.toContain('updateMessage')
   })
 
   it('explicit updateMessageAndBlocksThunk never carries an execution attempt', async () => {
@@ -489,7 +504,9 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
       executionMessages: [{ message: assistantMsg, blocks: [] }],
       removedBlockIds: [],
       createdMessageIds: [],
-      attempts: [{ messageId: 'assistant-1', attemptId: 'attempt-ctx-1' }]
+      attempts: [
+        { messageId: 'assistant-1', attemptId: 'attempt-ctx-1', attemptRevision: 5, attemptEpoch: 'test-epoch' }
+      ]
     })
     const dispatch = vi.fn()
     const getState = () => storeState as never
@@ -510,6 +527,7 @@ describe('F1: execution closure owns the attempt (no shared lookup)', () => {
 describe('per-execution abort callback registration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetAssistantExecutionMirrorForTests()
     abortMap.delete('user-msg-1')
     storeState = {
       messages: { entities: {}, messageIdsByTopic: {} },
@@ -546,7 +564,7 @@ describe('per-execution abort callback registration', () => {
       executionMessages: [{ message: assistantA, blocks: [] }],
       removedBlockIds: [],
       createdMessageIds: [],
-      attempts: [{ messageId: 'assistant-A', attemptId: 'attempt-A' }]
+      attempts: [{ messageId: 'assistant-A', attemptId: 'attempt-A', attemptRevision: 6, attemptEpoch: 'test-epoch' }]
     })
     mocks.transformMessagesAndFetch.mockImplementation(transformImpl)
     const dispatch = vi.fn()
@@ -622,6 +640,7 @@ describe('per-execution abort callback registration', () => {
 describe('F2: success-final awaits quiescence', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetAssistantExecutionMirrorForTests()
     storeState = {
       messages: { entities: {}, messageIdsByTopic: {} },
       messageBlocks: { entities: {} },
@@ -774,6 +793,7 @@ describe('F2: success-final awaits quiescence', () => {
 describe('Ordinary path without attempt/barrier: required flush + drain wiring', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetAssistantExecutionMirrorForTests()
     storeState = {
       messages: { entities: {}, messageIdsByTopic: {} },
       messageBlocks: { entities: {} },
@@ -839,5 +859,523 @@ describe('Ordinary path without attempt/barrier: required flush + drain wiring',
     expect(barrier.pendingCount).toBe(0)
     // Transition dispatches (message update + block upsert + block reference) all land.
     expect(dispatch.mock.calls.length).toBeGreaterThanOrEqual(3)
+  })
+})
+
+describe('A3: latest Main-accepted execution wins (renderer mirror)', () => {
+  const EPOCH = 'epoch-1'
+  const ASSISTANT = {
+    id: 'assistant-1',
+    model: { id: 'm1', provider: 'p', name: 'n', group: 'g' },
+    topics: [{ id: 'topic-1' }],
+    settings: {}
+  } as never
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    resetAssistantExecutionMirrorForTests()
+    abortMap.clear()
+    storeState = {
+      messages: { entities: {}, messageIdsByTopic: {} },
+      messageBlocks: { entities: {} },
+      assistants: { assistants: [] }
+    }
+    mocks.transformMessagesAndFetch.mockResolvedValue(undefined)
+    mocks.selectLoadedMessagesForTopic.mockImplementation(() => [])
+    mocks.updateBlocks.mockResolvedValue(undefined)
+    mocks.updateMessage.mockResolvedValue(undefined)
+    mocks.updateMessageAndBlocks.mockResolvedValue({ affectedFileIds: [], remainingReferenceCounts: {} })
+    mocks.consumeFileCleanupResult.mockResolvedValue(undefined)
+  })
+
+  const attempt = (messageId: string, attemptId: string, attemptRevision: number, attemptEpoch: string = EPOCH) => ({
+    messageId,
+    attemptId,
+    attemptRevision,
+    attemptEpoch
+  })
+
+  function setupLoadedAssistant(id = 'assistant-1') {
+    const userMsg = createUserMessage()
+    const assistantMsg = createMessage({ id, askId: userMsg.id, blocks: ['block-1'] })
+    storeState.messages.entities[userMsg.id] = userMsg
+    storeState.messages.entities[assistantMsg.id] = assistantMsg
+    storeState.messages.messageIdsByTopic['topic-1'] = [userMsg.id, assistantMsg.id]
+    syncMainRouteCap()
+    storeState.messageBlocks.entities['block-1'] = { id: 'block-1', messageId: id }
+    storeState.assistants.assistants = [
+      { id: 'assistant-1', topics: [{ id: 'topic-1' }], settings: {}, prompt: '' } as never
+    ]
+    mocks.selectLoadedMessagesForTopic.mockReturnValue([userMsg, assistantMsg])
+    return { userMsg, assistantMsg }
+  }
+
+  const resendAckFor = (assistantMsg: Message, attempts: unknown[]) => ({
+    affectedFileIds: [],
+    remainingReferenceCounts: {},
+    topicId: 'topic-1',
+    askId: 'user-msg-1',
+    userMessage: createUserMessage(),
+    userBlocks: [],
+    executionMessages: [{ message: assistantMsg, blocks: [] }],
+    removedBlockIds: [],
+    createdMessageIds: [],
+    attempts
+  })
+
+  it('superseded execution: identity-scoped cancel, late stream/terminal/error writes suppressed, no loading release', async () => {
+    const { resendMessageThunk } = await import('../messageThunk')
+    const { userMsg, assistantMsg } = setupLoadedAssistant()
+    const gateA = deferred<void>()
+    const gateB = deferred<void>()
+    const evidence: { fetchA?: any; fetchB?: any } = {}
+    mocks.transformMessagesAndFetch.mockImplementation(async (fetchArgs: any) => {
+      if (!evidence.fetchA) {
+        evidence.fetchA = fetchArgs
+        await gateA.promise
+        return
+      }
+      evidence.fetchB = fetchArgs
+      await gateB.promise
+    })
+    mocks.resendUserMessages.mockResolvedValueOnce(resendAckFor(assistantMsg, [attempt('assistant-1', 'attempt-A', 1)]))
+    const dispatchA = vi.fn()
+    const getState = () => storeState as never
+    await resendMessageThunk('topic-1', userMsg, ASSISTANT)(dispatchA, getState as never)
+    await flushMicrotasks()
+    expect(evidence.fetchA).toBeDefined()
+    const signalA = evidence.fetchA.options.signal as AbortSignal
+    expect(signalA.aborted).toBe(false)
+
+    // Newer Main-accepted reset (same epoch, higher revision) supersedes A.
+    mocks.resendUserMessages.mockResolvedValueOnce(resendAckFor(assistantMsg, [attempt('assistant-1', 'attempt-B', 2)]))
+    const dispatchB = vi.fn()
+    await resendMessageThunk('topic-1', userMsg, ASSISTANT)(dispatchB, getState as never)
+    await flushMicrotasks()
+    expect(evidence.fetchB).toBeDefined()
+    // Best-effort cancel reached only execution A, by identity.
+    expect(signalA.aborted).toBe(true)
+
+    // The winning execution writes with its own attempt.
+    evidence.fetchB.blockManager.smartBlockUpdate('block-1', { content: 'B-final' }, MessageBlockType.MAIN_TEXT, true)
+    await flushMicrotasks()
+    const bAttempts = mocks.updateBlocks.mock.calls
+      .filter(([blocks]: any[]) => (blocks as Array<{ id: string }>)[0]?.id === 'block-1')
+      .map((c: any[]) => c[2])
+    expect(bAttempts).toContain('attempt-B')
+
+    // Late stale paths from A: stream write, error, terminal — all silent.
+    const snapshot = {
+      updateBlocks: mocks.updateBlocks.mock.calls.length,
+      updateMessage: mocks.updateMessage.mock.calls.length,
+      updateMessageAndBlocks: mocks.updateMessageAndBlocks.mock.calls.length,
+      updateSingleBlock: mocks.updateSingleBlock.mock.calls.length
+    }
+    evidence.fetchA.callbacks.onError?.(new Error('late boom'))
+    await evidence.fetchA.callbacks.onComplete?.(AssistantMessageStatus.SUCCESS, { usage: {} } as never)
+    evidence.fetchA.blockManager.smartBlockUpdate('block-1', { content: 'stale-A' }, MessageBlockType.MAIN_TEXT, true)
+    await flushMicrotasks()
+    expect(mocks.updateBlocks.mock.calls.length).toBe(snapshot.updateBlocks)
+    expect(mocks.updateMessage.mock.calls.length).toBe(snapshot.updateMessage)
+    expect(mocks.updateMessageAndBlocks.mock.calls.length).toBe(snapshot.updateMessageAndBlocks)
+    expect(mocks.updateSingleBlock.mock.calls.length).toBe(snapshot.updateSingleBlock)
+
+    gateB.resolve()
+    gateA.resolve()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    // Stale finally/terminal never released topic loading for the winner.
+    for (const d of [dispatchA, dispatchB]) {
+      const types = d.mock.calls.map(([a]: any[]) => a)
+      expect(types.some((a: any) => a?.type === 'setTopicLoading' && a?.p?.loading === false)).toBe(false)
+    }
+  })
+
+  it('reverse-revision ack (same epoch) is rejected: no projection, no queue, no cancel of the newer execution', async () => {
+    const { resendMessageThunk } = await import('../messageThunk')
+    const { userMsg, assistantMsg } = setupLoadedAssistant()
+    const gate = deferred<void>()
+    const evidence: { fetchArgs?: any } = {}
+    mocks.transformMessagesAndFetch.mockImplementation(async (fetchArgs: any) => {
+      evidence.fetchArgs = fetchArgs
+      await gate.promise
+    })
+    mocks.resendUserMessages.mockResolvedValueOnce(
+      resendAckFor(assistantMsg, [attempt('assistant-1', 'attempt-new', 5)])
+    )
+    const getState = () => storeState as never
+    await resendMessageThunk('topic-1', userMsg, ASSISTANT)(vi.fn(), getState as never)
+    await flushMicrotasks()
+    const winnerSignal = evidence.fetchArgs.options.signal as AbortSignal
+
+    // Older acceptance arrives late (reverse ACK).
+    mocks.resendUserMessages.mockResolvedValueOnce(
+      resendAckFor(assistantMsg, [attempt('assistant-1', 'attempt-old', 3)])
+    )
+    const dispatchStale = vi.fn()
+    await resendMessageThunk('topic-1', userMsg, ASSISTANT)(dispatchStale, getState as never)
+    await flushMicrotasks()
+
+    expect(mocks.transformMessagesAndFetch).toHaveBeenCalledTimes(1)
+    expect(winnerSignal.aborted).toBe(false)
+    const staleTypes = dispatchStale.mock.calls.map(([a]: any[]) => a?.type)
+    expect(staleTypes).not.toContain('updateMessage')
+    // Cleanup ran exactly once — for the accepted rev-5 ack, not the stale one.
+    expect(mocks.consumeFileCleanupResult).toHaveBeenCalledTimes(1)
+    gate.resolve()
+    await flushMicrotasks()
+  })
+
+  it('reset DB failure preserves the older accepted execution (no cancel, no supersession)', async () => {
+    const { resendMessageThunk } = await import('../messageThunk')
+    const { userMsg, assistantMsg } = setupLoadedAssistant()
+    const gate = deferred<void>()
+    const evidence: { fetchArgs?: any } = {}
+    mocks.transformMessagesAndFetch.mockImplementation(async (fetchArgs: any) => {
+      evidence.fetchArgs = fetchArgs
+      await gate.promise
+    })
+    mocks.resendUserMessages.mockResolvedValueOnce(resendAckFor(assistantMsg, [attempt('assistant-1', 'attempt-A', 1)]))
+    const getState = () => storeState as never
+    await resendMessageThunk('topic-1', userMsg, ASSISTANT)(vi.fn(), getState as never)
+    await flushMicrotasks()
+    const signalA = evidence.fetchArgs.options.signal as AbortSignal
+
+    mocks.resendUserMessages.mockRejectedValueOnce(new Error('db boom'))
+    await expect(resendMessageThunk('topic-1', userMsg, ASSISTANT)(vi.fn(), getState as never)).rejects.toThrow(
+      'db boom'
+    )
+    await flushMicrotasks()
+    expect(signalA.aborted).toBe(false)
+    expect(mocks.transformMessagesAndFetch).toHaveBeenCalledTimes(1)
+    gate.resolve()
+    await flushMicrotasks()
+  })
+
+  it('superseding one sibling cancels only that execution, never the same-ask sibling', async () => {
+    const { resendMessageThunk, regenerateAssistantResponseThunk } = await import('../messageThunk')
+    const userMsg = createUserMessage()
+    const assistantA = createMessage({ id: 'assistant-A', askId: userMsg.id, blocks: ['block-A'] })
+    const assistantB = createMessage({ id: 'assistant-B', askId: userMsg.id, blocks: ['block-B'] })
+    storeState.messages.entities[userMsg.id] = userMsg
+    storeState.messages.entities[assistantA.id] = assistantA
+    storeState.messages.entities[assistantB.id] = assistantB
+    storeState.messages.messageIdsByTopic['topic-1'] = [userMsg.id, assistantA.id, assistantB.id]
+    syncMainRouteCap()
+    storeState.messageBlocks.entities['block-A'] = { id: 'block-A', messageId: 'assistant-A' }
+    storeState.messageBlocks.entities['block-B'] = { id: 'block-B', messageId: 'assistant-B' }
+    storeState.assistants.assistants = [
+      { id: 'assistant-1', topics: [{ id: 'topic-1' }], settings: {}, prompt: '' } as never
+    ]
+    mocks.selectLoadedMessagesForTopic.mockReturnValue([userMsg, assistantA, assistantB])
+
+    const gates = { 'assistant-A': deferred<void>(), 'assistant-B': deferred<void>() }
+    const signals: Record<string, AbortSignal> = {}
+    mocks.transformMessagesAndFetch.mockImplementation(async (fetchArgs: any) => {
+      // Record only the FIRST signal per message (the ones supersession must reach).
+      if (!(fetchArgs.assistantMsgId in signals)) signals[fetchArgs.assistantMsgId] = fetchArgs.options.signal
+      await gates[fetchArgs.assistantMsgId as keyof typeof gates]?.promise
+    })
+    mocks.resendUserMessages.mockResolvedValueOnce({
+      ...resendAckFor(assistantA, [attempt('assistant-A', 'attempt-A1', 1), attempt('assistant-B', 'attempt-B1', 2)]),
+      executionMessages: [
+        { message: assistantA, blocks: [] },
+        { message: assistantB, blocks: [] }
+      ]
+    })
+    const getState = () => storeState as never
+    await resendMessageThunk('topic-1', userMsg, ASSISTANT)(vi.fn(), getState as never)
+    await flushMicrotasks()
+    expect(signals['assistant-A']).toBeDefined()
+    expect(signals['assistant-B']).toBeDefined()
+
+    // Regenerate ONLY assistant-A (same selected response retry).
+    mocks.regenerateAssistantMessage.mockResolvedValueOnce({
+      ...resendAckFor(assistantA, [attempt('assistant-A', 'attempt-A2', 3)])
+    })
+    gates['assistant-A'] = deferred<void>()
+    await regenerateAssistantResponseThunk('topic-1', assistantA, ASSISTANT)(vi.fn(), getState as never)
+    await flushMicrotasks()
+
+    expect(signals['assistant-A'].aborted).toBe(true)
+    expect(signals['assistant-B'].aborted).toBe(false)
+    gates['assistant-A'].resolve()
+    gates['assistant-B'].resolve()
+    await flushMicrotasks()
+  })
+
+  it('initial send: genuine insert without a Main-minted attempt fails closed; with one it executes carrying it', async () => {
+    const { sendMessage } = await import('../messageThunk')
+    const userMsg = createUserMessage({ blocks: ['ub-1'] })
+    const userBlocks = [
+      { id: 'ub-1', messageId: userMsg.id, type: MessageBlockType.MAIN_TEXT, content: 'hi' }
+    ] as never[]
+    mocks.getAssistantSettings.mockReturnValue({
+      contextWindowAnchor: { 'topic-1': { kind: 'active', groupKey: 'group-1' } }
+    })
+    const ackFor = (withAttempt: boolean) =>
+      vi.fn(async (_topicId: string, message: any) => ({
+        topicId: 'topic-1',
+        messageId: message.id,
+        branchId: null,
+        createdMessageIds: [message.id],
+        mutableMessageIds: [message.id],
+        ...(withAttempt && message.role === 'assistant' ? { attempt: attempt(message.id, 'attempt-init', 1) } : {})
+      }))
+    const dispatch = vi.fn()
+    const getState = () => storeState as never
+
+    // Missing mapping on a genuinely inserted assistant: accepted user row,
+    // but no provider execution and no bootstrapped carrier.
+    mocks.appendMessage.mockImplementation(ackFor(false))
+    const missing = await sendMessage(userMsg, userBlocks, ASSISTANT, 'topic-1')(dispatch, getState as never)
+    await flushMicrotasks()
+    expect(missing.accepted).toBe(true)
+    expect(mocks.transformMessagesAndFetch).not.toHaveBeenCalled()
+
+    // Minted mapping bound pre-queue: execution runs.
+    mocks.appendMessage.mockImplementation(ackFor(true))
+    const present = await sendMessage(userMsg, userBlocks, ASSISTANT, 'topic-1')(dispatch, getState as never)
+    await flushMicrotasks()
+    expect(present.accepted).toBe(true)
+    expect(mocks.transformMessagesAndFetch).toHaveBeenCalledTimes(1)
+  })
+  // --- F1 audit residual: started-terminal races ---------------------------
+
+  const enrichBlock = () => {
+    storeState.messageBlocks.entities['block-1'] = {
+      id: 'block-1',
+      messageId: 'assistant-1',
+      type: MessageBlockType.MAIN_TEXT,
+      status: MessageBlockStatus.STREAMING,
+      content: 'partial'
+    }
+    mocks.getAssistantSettings.mockReturnValue({})
+    mocks.computeContextInfo.mockReturnValue({ uiMessages: [] })
+  }
+
+  const startExecutionA = async (dispatchA: ReturnType<typeof vi.fn>) => {
+    const { resendMessageThunk } = await import('../messageThunk')
+    const { userMsg, assistantMsg } = setupLoadedAssistant()
+    enrichBlock()
+    const gateA = deferred<void>()
+    const gateB = deferred<void>()
+    const evidence: { fetchA?: any; fetchB?: any } = {}
+    mocks.transformMessagesAndFetch.mockImplementation(async (fetchArgs: any) => {
+      if (!evidence.fetchA) {
+        evidence.fetchA = fetchArgs
+        await gateA.promise
+        return
+      }
+      evidence.fetchB = fetchArgs
+      await gateB.promise
+    })
+    mocks.resendUserMessages.mockResolvedValueOnce(resendAckFor(assistantMsg, [attempt('assistant-1', 'attempt-A', 1)]))
+    const getState = () => storeState as never
+    await resendMessageThunk('topic-1', userMsg, ASSISTANT)(dispatchA, getState as never)
+    await flushMicrotasks()
+    expect(evidence.fetchA).toBeDefined()
+    const supersedeWithB = async () => {
+      mocks.resendUserMessages.mockResolvedValueOnce(
+        resendAckFor(assistantMsg, [attempt('assistant-1', 'attempt-B', 2)])
+      )
+      await resendMessageThunk('topic-1', userMsg, ASSISTANT)(vi.fn(), getState as never)
+      await flushMicrotasks()
+      expect(evidence.fetchB).toBeDefined()
+    }
+    return { userMsg, assistantMsg, gateA, gateB, evidence, supersedeWithB }
+  }
+
+  const terminalDispatches = (d: ReturnType<typeof vi.fn>) =>
+    d.mock.calls
+      .map(([a]: any[]) => a)
+      .filter((a: any) => ['updateMessage', 'removeManyBlocks', 'updateOneBlock', 'upsertManyBlocks'].includes(a?.type))
+
+  it('started onComplete gated at quiesce, then superseded: no final persist, no terminal Redux, no rename/emit', async () => {
+    const dispatchA = vi.fn()
+    const { gateA, gateB, evidence, supersedeWithB } = await startExecutionA(dispatchA)
+    const emitSpy = vi.spyOn(EventEmitter, 'emit')
+    try {
+      const quiesceGate = deferred<void>()
+      vi.spyOn(evidence.fetchA.blockManager, 'quiesceWrites').mockImplementationOnce(async () => {
+        await quiesceGate.promise
+      })
+      const terminalBefore = terminalDispatches(dispatchA).length
+      const done = evidence.fetchA.callbacks.onComplete(AssistantMessageStatus.SUCCESS, {
+        metrics: {},
+        usage: { total_tokens: 1, prompt_tokens: 1, completion_tokens: 1 }
+      } as never)
+      await flushMicrotasks()
+      await supersedeWithB()
+      const dispatchCountAtSupersede = dispatchA.mock.calls.length
+      quiesceGate.resolve()
+      await done
+      await flushMicrotasks()
+      expect(mocks.updateMessageAndBlocks).not.toHaveBeenCalled()
+      expect(dispatchA.mock.calls.length).toBe(dispatchCountAtSupersede)
+      expect(terminalDispatches(dispatchA)).toHaveLength(terminalBefore)
+      expect(mocks.autoRenameTopic).not.toHaveBeenCalled()
+      expect(emitSpy.mock.calls.filter(([e]: any[]) => e === EVENT_NAMES.MESSAGE_COMPLETE)).toEqual([])
+    } finally {
+      emitSpy.mockRestore()
+      gateA.resolve()
+      gateB.resolve()
+      await flushMicrotasks()
+    }
+  })
+
+  it('started onComplete gated at final save, then superseded: committed save does not resume into Redux/rename/emit', async () => {
+    const dispatchA = vi.fn()
+    const { gateA, gateB, evidence, supersedeWithB } = await startExecutionA(dispatchA)
+    const emitSpy = vi.spyOn(EventEmitter, 'emit')
+    try {
+      const saveGate = deferred<void>()
+      mocks.updateMessageAndBlocks.mockImplementationOnce(async () => {
+        await saveGate.promise
+        return { affectedFileIds: [], remainingReferenceCounts: {} }
+      })
+      const terminalBefore = terminalDispatches(dispatchA).length
+      const done = evidence.fetchA.callbacks.onComplete(AssistantMessageStatus.SUCCESS, {
+        metrics: {},
+        usage: { total_tokens: 1, prompt_tokens: 1, completion_tokens: 1 }
+      } as never)
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(mocks.updateMessageAndBlocks).toHaveBeenCalledTimes(1)
+      await supersedeWithB()
+      saveGate.resolve()
+      await done
+      await flushMicrotasks()
+      expect(terminalDispatches(dispatchA)).toHaveLength(terminalBefore)
+      expect(mocks.autoRenameTopic).not.toHaveBeenCalled()
+      expect(emitSpy.mock.calls.filter(([e]: any[]) => e === EVENT_NAMES.MESSAGE_COMPLETE)).toEqual([])
+    } finally {
+      emitSpy.mockRestore()
+      gateA.resolve()
+      gateB.resolve()
+      await flushMicrotasks()
+    }
+  })
+
+  it('started onComplete gated at usage estimate, then superseded: no final persist reaches DB', async () => {
+    const dispatchA = vi.fn()
+    const { gateA, gateB, evidence, supersedeWithB } = await startExecutionA(dispatchA)
+    try {
+      const estimateGate = deferred<void>()
+      mocks.estimateMessagesUsage.mockImplementationOnce(async () => {
+        await estimateGate.promise
+        return { total_tokens: 3, prompt_tokens: 2, completion_tokens: 1 }
+      })
+      const terminalBefore = terminalDispatches(dispatchA).length
+      const done = evidence.fetchA.callbacks.onComplete(AssistantMessageStatus.SUCCESS, {
+        metrics: {},
+        usage: { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0 }
+      } as never)
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(mocks.estimateMessagesUsage).toHaveBeenCalledTimes(1)
+      await supersedeWithB()
+      estimateGate.resolve()
+      await done
+      await flushMicrotasks()
+      expect(mocks.updateMessageAndBlocks).not.toHaveBeenCalled()
+      expect(terminalDispatches(dispatchA)).toHaveLength(terminalBefore)
+      expect(mocks.autoRenameTopic).not.toHaveBeenCalled()
+    } finally {
+      gateA.resolve()
+      gateB.resolve()
+      await flushMicrotasks()
+    }
+  })
+
+  it('started onError gated at quiesce, then superseded: no terminal Redux/persist/emit from the stale error path', async () => {
+    const dispatchA = vi.fn()
+    const { gateA, gateB, evidence, supersedeWithB } = await startExecutionA(dispatchA)
+    const emitSpy = vi.spyOn(EventEmitter, 'emit')
+    try {
+      const quiesceGate = deferred<void>()
+      vi.spyOn(evidence.fetchA.blockManager, 'quiesceWrites').mockImplementationOnce(async () => {
+        await quiesceGate.promise
+      })
+      const terminalBefore = terminalDispatches(dispatchA).length
+      const done = evidence.fetchA.callbacks.onError(new Error('late boom'))
+      await flushMicrotasks()
+      await supersedeWithB()
+      const snapshot = {
+        updateMessage: mocks.updateMessage.mock.calls.length,
+        updateMessageAndBlocks: mocks.updateMessageAndBlocks.mock.calls.length,
+        dispatch: dispatchA.mock.calls.length
+      }
+      quiesceGate.resolve()
+      await done
+      await flushMicrotasks()
+      expect(dispatchA.mock.calls.length).toBe(snapshot.dispatch)
+      expect(terminalDispatches(dispatchA)).toHaveLength(terminalBefore)
+      expect(mocks.updateMessage.mock.calls.length).toBe(snapshot.updateMessage)
+      expect(mocks.updateMessageAndBlocks.mock.calls.length).toBe(snapshot.updateMessageAndBlocks)
+      expect(emitSpy.mock.calls.filter(([e]: any[]) => e === EVENT_NAMES.MESSAGE_COMPLETE)).toEqual([])
+    } finally {
+      emitSpy.mockRestore()
+      gateA.resolve()
+      gateB.resolve()
+      await flushMicrotasks()
+    }
+  })
+
+  it('queued-before-dequeue claim: superseded queued identity cannot start, latest can', async () => {
+    const a = createAssistantExecutionIdentity('topic-1', 'assistant-1', 'attempt-A', 1, EPOCH)
+    const b = createAssistantExecutionIdentity('topic-1', 'assistant-1', 'attempt-B', 2, EPOCH)
+    expect(installAcceptedAssistantExecution(a)).toBe(true)
+    expect(installAcceptedAssistantExecution(b)).toBe(true)
+    // A dequeues late (already superseded at queue time): claim fails closed.
+    expect(claimAssistantExecutionForStart(a)).toBe(false)
+    expect(claimAssistantExecutionForStart(b)).toBe(true)
+  })
+
+  it('initial send: non-genuine (patched) ack without mapping publishes but starts no generation; legacy id-only mapping likewise', async () => {
+    const { sendMessage } = await import('../messageThunk')
+    const userMsg = createUserMessage({ blocks: ['ub-1'] })
+    const userBlocks = [
+      { id: 'ub-1', messageId: userMsg.id, type: MessageBlockType.MAIN_TEXT, content: 'hi' }
+    ] as never[]
+    mocks.getAssistantSettings.mockReturnValue({
+      contextWindowAnchor: { 'topic-1': { kind: 'active', groupKey: 'group-1' } }
+    })
+    const ackFor = (attemptEntry: unknown) =>
+      vi.fn(async (_topicId: string, message: any) => ({
+        topicId: 'topic-1',
+        messageId: message.id,
+        branchId: null,
+        // Patched/non-genuine ack: the assistant row already existed.
+        createdMessageIds: message.role === 'assistant' ? [] : [message.id],
+        mutableMessageIds: [message.id],
+        ...(message.role === 'assistant' && attemptEntry ? { attempt: attemptEntry } : {})
+      }))
+    const dispatch = vi.fn()
+    const getState = () => storeState as never
+
+    // Missing mapping entirely.
+    mocks.appendMessage.mockImplementation(ackFor(undefined))
+    const missing = await sendMessage(userMsg, userBlocks, ASSISTANT, 'topic-1')(dispatch, getState as never)
+    await flushMicrotasks()
+    expect(missing.accepted).toBe(true)
+    expect(mocks.transformMessagesAndFetch).not.toHaveBeenCalled()
+    // Ack projection still published (user + assistant publish dispatches ran).
+    expect(dispatch.mock.calls.length).toBeGreaterThan(0)
+    // No identity was installed for the acknowledged assistant stub: nothing
+    // exists for a later reset to supersede under a local fallback.
+    const assistantStubId = mocks.appendMessage.mock.calls
+      .map((c: any[]) => c[1])
+      .filter((m: any) => m?.role === 'assistant')
+      .at(-1)?.id
+    expect(assistantStubId).toBeDefined()
+    expect(getLatestAssistantExecution('topic-1', assistantStubId)).toBeUndefined()
+
+    // Legacy id-only mapping (no revision/epoch) is unusable: still no generation.
+    mocks.appendMessage.mockImplementation(ackFor({ messageId: 'whatever', attemptId: 'attempt-legacy' }))
+    const legacy = await sendMessage(userMsg, userBlocks, ASSISTANT, 'topic-1')(dispatch, getState as never)
+    await flushMicrotasks()
+    expect(legacy.accepted).toBe(true)
+    expect(mocks.transformMessagesAndFetch).not.toHaveBeenCalled()
   })
 })

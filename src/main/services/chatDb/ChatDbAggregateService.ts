@@ -145,7 +145,14 @@ import type {
   TopicReferenceData,
   TopicSegmentData
 } from './domain/types'
-import { ChatDbConflictError, ChatDbNotFoundError, ChatDbValidationError, wrapResult } from './errors'
+import {
+  ChatDbConflictError,
+  ChatDbNotFoundError,
+  ChatDbSupersededError,
+  ChatDbUnavailableError,
+  ChatDbValidationError,
+  wrapResult
+} from './errors'
 import { MAX_BRANCH_DEPTH } from './repository'
 import type { ChatDbRepositories } from './repository/factory'
 import { createRepositories } from './repository/factory'
@@ -606,6 +613,186 @@ export class ChatDbAggregateService {
    */
   private repos(): ChatDbRepositories {
     return createRepositories(this.db)
+  }
+
+  // -------------------------------------------------------------------------
+  // Resend-attempt TEMP authority (per-connection, never permanent schema)
+  //
+  // The latest accepted Main reset (or Main-minted initial creation) for a
+  // message is the sole carrier authority for that message. State lives in
+  // TEMP tables on the raw sqlite connection: a new service instance over
+  // the same connection shares it (IPC constructs a fresh aggregate per
+  // call), a different connection/DB never inherits it, and a rollback
+  // restores the previous authority (TEMP rows are transactional). A TEMP
+  // counter row allocates the monotonic attemptRevision (dedicated counter,
+  // never a per-message max, so delete/recreate cannot rewind it) and holds
+  // the per-connection attemptEpoch. A TEMP delete trigger on `messages`
+  // removes a message's authority row when its row is deleted, so a deleted
+  // and recreated id never inherits the old generation. Nothing here is
+  // persisted in the main schema or backup.
+  // -------------------------------------------------------------------------
+
+  private resendAttemptSqlite(): Database.Database | null {
+    if (this.sqlite) return this.sqlite
+    const client = (this.db as unknown as { $client?: unknown }).$client
+    return client !== null &&
+      typeof client === 'object' &&
+      typeof (client as { prepare?: unknown }).prepare === 'function'
+      ? (client as Database.Database)
+      : null
+  }
+
+  /**
+   * Idempotently create the TEMP authority tables/trigger on this
+   * connection. Callers invoke it BEFORE opening their transaction (TEMP
+   * creation inside a rolled-back transaction would vanish; the next call
+   * recreates it). Returns null when this service has no raw connection.
+   */
+  private ensureResendAttemptAuthority(): Database.Database | null {
+    const raw = this.resendAttemptSqlite()
+    if (!raw) return null
+    raw.exec(
+      'CREATE TEMP TABLE IF NOT EXISTS temp_chat_resend_attempt_authority (' +
+        'message_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL UNIQUE, attempt_revision INTEGER NOT NULL);' +
+        'CREATE TEMP TABLE IF NOT EXISTS temp_chat_resend_attempt_counter (' +
+        'id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL, epoch TEXT NOT NULL);'
+    )
+    const messagesTable = raw
+      .prepare(`SELECT name FROM main.sqlite_master WHERE type = 'table' AND name = 'messages'`)
+      .get() as { name?: unknown } | undefined
+    if (messagesTable) {
+      raw.exec(
+        'CREATE TEMP TRIGGER IF NOT EXISTS temp_chat_resend_attempt_cleanup ' +
+          'AFTER DELETE ON messages BEGIN ' +
+          'DELETE FROM temp_chat_resend_attempt_authority WHERE message_id = OLD.id; ' +
+          'END;'
+      )
+    }
+    raw
+      .prepare('INSERT OR IGNORE INTO temp_chat_resend_attempt_counter (id, value, epoch) VALUES (1, 0, ?)')
+      .run(randomUUID())
+    return raw
+  }
+
+  private requireResendAttemptAuthority(): Database.Database {
+    const raw = this.ensureResendAttemptAuthority()
+    if (!raw) {
+      throw new ChatDbUnavailableError('Resend attempt authority is unavailable on this connection')
+    }
+    return raw
+  }
+
+  /**
+   * Allocate the next monotonic revision and record `attemptId` as the
+   * current authority for `messageId` (replacing any previous generation).
+   * Runs on the caller's connection; inside the caller's transaction a
+   * rollback restores the previous row and counter.
+   */
+  private registerResendAttempt(raw: Database.Database, messageId: string, attemptId: string): ResendAttemptMapping {
+    raw.prepare('UPDATE temp_chat_resend_attempt_counter SET value = value + 1 WHERE id = 1').run()
+    const counter = raw.prepare('SELECT value, epoch FROM temp_chat_resend_attempt_counter WHERE id = 1').get() as
+      | { value?: unknown; epoch?: unknown }
+      | undefined
+    const revision = Number(counter?.value)
+    if (
+      !counter ||
+      !Number.isSafeInteger(revision) ||
+      revision < 1 ||
+      typeof counter.epoch !== 'string' ||
+      !counter.epoch
+    ) {
+      throw new ChatDbUnavailableError('Resend attempt authority counter is unavailable')
+    }
+    raw
+      .prepare(
+        'INSERT INTO temp_chat_resend_attempt_authority (message_id, attempt_id, attempt_revision) VALUES (?, ?, ?) ' +
+          'ON CONFLICT(message_id) DO UPDATE SET attempt_id = excluded.attempt_id, attempt_revision = excluded.attempt_revision'
+      )
+      .run(messageId, attemptId, revision)
+    return { messageId, attemptId, attemptRevision: revision, attemptEpoch: counter.epoch }
+  }
+
+  /**
+   * Mint a fresh initial-generation attempt for a genuinely created message.
+   * Returns undefined when this connection has no attempt authority (minting
+   * is skipped rather than failing an ordinary creation).
+   */
+  private mintInitialResendAttempt(messageId: string): ResendAttemptMapping | undefined {
+    const raw = this.resendAttemptSqlite()
+    if (!raw) return undefined
+    return this.registerResendAttempt(raw, messageId, randomUUID())
+  }
+
+  /**
+   * Assert `attemptId` (when presented) is the current authority for EVERY
+   * target message. Call inside the mutation transaction before any write:
+   * a mismatch throws ChatDbSupersededError and the whole batch rolls back
+   * with zero writes. Absent carrier = ordinary path, always passes. An
+   * empty target set still requires the carrier to be a known issued
+   * attempt on this connection (no mutation occurs either way).
+   */
+  private assertResendAttemptCurrent(
+    raw: Database.Database,
+    attemptId: string | undefined,
+    targetMessageIds: Iterable<string>
+  ): void {
+    if (!attemptId) return
+    const byAttempt = raw
+      .prepare('SELECT message_id FROM temp_chat_resend_attempt_authority WHERE attempt_id = ?')
+      .get(attemptId) as { message_id?: unknown } | undefined
+    const targets = [...new Set(targetMessageIds)].filter((id) => typeof id === 'string' && id.length > 0)
+    if (targets.length === 0) {
+      if (!byAttempt) {
+        throw new ChatDbSupersededError(
+          `Resend attempt ${attemptId} was not issued on this connection`,
+          attemptId,
+          'unknown-attempt'
+        )
+      }
+      return
+    }
+    for (const messageId of targets) {
+      const row = raw
+        .prepare('SELECT attempt_id FROM temp_chat_resend_attempt_authority WHERE message_id = ?')
+        .get(messageId) as { attempt_id?: unknown } | undefined
+      if (row?.attempt_id === attemptId) continue
+      if (!byAttempt && !row) {
+        throw new ChatDbSupersededError(
+          `Resend attempt ${attemptId} was not issued on this connection`,
+          attemptId,
+          'unknown-attempt'
+        )
+      }
+      if (byAttempt && !row) {
+        throw new ChatDbSupersededError(
+          `Resend attempt ${attemptId} was issued for message ${String(byAttempt.message_id)}, not ${messageId}`,
+          attemptId,
+          'attempt-message-mismatch'
+        )
+      }
+      throw new ChatDbSupersededError(
+        `Resend attempt ${attemptId} is superseded for message ${messageId}`,
+        attemptId,
+        'superseded'
+      )
+    }
+  }
+
+  /**
+   * Stored parents of upsert targets, resolved inside the caller's tx.
+   * Carrier gates must authorize BOTH the supplied parent and the block's
+   * existing stored parent: otherwise an upsert that would reparent a block
+   * under a message whose current attempt differs could slip past the gate
+   * and fail later with a generic identity/conflict error instead of an
+   * atomic SUPERSEDED_ERROR with zero writes.
+   */
+  private storedBlockParentIds(repos: ChatDbRepositories, blocks: Array<{ id: string }>): string[] {
+    const parents: string[] = []
+    for (const block of blocks) {
+      const found = repos.blocks.getById(block.id)
+      if (found.found) parents.push(found.data.messageId)
+    }
+    return parents
   }
 
   // -------------------------------------------------------------------------
@@ -5516,6 +5703,11 @@ export class ChatDbAggregateService {
     const insertMessagesAfterAnchorResult = wrapResult(() => {
       insertMessagesAfterAnchorStampIds = this.captureAffectedTopicIds([topicId])
       const route = this.normalizeBranchId(branchId)
+      // TEMP attempt authority must exist before the tx opens when this
+      // insert may mint initial assistant attempts in its ack.
+      if (entries.some((e) => (e.message as { role?: unknown }).role === 'assistant')) {
+        this.ensureResendAttemptAuthority()
+      }
       let result: InsertMessagesAfterAnchorResponse
       try {
         result = this.db.transaction((tx) => {
@@ -5634,6 +5826,15 @@ export class ChatDbAggregateService {
           if (newMessages.length > 0) {
             repos.messages.insertManyAt(newMessages, resolvedInsertIndex)
           }
+          // Main-minted initial attempts: genuinely inserted ASSISTANT rows
+          // only (newMessages excludes patched pre-existing rows and
+          // in-request duplicates), in insertion order, inside this tx so a
+          // rollback publishes no attempt and restores the counter.
+          const initialAttempts: ResendAttemptMapping[] = []
+          for (const minted of newMessages.filter((m) => m.role === 'assistant')) {
+            const attempt = this.mintInitialResendAttempt(minted.id)
+            if (attempt) initialAttempts.push(attempt)
+          }
 
           // Phase 3 — metadata patches for existing rows / in-request duplicates
           for (const plan of existingPlans) {
@@ -5746,7 +5947,8 @@ export class ChatDbAggregateService {
             patchedMessageIds: patchedIds,
             beforeMessageId,
             nextMessageId,
-            mutableMessageIds: [...insertedIds]
+            mutableMessageIds: [...insertedIds],
+            ...(initialAttempts.length > 0 ? { attempts: initialAttempts } : {})
           }
         })
       } catch (e) {
@@ -6218,12 +6420,19 @@ export class ChatDbAggregateService {
         // authoritative message.blocks order before repository normalization
         this.assignAuthoritativeBlockOrder(messageJson, blockDataList)
         convertDurationMs = elapsedMs(tConvert)
+        // TEMP attempt authority must exist before the tx opens when this
+        // write carries an attempt or may mint an initial assistant attempt.
+        if (options?.resendAttemptId) {
+          this.requireResendAttemptAuthority()
+        } else if (messageData.role === 'assistant') {
+          this.ensureResendAttemptAuthority()
+        }
 
         const tTx = performance.now()
         // appendMessage never mutates topic_references, so the post-commit
         // affected-topic union (stamped below) equals any pre-commit
         // snapshot. It is published only on success.
-        let txResult: { created: boolean }
+        let txResult: { created: boolean; attempt?: ResendAttemptMapping }
         try {
           txResult = this.db.transaction((tx) => {
             const repos = createRepositories(tx)
@@ -6254,6 +6463,16 @@ export class ChatDbAggregateService {
             // Check if message already exists
             const existing = repos.messages.getById(messageData.id)
             const messageExistedBefore = existing.found
+            // Carrier gate (same tx, before any entity write): a presented
+            // attempt must be the current authority for this message. There
+            // is no unknown-id bootstrap — initial generations receive their
+            // attempt from Main's creation ack below, never from the caller.
+            if (options?.resendAttemptId) {
+              this.assertResendAttemptCurrent(this.requireResendAttemptAuthority(), options.resendAttemptId, [
+                messageData.id,
+                ...this.storedBlockParentIds(repos, blockDataList)
+              ])
+            }
             // Turn-level fold inheritance: a NEW row that joins an already
             // folded turn (a regenerated/added variant) is born folded, inside
             // this same transaction, so the turn never becomes half-folded.
@@ -6311,7 +6530,16 @@ export class ChatDbAggregateService {
             // outcome recorded after commit). User messages and stable
             // creations are written; existing IDs take intentional patches
             // only (LOCK-PERSONAL-005). A throw rolls back the whole append.
-            return { created: !messageExistedBefore }
+            // Main-minted initial attempt: only a genuinely created ASSISTANT
+            // row inserted by this tx, and only when the caller presented no
+            // carrier (a presented carrier was gated above against existing
+            // authority). Minting inside this tx means a rollback publishes
+            // no attempt and restores the counter.
+            const mintedAttempt =
+              !messageExistedBefore && !options?.resendAttemptId && messageData.role === 'assistant'
+                ? this.mintInitialResendAttempt(messageData.id)
+                : undefined
+            return { created: !messageExistedBefore, ...(mintedAttempt ? { attempt: mintedAttempt } : {}) }
           })
         } catch (e) {
           throw e
@@ -6329,7 +6557,8 @@ export class ChatDbAggregateService {
           branchId: route,
           messageId: messageData.id,
           createdMessageIds,
-          mutableMessageIds: [...createdMessageIds]
+          mutableMessageIds: [...createdMessageIds],
+          ...(txResult.attempt ? { attempt: txResult.attempt } : {})
         }
       } catch (error) {
         outcomeOk = false
@@ -6404,13 +6633,29 @@ export class ChatDbAggregateService {
       delete patch.topicId
       delete patch.branchId
       delete patch.sortOrder
+      if (options?.resendAttemptId) {
+        this.requireResendAttemptAuthority()
+      }
 
       if (options?.usageCondition) {
         updateMessageKinds = null
-        return this.applyConditionalUsageEstimate(topicId, messageId, patch, route, options.usageCondition)
+        return this.applyConditionalUsageEstimate(
+          topicId,
+          messageId,
+          patch,
+          route,
+          options.usageCondition,
+          options.resendAttemptId
+        )
       }
       // Empty patch (no mutable keys): no mutation intent; keep read-only.
-      if (Object.keys(patch).filter((k) => k !== 'overflow').length === 0 && !patch.overflow) {
+      // A presented carrier still goes through the tx gate below so an empty
+      // carrier write cannot bypass authority for a missing/superseded target.
+      if (
+        !options?.resendAttemptId &&
+        Object.keys(patch).filter((k) => k !== 'overflow').length === 0 &&
+        !patch.overflow
+      ) {
         updateMessageKinds = null
         const { messages } = this.repos()
         messages.update(topicId, messageId, patch)
@@ -6431,6 +6676,9 @@ export class ChatDbAggregateService {
             route,
             messageId
           )
+          if (options?.resendAttemptId) {
+            this.assertResendAttemptCurrent(this.requireResendAttemptAuthority(), options.resendAttemptId, [messageId])
+          }
           repos.messages.update(topicId, messageId, patch)
           return null
         })
@@ -6460,7 +6708,8 @@ export class ChatDbAggregateService {
     messageId: string,
     patch: EntityPatchInput<MessageData>,
     route: string | null,
-    source: UpdateMessageUsageSource
+    source: UpdateMessageUsageSource,
+    resendAttemptId?: string
   ): UpdateMessageUsageResult {
     // Defensive mirror of the contract: exactly the usage overflow key.
     const patchKeys = Object.keys(patch).filter((key) => key !== 'overflow')
@@ -6470,6 +6719,9 @@ export class ChatDbAggregateService {
     }
     return this.db.transaction((tx): UpdateMessageUsageResult => {
       const repos = createRepositories(tx)
+      if (resendAttemptId) {
+        this.assertResendAttemptCurrent(this.requireResendAttemptAuthority(), resendAttemptId, [messageId])
+      }
       const row = repos.messages.getInTopic(messageId, topicId)
       if (!row.found) return { applied: false, rejection: 'target-missing' }
       // Ownership/route guard: a row owned by another route is immutable through
@@ -6546,6 +6798,11 @@ export class ChatDbAggregateService {
           // Best effort only.
         }
       }
+      // TEMP attempt authority must exist before the tx opens when this
+      // write carries an attempt, so a rolled-back gate restores prior authority.
+      if (options?.resendAttemptId) {
+        this.requireResendAttemptAuthority()
+      }
       // updateMessageAndBlocks never mutates topic_references, so the
       // post-commit affected-topic union (stamped below) equals any
       // pre-commit snapshot. Both normal success and missing-row no-op
@@ -6565,6 +6822,21 @@ export class ChatDbAggregateService {
             for (const bid of blockIdsToDelete) {
               this.assertMutableBlockInTx(repos, dbForGuard, topicId, route, bid)
             }
+          }
+          // Carrier gate (same tx, before any write and before missing-row
+          // no-op): every touched parent must accept the presented attempt.
+          if (options?.resendAttemptId) {
+            const deleteParents: string[] = []
+            for (const bid of blockIdsToDelete) {
+              const found = repos.blocks.getById(bid)
+              if (found.found) deleteParents.push(found.data.messageId)
+            }
+            this.assertResendAttemptCurrent(this.requireResendAttemptAuthority(), options.resendAttemptId, [
+              messageId,
+              ...blockDataList.map((b) => b.messageId),
+              ...this.storedBlockParentIds(repos, blockDataList),
+              ...deleteParents
+            ])
           }
 
           // Check message exists
@@ -7059,6 +7331,10 @@ export class ChatDbAggregateService {
         updateBlocksMirror || updateBlocksTopicId.length === 0
           ? []
           : this.captureAffectedTopicIds([updateBlocksTopicId])
+      // TEMP attempt authority must exist before the tx opens when carried.
+      if (options?.resendAttemptId) {
+        this.requireResendAttemptAuthority()
+      }
       try {
         this.db.transaction((tx) => {
           const repos = createRepositories(tx)
@@ -7076,6 +7352,13 @@ export class ChatDbAggregateService {
                 block.messageId
               )
             }
+          }
+          // Carrier gate (same tx, before any write): every parent accepts it.
+          if (options?.resendAttemptId) {
+            this.assertResendAttemptCurrent(this.requireResendAttemptAuthority(), options.resendAttemptId, [
+              ...blockDataList.map((b) => b.messageId),
+              ...this.storedBlockParentIds(repos, blockDataList)
+            ])
           }
           // Pre-state snapshot for field-patch diffing and projection effect
           // adjudication (same tx, pre-write).
@@ -7175,11 +7458,24 @@ export class ChatDbAggregateService {
         updateSingleBlockMirror || updateSingleBlockTopicId.length === 0
           ? []
           : this.captureAffectedTopicIds([updateSingleBlockTopicId])
+      // TEMP attempt authority must exist before the tx opens when carried.
+      if (options?.resendAttemptId) {
+        this.requireResendAttemptAuthority()
+      }
       try {
         this.db.transaction((tx) => {
           const repos = createRepositories(tx)
 
           const existing = repos.blocks.getById(blockId)
+          // Carrier gate (same tx, before any write and before missing-row
+          // no-op): a missing block still requires a known issued attempt.
+          if (options?.resendAttemptId) {
+            this.assertResendAttemptCurrent(
+              this.requireResendAttemptAuthority(),
+              options.resendAttemptId,
+              existing.found ? [existing.data.messageId] : []
+            )
+          }
           if (!existing.found) return // no-op for missing
           // Route immutability: blocks under shared parents reject.
           this.assertMutableBlockInTx(
@@ -7269,6 +7565,10 @@ export class ChatDbAggregateService {
       // Insert-only creations move closure; navigation only when a created
       // file/image preview appears.
       bulkAddBlocksNav = blockDataList.some((b) => b.type !== null && PREVIEW_BLOCK_TYPES.has(b.type))
+      // TEMP attempt authority must exist before the tx opens when carried.
+      if (options?.resendAttemptId) {
+        this.requireResendAttemptAuthority()
+      }
 
       try {
         this.db.transaction((tx) => {
@@ -7297,6 +7597,13 @@ export class ChatDbAggregateService {
                 block.messageId
               )
             }
+          }
+          // Carrier gate (same tx, before any write): every parent accepts it.
+          if (options?.resendAttemptId) {
+            this.assertResendAttemptCurrent(this.requireResendAttemptAuthority(), options.resendAttemptId, [
+              ...blockDataList.map((b) => b.messageId),
+              ...this.storedBlockParentIds(repos, blockDataList)
+            ])
           }
 
           // Insert only (not upsert) — createMany will throw on existing IDs
@@ -12497,6 +12804,21 @@ export class ChatDbAggregateService {
     branchId?: string | null
   ): { cleanup: FileCleanupResult; attempts: ResendAttemptMapping[]; removedBlockIds: string[] } {
     const route = this.normalizeBranchId(branchId)
+    // Duplicate target IDs fail closed BEFORE any mutation: Phase 4 would
+    // otherwise mint twice for one message, committing the reset while the
+    // closed result validator rejects duplicate mapping entries post-commit
+    // (caller error over a committed reset, unpublished identity).
+    {
+      const seenTargetIds = new Set<string>()
+      for (const item of messages) {
+        const mid = typeof item === 'string' ? item : ((item as { message: JsonObject }).message?.id as string)
+        if (typeof mid !== 'string' || mid.length === 0) continue
+        if (seenTargetIds.has(mid)) {
+          throw new ChatDbValidationError(`Duplicate reset target message ID: ${mid}`)
+        }
+        seenTargetIds.add(mid)
+      }
+    }
     // Phase 1: Resolve every block through its parent message and verify ownership.
     // Reject any block whose parent message is not owned by the addressed
     // route (BRANCH-4 owner equality; missing rows are new suffix appends
@@ -12612,7 +12934,13 @@ export class ChatDbAggregateService {
         throw new ChatDbConflictError(`resetMessagesForResend message without id in topic ${topicId}`)
       }
       const attemptId = randomUUID()
-      attempts.push({ messageId: mid, attemptId })
+      // Latest accepted reset wins: recording the fresh attempt as this
+      // message's TEMP authority (and allocating its monotonic revision)
+      // happens in this same transaction, so a rollback restores the
+      // previous authority and a committed reset supersedes every earlier
+      // generation's carrier writes.
+      const attemptRaw = this.requireResendAttemptAuthority()
+      attempts.push(this.registerResendAttempt(attemptRaw, mid, attemptId))
     }
 
     const cleanup = buildFileCleanupResult(repos, affectedFileIds)
@@ -12628,6 +12956,9 @@ export class ChatDbAggregateService {
     let resetMessagesForResendStampIds: string[] = []
     const resetMessagesForResendResult = wrapResult(() => {
       resetMessagesForResendStampIds = this.captureAffectedTopicIds([topicId], [])
+      // TEMP authority must exist before the transaction opens (creation
+      // inside a rolled-back tx would vanish; see ensureResendAttemptAuthority).
+      this.requireResendAttemptAuthority()
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
         const { cleanup, attempts } = this.resetMessagesCoreInTx(
@@ -12784,7 +13115,12 @@ export class ChatDbAggregateService {
       removedBlockIds: [...core.removedBlockIds],
       createdMessageIds: created,
       mutableMessageIds: [...created],
-      attempts: core.attempts.map((a) => ({ messageId: a.messageId, attemptId: a.attemptId }))
+      attempts: core.attempts.map((a) => ({
+        messageId: a.messageId,
+        attemptId: a.attemptId,
+        attemptRevision: a.attemptRevision,
+        attemptEpoch: a.attemptEpoch
+      }))
     }
   }
 
@@ -12814,6 +13150,7 @@ export class ChatDbAggregateService {
       // model into a new/override execution message.
       this.assertFullSemanticSnapshot(currentModel, 'currentModel')
       const route = this.normalizeBranchId(branchId)
+      this.requireResendAttemptAuthority()
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
         const topic = repos.topics.getById(topicId)
@@ -12964,6 +13301,7 @@ export class ChatDbAggregateService {
     const regenerateAssistantMessageResult = wrapResult(() => {
       regenerateAssistantMessageStampIds = this.captureAffectedTopicIds([topicId], [])
       const route = this.normalizeBranchId(branchId)
+      this.requireResendAttemptAuthority()
       return this.db.transaction((tx) => {
         const repos = createRepositories(tx)
         const topic = repos.topics.getById(topicId)

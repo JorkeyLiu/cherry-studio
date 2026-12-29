@@ -190,7 +190,7 @@ describe('resendMessageThunk — no legacy double cleanup (LOCK-001)', () => {
       executionMessages: [{ message: asstMsg, blocks: [] }],
       removedBlockIds: [],
       createdMessageIds: [],
-      attempts: [{ messageId: 'msg-1', attemptId: 'att-1' }]
+      attempts: [{ messageId: 'msg-1', attemptId: 'att-1', attemptRevision: 2, attemptEpoch: 'test-epoch' }]
     })
 
     const { resendMessageThunk } = await import('../messageThunk')
@@ -232,7 +232,7 @@ describe('resendMessageThunk — no legacy double cleanup (LOCK-001)', () => {
       executionMessages: [{ message: asstMsg, blocks: [] }],
       removedBlockIds: ['old-block-1', 'old-block-2'],
       createdMessageIds: [],
-      attempts: [{ messageId: 'msg-1', attemptId: 'att-1' }]
+      attempts: [{ messageId: 'msg-1', attemptId: 'att-1', attemptRevision: 3, attemptEpoch: 'test-epoch' }]
     })
 
     const { resendMessageThunk } = await import('../messageThunk')
@@ -300,7 +300,7 @@ describe('regenerateAssistantResponseThunk — no legacy double cleanup (LOCK-00
       executionMessages: [{ message: asstMsg, blocks: [] }],
       removedBlockIds: [],
       createdMessageIds: [],
-      attempts: [{ messageId: 'asst-1', attemptId: 'att-1' }]
+      attempts: [{ messageId: 'asst-1', attemptId: 'att-1', attemptRevision: 4, attemptEpoch: 'test-epoch' }]
     })
 
     const { regenerateAssistantResponseThunk } = await import('../messageThunk')
@@ -337,7 +337,7 @@ describe('regenerateAssistantResponseThunk — no legacy double cleanup (LOCK-00
       executionMessages: [{ message: asstMsg, blocks: [] }],
       removedBlockIds: ['old-block-1'],
       createdMessageIds: [],
-      attempts: [{ messageId: 'asst-1', attemptId: 'att-1' }]
+      attempts: [{ messageId: 'asst-1', attemptId: 'att-1', attemptRevision: 5, attemptEpoch: 'test-epoch' }]
     })
 
     const { regenerateAssistantResponseThunk } = await import('../messageThunk')
