@@ -141,6 +141,41 @@ export type EditSelectionBoundaryDirection = 'older' | 'newer'
 export type EditSelectionBoundaryPageRequest = (direction: EditSelectionBoundaryDirection) => Promise<boolean>
 
 /**
+ * Ordered resident hydration for a cross-window Shift selection range,
+ * provided by the chat viewport owner (the only surface that may publish
+ * window merges into the resident projection).
+ *
+ * The hook resolves the closed range from a caller-local route snapshot and
+ * asks the viewport to make exactly that span resident through ordinary Main
+ * around-window reads: `coverageMessageIds` is the span plus its predecessor
+ * and following neighbouring groups where they exist. Hydration grows only
+ * the RESIDENT projection — the bounded display window and the clicked
+ * reading position are preserved by the viewport reconcile.
+ *
+ * Resolves `hydrated` once the complete span is resident (or already was),
+ * `unavailable` when no complete publication happened (stale, disjoint,
+ * read failure). The hook re-checks its own intent guards after the await
+ * either way; an `unavailable` range still applies the selection with the
+ * write gate fail-closed, exactly as a never-hydrated range does today.
+ */
+export interface EditSelectionRangeHydrationRequestInput {
+  topicId: string
+  branchId: string | null
+  /** Ordered ids: [predecessor?, ...selected span, following?]. */
+  coverageMessageIds: readonly string[]
+  predecessorMessageId: string | null
+  firstSelectedMessageId: string
+  /** Caller-owned staleness for this exact range intent. */
+  isStale: () => boolean
+}
+
+export type EditSelectionRangeHydrationOutcome = 'hydrated' | 'unavailable'
+
+export type EditSelectionRangeHydrationRequest = (
+  input: EditSelectionRangeHydrationRequestInput
+) => Promise<EditSelectionRangeHydrationOutcome>
+
+/**
  * Snapshot of a TopicSegment before message deletion.
  * Used to restore segment membership when undoing a delete.
  */

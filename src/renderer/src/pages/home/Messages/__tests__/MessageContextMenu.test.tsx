@@ -123,6 +123,7 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
   beforeEach(() => {
     mocks.editMode.isEnabled = false
     mocks.editMode.selectedGroupIds = []
+    mocks.editMode.selectedGroups = []
     mocks.editMode.groups = []
     mocks.editMode.hasClipboard = false
     mocks.editMode.canUndo = false
@@ -242,6 +243,7 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
       mocks.editMode.isEnabled = true
       mocks.editMode.selectedGroupIds = ['ask-1']
       mocks.editMode.groups = [{ askId: 'ask-1', messages: [{ id: 'm1' }] }]
+      mocks.editMode.selectedGroups = [{ askId: 'ask-1', messages: [{ id: 'm1' }] }]
       mocks.editMode.hasClipboard = true
       mocks.editMode.canUndo = true
       mocks.editMode.canRedo = true
@@ -293,6 +295,7 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
       mocks.editMode.isEnabled = true
       mocks.editMode.selectedGroupIds = ['ask-1']
       mocks.editMode.groups = [{ askId: 'ask-1', messages: [{ id: 'm1' }] }]
+      mocks.editMode.selectedGroups = [{ askId: 'ask-1', messages: [{ id: 'm1' }] }]
       mocks.editMode.hasClipboard = true
       // Mixed owned+non-owned selection: writes fail closed.
       mocks.editMode.isSelectionMutable = false
@@ -317,6 +320,7 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
         { askId: 'uA', messages: [{ id: 'uA' }, { id: 'aA' }] },
         { askId: 'uB', messages: [{ id: 'uB' }, { id: 'aB' }] }
       ]
+      mocks.editMode.selectedGroups = [{ askId: 'uA', messages: [{ id: 'uA' }, { id: 'aA' }] }]
       setMoveState({ loaded: ['uA', 'aA', 'uB', 'aB'], mutable: ['uA', 'aA', 'uB', 'aB'], catalog: [] })
 
       renderHost(<p data-testid="target">content</p>)
@@ -334,6 +338,7 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
         { askId: 'uA', messages: [{ id: 'uA' }, { id: 'aA' }] },
         { askId: 'uB', messages: [{ id: 'uB' }, { id: 'aB' }] }
       ]
+      mocks.editMode.selectedGroups = [{ askId: 'uB', messages: [{ id: 'uB' }, { id: 'aB' }] }]
       setMoveState({
         loaded: ['uA', 'aA', 'uB', 'aB'],
         mutable: ['uA', 'aA', 'uB', 'aB'],
@@ -355,6 +360,7 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
         { askId: 'uA', messages: [{ id: 'uA' }, { id: 'aA' }] },
         { askId: 'uB', messages: [{ id: 'uB' }, { id: 'aB' }] }
       ]
+      mocks.editMode.selectedGroups = [{ askId: 'uB', messages: [{ id: 'uB' }, { id: 'aB' }] }]
       setMoveState({ loaded: ['uA', 'aA', 'uB', 'aB'], mutable: ['uA', 'aA', 'uB', 'aB'], catalog: [] })
 
       renderHost(<p data-testid="target">content</p>)
@@ -368,6 +374,7 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
       mocks.editMode.isEnabled = true
       mocks.editMode.selectedGroupIds = ['ask-1']
       mocks.editMode.groups = [{ askId: 'ask-1', messages: [{ id: 'm1' }] }]
+      mocks.editMode.selectedGroups = [{ askId: 'ask-1', messages: [{ id: 'm1' }] }]
 
       renderHost(<p data-testid="target">content</p>)
 
@@ -482,6 +489,7 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
       mocks.editMode.isEnabled = true
       mocks.editMode.selectedGroupIds = ['ask-1']
       mocks.editMode.groups = [{ askId: 'ask-1', messages: [{ id: 'm1' }] }]
+      mocks.editMode.selectedGroups = [{ askId: 'ask-1', messages: [{ id: 'm1' }] }]
       renderBlankHost()
       openMenu()
 

@@ -26,7 +26,7 @@ import {
 import { requireEditSelectionMutable, selectIsEditSelectionMutable } from '@renderer/store/editSelection'
 import { selectLoadedMessagesForTopic } from '@renderer/store/newMessage'
 import { selectActiveBranchId } from '@renderer/store/topicBranch'
-import type { EditSelectionBoundaryPageRequest } from '@renderer/types/editMode'
+import type { EditSelectionBoundaryPageRequest, EditSelectionRangeHydrationRequest } from '@renderer/types/editMode'
 import type { Message } from '@renderer/types/newMessage'
 import { loadWholeTopicSnapshot, type WholeTopicSnapshot } from '@renderer/utils/topicSnapshot'
 import i18n from 'i18next'
@@ -49,7 +49,8 @@ export function useCreateEditMode(
   topicId: string,
   scrollToGroup?: (askId: string) => void,
   visibleGroupIds?: Set<string>,
-  requestBoundaryPage?: EditSelectionBoundaryPageRequest
+  requestBoundaryPage?: EditSelectionBoundaryPageRequest,
+  hydrateSelectionRange?: EditSelectionRangeHydrationRequest
 ) {
   const dispatch = useAppDispatch()
 
@@ -192,18 +193,22 @@ export function useCreateEditMode(
           return
         }
 
-        // Superseded by a newer range request: that one owns the selection.
-        if (token !== rangeRequestTokenRef.current) return
-        // Superseded by a later selection interaction (click / clear / keyboard
-        // selection): the newer intent owns the selection even when its state
-        // happens to equal this request's baseline.
-        if (intentToken !== selectionIntentTokenRef.current) return
-
-        const editState = appStore.getState().editMode
-        if (!editState.enabled) return
-        if (liveRef.current.topicId !== requestedTopicId || liveRef.current.branchId !== requestedBranchId) return
-        if (editState.anchorGroupId !== anchorId) return
-        if (!sameGroupIds(editState.selectedGroupIds ?? [], baselineSelection)) return
+        // One staleness predicate for every await boundary of this request:
+        // superseded by a newer range request, superseded by a later selection
+        // interaction (even when its state equals this baseline), edit mode
+        // left, topic/route moved, anchor moved, or baseline changed.
+        const isStale = (): boolean => {
+          if (token !== rangeRequestTokenRef.current) return true
+          if (intentToken !== selectionIntentTokenRef.current) return true
+          const editState = appStore.getState().editMode
+          if (!editState.enabled) return true
+          if (liveRef.current.topicId !== requestedTopicId || liveRef.current.branchId !== requestedBranchId)
+            return true
+          if (editState.anchorGroupId !== anchorId) return true
+          if (!sameGroupIds(editState.selectedGroupIds ?? [], baselineSelection)) return true
+          return false
+        }
+        if (isStale()) return
 
         const completeGroups = getMessageGroups(snapshot.messages)
         const anchorIndex = getGroupIndex(completeGroups, anchorId)
@@ -232,6 +237,44 @@ export function useCreateEditMode(
         const rangeGroups = completeGroups.filter((group) => rangeAskIds.includes(group.askId))
         const nextSelection = isCtrl ? [...new Set([...baselineSelection, ...rangeAskIds])] : rangeAskIds
 
+        // Resident hydration (viewport-owned): the snapshot above is only a
+        // caller-local ORDER proof and must never become the projection. The
+        // viewport instead re-reads the exact span through ordinary Main
+        // around-window reads — predecessor group, selected span (extended
+        // over any resolved baseline groups a Ctrl+ range carries), and the
+        // following group — and publishes it as resident, matching the state
+        // manual scrolling the interval would have produced. Only then can
+        // the loaded-only write gates (BRANCH-9) open for this selection.
+        // Hydration failure publishes nothing and leaves the range applied
+        // with the write gate fail-closed; staleness at any boundary still
+        // discards the whole range intent.
+        if (hydrateSelectionRange) {
+          const baselineIndices = baselineSelection
+            .map((askId) => getGroupIndex(completeGroups, askId))
+            .filter((index) => index >= 0)
+          const spanStart = Math.min(start, ...baselineIndices)
+          const spanEnd = Math.max(end, ...baselineIndices)
+          const coverageStart = Math.max(0, spanStart - 1)
+          const coverageEnd = Math.min(completeGroups.length - 1, spanEnd + 1)
+          const coverageGroups = completeGroups.slice(coverageStart, coverageEnd + 1)
+          const predecessorGroup = spanStart > 0 ? completeGroups[spanStart - 1] : undefined
+          const firstSelectedGroup = completeGroups[spanStart]
+          const outcome = await hydrateSelectionRange({
+            topicId: requestedTopicId,
+            branchId: requestedBranchId ?? null,
+            coverageMessageIds: coverageGroups.flatMap((group) => group.messages.map((m) => m.id)),
+            predecessorMessageId: predecessorGroup?.messages[predecessorGroup.messages.length - 1]?.id ?? null,
+            firstSelectedMessageId: firstSelectedGroup?.messages[0]?.id ?? '',
+            isStale
+          })
+          if (isStale()) return
+          if (outcome !== 'hydrated') {
+            logger.warn(
+              '[handleGroupClick] Selection range hydration unavailable; range applied with write gate closed'
+            )
+          }
+        }
+
         setRangeOverlay((previous) => {
           const byAskId =
             previous.routeKey === requestedRouteKey ? new Map(previous.byAskId) : new Map<string, MessageGroup>()
@@ -241,7 +284,7 @@ export function useCreateEditMode(
         dispatch(setSelectedGroupIds(nextSelection))
       })()
     },
-    [appStore, dispatch]
+    [appStore, dispatch, hydrateSelectionRange]
   )
 
   // 点击选择消息组

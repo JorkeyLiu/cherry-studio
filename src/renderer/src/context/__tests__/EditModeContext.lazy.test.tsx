@@ -142,7 +142,7 @@ describe('S3.5 EditMode lazy activation', () => {
     expect(screen.getByTestId('can-undo').textContent).toBe('true')
     // Heavy hook must instantiate when enabled (at least one call, may re-render)
     expect(useCreateEditModeSpy).toHaveBeenCalled()
-    expect(useCreateEditModeSpy).toHaveBeenCalledWith('t1', undefined, undefined, undefined)
+    expect(useCreateEditModeSpy).toHaveBeenCalledWith('t1', undefined, undefined, undefined, undefined)
   })
 
   it('forwards the selection-boundary page request to the heavy hook', () => {
@@ -155,7 +155,7 @@ describe('S3.5 EditMode lazy activation', () => {
         </EditModeProvider>
       </Provider>
     )
-    expect(useCreateEditModeSpy).toHaveBeenLastCalledWith('t1', undefined, undefined, requestBoundaryPage)
+    expect(useCreateEditModeSpy).toHaveBeenLastCalledWith('t1', undefined, undefined, requestBoundaryPage, undefined)
   })
 
   it('activates heavy on enable and deactivates on disable (toggle lifecycle)', async () => {

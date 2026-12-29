@@ -5,6 +5,7 @@ import { selectIsEditSelectionMutable } from '@renderer/store/editSelection'
 import type * as NewMessageStore from '@renderer/store/newMessage'
 import { newMessagesActions } from '@renderer/store/newMessage'
 import { activeBranchSet } from '@renderer/store/topicBranch'
+import type { EditSelectionRangeHydrationRequest } from '@renderer/types/editMode'
 import type { Message } from '@renderer/types/newMessage'
 import { AssistantMessageStatus, UserMessageStatus } from '@renderer/types/newMessage'
 import { act, renderHook } from '@testing-library/react'
@@ -830,6 +831,95 @@ describe('useCreateEditMode cross-window Shift range', () => {
     expect(selectIsEditSelectionMutable(store.getState(), topicId, ['turn-2', 'turn-3', 'turn-0'])).toBe(false)
     // The gate keys on the exact requested set, so the owned subset stays writable.
     expect(selectIsEditSelectionMutable(store.getState(), topicId, ['turn-2', 'turn-3'])).toBe(true)
+    unmount()
+  })
+
+  it('hydrates exactly predecessor..span..following coverage before applying a cross-window range', async () => {
+    const store = makeStore()
+    const hydrateSelectionRange = vi.fn<EditSelectionRangeHydrationRequest>(async () => 'hydrated')
+    const { result, rerender, unmount } = renderHook(
+      () => useCreateEditMode(topicId, undefined, undefined, undefined, hydrateSelectionRange),
+      { wrapper: wrapperFor(store) }
+    )
+    act(() => void store.dispatch(toggleEditMode(true)))
+    act(() => result.current.handleGroupClick('turn-1', false, false))
+    expect(selectedIds(store)).toEqual(['turn-1'])
+
+    loadedMessages.current = sessionMessages(['turn-4', 'turn-5'])
+    rerender()
+
+    snapshotLoader.current.mockResolvedValue(wholeRouteSnapshot(routeGroupIds))
+    act(() => result.current.handleGroupClick('turn-5', false, true))
+
+    await vi.waitFor(() => expect(selectedIds(store)).toEqual(['turn-1', 'turn-2', 'turn-3', 'turn-4', 'turn-5']))
+    expect(hydrateSelectionRange).toHaveBeenCalledTimes(1)
+    const input = hydrateSelectionRange.mock.calls[0][0]
+    expect(input.topicId).toBe(topicId)
+    expect(input.branchId).toBeNull()
+    // Span turn-1..turn-5 plus the predecessor group turn-0 (no following
+    // group exists past turn-5) — never the whole route beyond the span.
+    expect(input.coverageMessageIds).toEqual(sessionMessages(routeGroupIds).map((message) => message.id))
+    expect(input.predecessorMessageId).toBe('answer-turn-0')
+    expect(input.firstSelectedMessageId).toBe('turn-1')
+    expect(typeof input.isStale).toBe('function')
+    expect(loggerMock.warn).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('applies the range with the write gate closed when hydration is unavailable', async () => {
+    const store = makeStore()
+    const hydrateSelectionRange = vi.fn<EditSelectionRangeHydrationRequest>(async () => 'unavailable')
+    const { result, rerender, unmount } = renderHook(
+      () => useCreateEditMode(topicId, undefined, undefined, undefined, hydrateSelectionRange),
+      { wrapper: wrapperFor(store) }
+    )
+    act(() => void store.dispatch(toggleEditMode(true)))
+    act(() => result.current.handleGroupClick('turn-1', false, false))
+
+    loadedMessages.current = sessionMessages(['turn-4', 'turn-5'])
+    rerender()
+
+    snapshotLoader.current.mockResolvedValue(wholeRouteSnapshot(routeGroupIds))
+    act(() => result.current.handleGroupClick('turn-5', false, true))
+
+    // The range still applies (selection is not the write gate)...
+    await vi.waitFor(() => expect(selectedIds(store)).toEqual(['turn-1', 'turn-2', 'turn-3', 'turn-4', 'turn-5']))
+    expect(hydrateSelectionRange).toHaveBeenCalledTimes(1)
+    expect(loggerMock.warn).toHaveBeenCalled()
+    // ...but nothing became resident, so the loaded-only gate stays closed.
+    expect(result.current.isSelectionMutable).toBe(false)
+    unmount()
+  })
+
+  it('discards the whole range when the request goes stale during hydration', async () => {
+    const store = makeStore()
+    const hydrateSelectionRange = vi.fn<EditSelectionRangeHydrationRequest>(async () => {
+      // A newer selection intent lands while hydration is in flight: the
+      // baseline the range was resolved against no longer holds.
+      store.dispatch(setSelectedGroupIds(['turn-2']))
+      return 'hydrated' as const
+    })
+    const { result, rerender, unmount } = renderHook(
+      () => useCreateEditMode(topicId, undefined, undefined, undefined, hydrateSelectionRange),
+      { wrapper: wrapperFor(store) }
+    )
+    act(() => void store.dispatch(toggleEditMode(true)))
+    act(() => result.current.handleGroupClick('turn-1', false, false))
+
+    loadedMessages.current = sessionMessages(['turn-4', 'turn-5'])
+    rerender()
+
+    snapshotLoader.current.mockResolvedValue(wholeRouteSnapshot(routeGroupIds))
+    await act(async () => {
+      result.current.handleGroupClick('turn-5', false, true)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(hydrateSelectionRange).toHaveBeenCalledTimes(1)
+    // The stale range is never applied over the newer intent.
+    expect(selectedIds(store)).toEqual(['turn-2'])
     unmount()
   })
 })

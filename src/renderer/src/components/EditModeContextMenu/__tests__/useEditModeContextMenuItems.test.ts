@@ -42,52 +42,60 @@ type MockBranch = {
   createdAt?: string
 }
 
-const { dispatchMock, dispatched, setTurnFoldsMock, mockEditMode, mockState } = vi.hoisted(() => {
-  const dispatched: unknown[] = []
-  const setTurnFoldsMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined)
-  const dispatchMock = vi.fn((action: unknown) => {
-    dispatched.push(action)
-    // Real dispatch semantics for a thunk: the wrapper runs its payload.
-    if (typeof action === 'function') return (action as () => unknown)()
-    return action
-  })
-  const mockEditMode = {
-    isEnabled: true,
-    selectedGroupIds: [] as string[],
-    selectedGroups: [] as any[],
-    handleCopy: vi.fn(),
-    handleCut: vi.fn(),
-    handleCopyWithChildren: vi.fn(),
-    handleCutWithChildren: vi.fn(),
-    handlePaste: vi.fn(),
-    handleDelete: vi.fn(),
-    handleDeleteWithChildren: vi.fn(),
-    handleUndo: vi.fn(),
-    handleRedo: vi.fn(),
-    hasClipboard: false,
-    canUndo: false,
-    canRedo: false,
-    groups: [] as any[],
-    allMessageIds: [] as string[],
-    getSelectedMessageIds: vi.fn(() => [] as string[]),
-    selectionRouteCapability: 'owner' as const,
-    isSelectionMutable: true
-  }
-  // Minimal store projection: tests publish only the slices the hook reads, so
-  // the branch catalog / route capability are set per case.
-  const mockState = {
-    messages: {
-      messageIdsByTopic: {} as Record<string, string[]>,
-      mutableMessageIdsByTopic: {} as Record<string, string[]>,
-      mutableRouteByTopic: {} as Record<string, string | null>
-    },
-    topicBranch: {
-      branchesByTopic: {} as Record<string, MockBranch[]>,
-      activeBranchIdByTopic: {} as Record<string, string | null>
+const { dispatchMock, dispatched, setTurnFoldsMock, mockEditMode, mockState, segmentList, segmentWrites } = vi.hoisted(
+  () => {
+    const dispatched: unknown[] = []
+    const setTurnFoldsMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined)
+    const dispatchMock = vi.fn((action: unknown) => {
+      dispatched.push(action)
+      // Real dispatch semantics for a thunk: the wrapper runs its payload.
+      if (typeof action === 'function') return (action as () => unknown)()
+      return action
+    })
+    const mockEditMode = {
+      isEnabled: true,
+      selectedGroupIds: [] as string[],
+      selectedGroups: [] as any[],
+      handleCopy: vi.fn(),
+      handleCut: vi.fn(),
+      handleCopyWithChildren: vi.fn(),
+      handleCutWithChildren: vi.fn(),
+      handlePaste: vi.fn(),
+      handleDelete: vi.fn(),
+      handleDeleteWithChildren: vi.fn(),
+      handleUndo: vi.fn(),
+      handleRedo: vi.fn(),
+      hasClipboard: false,
+      canUndo: false,
+      canRedo: false,
+      groups: [] as any[],
+      allMessageIds: [] as string[],
+      getSelectedMessageIds: vi.fn(() => [] as string[]),
+      selectionRouteCapability: 'owner' as const,
+      isSelectionMutable: true
     }
+    // Minimal store projection: tests publish only the slices the hook reads, so
+    // the branch catalog / route capability are set per case.
+    const mockState = {
+      messages: {
+        messageIdsByTopic: {} as Record<string, string[]>,
+        mutableMessageIdsByTopic: {} as Record<string, string[]>,
+        mutableRouteByTopic: {} as Record<string, string | null>
+      },
+      topicBranch: {
+        branchesByTopic: {} as Record<string, MockBranch[]>,
+        activeBranchIdByTopic: {} as Record<string, string | null>
+      }
+    }
+    const segmentList = { current: [] as any[] }
+    const segmentWrites = {
+      createSegment: vi.fn(async () => undefined),
+      updateSegmentMessageIds: vi.fn(async () => undefined),
+      deleteSegment: vi.fn(async () => undefined)
+    }
+    return { dispatchMock, dispatched, setTurnFoldsMock, mockEditMode, mockState, segmentList, segmentWrites }
   }
-  return { dispatchMock, dispatched, setTurnFoldsMock, mockEditMode, mockState }
-})
+)
 
 vi.mock('@logger', () => ({
   loggerService: { withContext: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), silly: vi.fn() }) }
@@ -111,7 +119,10 @@ vi.mock('@renderer/context/EditModeContext', () => ({
 
 vi.mock('@renderer/hooks/useTopicSegments', () => ({
   useTopicSegments: () => ({
-    getSegmentsForTopic: () => []
+    getSegmentsForTopic: () => segmentList.current,
+    createSegment: segmentWrites.createSegment,
+    updateSegmentMessageIds: segmentWrites.updateSegmentMessageIds,
+    deleteSegment: segmentWrites.deleteSegment
   })
 }))
 
@@ -161,6 +172,7 @@ describe('useEditModeContextMenuItems - folding', () => {
         messages: [{ id: 'm1', folded: false }, { id: 'm2' }]
       }
     ]
+    mockEditMode.selectedGroups = mockEditMode.groups
     mockEditMode.getSelectedMessageIds.mockReturnValue(['m1', 'm2'])
 
     const { result } = renderHook(() => useEditModeContextMenuItems('topic-1'))
@@ -191,6 +203,7 @@ describe('useEditModeContextMenuItems - folding', () => {
         ]
       }
     ]
+    mockEditMode.selectedGroups = mockEditMode.groups
     mockEditMode.getSelectedMessageIds.mockReturnValue(['m1', 'm2'])
 
     const { result } = renderHook(() => useEditModeContextMenuItems('topic-1'))
@@ -215,6 +228,7 @@ describe('useEditModeContextMenuItems - folding', () => {
         messages: [{ id: 'm1', folded: false }, { id: 'm2' }]
       }
     ]
+    mockEditMode.selectedGroups = mockEditMode.groups
     mockEditMode.getSelectedMessageIds.mockReturnValue(['m1', 'm2'])
     setTurnFoldsMock.mockImplementation(async () => {
       throw new Error('write rejected')
@@ -240,6 +254,7 @@ describe('useEditModeContextMenuItems - folding', () => {
         messages: [{ id: 'm1', folded: true }]
       }
     ]
+    mockEditMode.selectedGroups = mockEditMode.groups
     mockEditMode.getSelectedMessageIds.mockReturnValue(['m1'])
     setTurnFoldsMock.mockImplementation(async () => {
       throw new Error('write rejected')
@@ -262,6 +277,7 @@ describe('useEditModeContextMenuItems - folding', () => {
         messages: [{ id: 'm1', folded: true }]
       }
     ]
+    mockEditMode.selectedGroups = mockEditMode.groups
     mockEditMode.getSelectedMessageIds.mockReturnValue(['m1'])
 
     activeLanguage = 'en-US'
@@ -567,5 +583,76 @@ describe('useEditModeContextMenuItems - delete including child branches', () => 
       'Delete including child branches'
     )
     english.unmount()
+  })
+})
+
+/**
+ * Far Shift range after a navigation jump: the span is RESIDENT (hydrated via
+ * Main window reads) but only its near end is in the DISPLAYED groups. Menu
+ * derivations — folded state, segment membership, move eligibility — must
+ * read the complete resident selection, never the display subset.
+ */
+describe('useEditModeContextMenuItems - far resident selection beyond the display window', () => {
+  const allIds = ['p0', 'f1', 'f2', 'n1', 'n2', 'x1']
+
+  beforeEach(() => {
+    activeLanguage = 'zh-CN'
+    window.toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } as never
+    segmentList.current = []
+    mockEditMode.isSelectionMutable = true
+    mockEditMode.selectedGroupIds = ['f1', 'n1']
+    // DISPLAYED groups hold only the near turn; the far turn is resident
+    // (hydrated) but outside the display window.
+    mockEditMode.groups = [{ askId: 'n1', messages: [{ id: 'n1' }, { id: 'n2' }] }]
+    mockEditMode.selectedGroups = [
+      { askId: 'f1', messages: [{ id: 'f1' }, { id: 'f2' }] },
+      { askId: 'n1', messages: [{ id: 'n1' }, { id: 'n2' }] }
+    ]
+    mockState.messages.messageIdsByTopic = { [TOPIC]: [...allIds] }
+    mockState.messages.mutableMessageIdsByTopic = { [TOPIC]: [...allIds] }
+    mockState.messages.mutableRouteByTopic = { [TOPIC]: null }
+    mockState.topicBranch.branchesByTopic = { [TOPIC]: [] }
+    mockState.topicBranch.activeBranchIdByTopic = { [TOPIC]: null }
+  })
+
+  it('proves the folded state from the complete resident groups, including the non-displayed far turn', () => {
+    mockEditMode.selectedGroups = [
+      {
+        askId: 'f1',
+        messages: [
+          { id: 'f1', folded: true },
+          { id: 'f2', folded: true }
+        ]
+      },
+      {
+        askId: 'n1',
+        messages: [
+          { id: 'n1', folded: true },
+          { id: 'n2', folded: true }
+        ]
+      }
+    ]
+    const { result } = renderHook(() => useEditModeContextMenuItems(TOPIC))
+    expect(toggleFoldItem(result.current.items).label).toBe('取消折叠')
+  })
+
+  it('blocks segment creation when a NON-displayed selected message already belongs to a segment', () => {
+    segmentList.current = [{ id: 'seg-1', messageIds: ['f1', 'f2'] }]
+    const { result } = renderHook(() => useEditModeContextMenuItems(TOPIC))
+    expect(itemByKey(result.current.items as any[], 'createSegment').disabled).toBe(true)
+  })
+
+  it('blocks move-to-new-branch when a segment cuts the far part of the selection', () => {
+    // The segment straddles the selection boundary at the far end: only the
+    // complete resident derivation sees the cut.
+    segmentList.current = [{ id: 'seg-1', messageIds: ['p0', 'f1', 'f2'] }]
+    const { result } = renderHook(() => useEditModeContextMenuItems(TOPIC))
+    expect(result.current.canMoveToNewBranch).toBe(false)
+  })
+
+  it('enables move-to-new-branch for the complete resident far range with a mutable predecessor', () => {
+    const { result } = renderHook(() => useEditModeContextMenuItems(TOPIC))
+    expect(result.current.canMoveToNewBranch).toBe(true)
+    expect(itemByKey(result.current.items as any[], 'moveToNewBranch').disabled).toBe(false)
   })
 })

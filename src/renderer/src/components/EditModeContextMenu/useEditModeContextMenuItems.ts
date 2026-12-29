@@ -129,22 +129,28 @@ export function useEditModeContextMenuItems(topicId: string) {
   // identity, so an unbranched/unknown topic stays on EMPTY_BRANCHES.
   const branches = useAppSelector((state) => state.topicBranch?.branchesByTopic?.[topicId] ?? EMPTY_BRANCHES)
 
+  // Complete-resident derivation: `selectedGroups` resolves every selected
+  // turn from the full resident projection (plus the cross-window range
+  // view), while `groups` is only the DISPLAYED window. A far Shift range
+  // hydrates its span as resident without widening the display, so deriving
+  // segment/move message ids from `groups` would silently drop every
+  // selected turn outside the display. An unresolved selected turn fails
+  // closed to no ids at all — never a partial segment/move payload.
   const getSelectedMessageIds = useCallback((): string[] => {
     if (selectedGroupIds.length === 0) return []
+    if (selectedGroups.length !== selectedGroupIds.length) return []
 
     const messageIds: string[] = []
-    for (const askId of selectedGroupIds) {
-      const group = groups.find((g) => g.askId === askId)
-      if (group) {
-        for (const msg of group.messages) {
-          messageIds.push(msg.id)
-        }
+    for (const group of selectedGroups) {
+      for (const msg of group.messages) {
+        messageIds.push(msg.id)
       }
     }
 
-    // 按 topic 中的时间顺序排序（Ctrl 点选时顺序可能乱序）
+    // 按 topic 中的时间顺序排序（Ctrl 点选时顺序可能乱序）；resident 顺序即
+    // 权威顺序，未 resident 的 id 排到末尾并由连续性检查拒绝。
     return [...messageIds].sort((a, b) => allMessageIds.indexOf(a) - allMessageIds.indexOf(b))
-  }, [selectedGroupIds, groups, allMessageIds])
+  }, [selectedGroupIds, selectedGroups, allMessageIds])
 
   const checkMessagesContinuous = useCallback(
     (msgIds: string[]): boolean => {
@@ -205,19 +211,20 @@ export function useEditModeContextMenuItems(topicId: string) {
 
   const areAllSelectedFolded = useMemo(() => {
     if (selectedGroupIds.length === 0) return false
+    // Complete resident groups only: a selected turn outside the DISPLAY
+    // window is still folded-state-provable from its resident rows, and an
+    // unresolved turn can never be proven folded.
+    if (selectedGroups.length !== selectedGroupIds.length) return false
     let sawMemberRow = false
-    for (const askId of selectedGroupIds) {
-      const group = groups.find((g) => g.askId === askId)
-      // A selected turn with no loaded member row cannot be proven folded, so
-      // the action folds (never claims a state it cannot see).
-      if (!group || group.messages.length === 0) return false
+    for (const group of selectedGroups) {
+      if (group.messages.length === 0) return false
       for (const message of group.messages) {
         sawMemberRow = true
         if (message.folded !== true) return false
       }
     }
     return sawMemberRow
-  }, [selectedGroupIds, groups])
+  }, [selectedGroupIds, selectedGroups])
 
   /**
    * Fold/unfold the selected turns.

@@ -1,4 +1,4 @@
-import type { EditSelectionBoundaryPageRequest } from '@renderer/types/editMode'
+import type { EditSelectionBoundaryPageRequest, EditSelectionRangeHydrationRequest } from '@renderer/types/editMode'
 import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 
 import { useCreateEditMode } from '../hooks/useEditMode'
@@ -20,6 +20,13 @@ interface EditModeProviderProps {
    * bounded page may start (and settles once that attempt resolved).
    */
   requestBoundaryPage?: EditSelectionBoundaryPageRequest
+  /**
+   * Selection-range resident hydration owned by the chat viewport: makes the
+   * exact cross-window Shift span (+ predecessor/following neighbours)
+   * resident through ordinary Main window reads, without touching the
+   * bounded display window.
+   */
+  hydrateSelectionRange?: EditSelectionRangeHydrationRequest
 }
 
 type EditModeHeavyBridgeProps = Omit<EditModeProviderProps, 'children'> & {
@@ -31,9 +38,16 @@ function EditModeHeavyBridge({
   scrollToGroup,
   visibleGroupIds,
   requestBoundaryPage,
+  hydrateSelectionRange,
   onValue
 }: EditModeHeavyBridgeProps) {
-  const heavyValue = useCreateEditMode(topicId, scrollToGroup, visibleGroupIds, requestBoundaryPage)
+  const heavyValue = useCreateEditMode(
+    topicId,
+    scrollToGroup,
+    visibleGroupIds,
+    requestBoundaryPage,
+    hydrateSelectionRange
+  )
   useLayoutEffect(() => {
     onValue(heavyValue)
   }, [heavyValue, onValue])
@@ -48,7 +62,8 @@ export function EditModeProvider({
   topicId,
   scrollToGroup,
   visibleGroupIds,
-  requestBoundaryPage
+  requestBoundaryPage,
+  hydrateSelectionRange
 }: EditModeProviderProps) {
   const isEnabled = useAppSelector((state) => state.editMode.enabled)
   const dispatch = useAppDispatch()
@@ -112,6 +127,7 @@ export function EditModeProvider({
           scrollToGroup={scrollToGroup}
           visibleGroupIds={visibleGroupIds}
           requestBoundaryPage={requestBoundaryPage}
+          hydrateSelectionRange={hydrateSelectionRange}
           onValue={handleHeavyValue}
         />
       )}

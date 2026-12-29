@@ -53,6 +53,60 @@ async function messageIdsOnRoute(page: Page, topicId: string, branchId: string |
   )
 }
 
+type MessageWindowRead = { ids: string[]; hasMoreBefore: boolean }
+
+async function readMessageWindow(page: Page, request: Record<string, unknown>): Promise<MessageWindowRead> {
+  return page.evaluate(async (req: Record<string, unknown>) => {
+    const win = window as unknown as {
+      api: { chatDb: { fetchMessagesWindow: (r: unknown) => Promise<unknown> } }
+    }
+    const res = (await win.api.chatDb.fetchMessagesWindow(req)) as {
+      ok: boolean
+      value?: { messages?: Array<{ id: string }>; window?: { hasMoreBefore?: boolean } }
+    }
+    if (!res || res.ok !== true || !res.value || !Array.isArray(res.value.messages)) {
+      throw new Error('[E2E] window read failed')
+    }
+    return {
+      ids: res.value.messages.map((m) => m.id),
+      hasMoreBefore: res.value.window?.hasMoreBefore === true
+    }
+  }, request)
+}
+
+/**
+ * Complete effective-route ids through bounded window reads only: start from
+ * the latest tail window, then walk older around-windows anchored at the
+ * oldest collected row until Main reports no older rows. Every read respects
+ * the 1..100 window bound; the stitch keeps route order and the anchor
+ * overlap exactly once, and fails loudly if a read makes no older progress.
+ */
+async function allMessageIdsOnRoute(page: Page, topicId: string, branchId: string | null): Promise<string[]> {
+  const tail = await readMessageWindow(page, { kind: 'latest', topicId, branchId, limit: 100 })
+  let ids = tail.ids
+  let hasMoreBefore = tail.hasMoreBefore
+  for (let step = 0; hasMoreBefore; step++) {
+    if (step >= 20) throw new Error('[E2E] route window walk exceeded 20 older reads')
+    const anchor = ids[0]
+    if (!anchor) throw new Error('[E2E] route window walk lost its oldest row')
+    const olderWindow = await readMessageWindow(page, {
+      kind: 'around',
+      topicId,
+      branchId,
+      anchorMessageId: anchor,
+      before: 100,
+      after: 1
+    })
+    const anchorIndex = olderWindow.ids.indexOf(anchor)
+    if (anchorIndex < 0) throw new Error('[E2E] around window did not contain its anchor')
+    const older = olderWindow.ids.slice(0, anchorIndex)
+    if (older.length === 0) throw new Error('[E2E] route window walk made no older progress')
+    ids = [...older, ...ids]
+    hasMoreBefore = olderWindow.hasMoreBefore
+  }
+  return ids
+}
+
 async function enableEditMode(page: Page): Promise<void> {
   await page.locator('[data-testid="edit-mode-toggle"]').click()
   await page.waitForFunction(
@@ -1595,6 +1649,210 @@ test.describe('Move selected turns to new branch (focused)', () => {
     console.log(
       `[E2E] movePagination branch=${String(branchId)} immediate=${immediate.before}->${immediate.after} head=${afterUpward.length} reload=${reloadedIds.length}`
     )
+    expect(assistantId).toBeTruthy()
+  })
+
+  /**
+   * Reverse range move across a disjoint navigation jump.
+   *
+   * 60 turns are seeded but only the newest 10 turns are resident. A plain
+   * edit-mode click near the tail anchors the selection, the right-side
+   * conversation navigation panel jumps far back to turn 8, and a Shift-click
+   * there extends the selection over turns 8..57. The middle turn (40) is
+   * proven absent from the loaded projection BEFORE the Shift-click — the
+   * around window read by the jump (10 groups before / 19 after turn 8)
+   * never reaches it — so the range, the move, and the branch anchor (turn
+   * 7's assistant row, the valid mutable preceding turn) must all resolve
+   * without scrolling or loading the whole route: no wheel pagination or
+   * load-all happens between the jump and the context-menu click.
+   */
+  test('shift-click far back after a navigation jump moves the whole range including the nonresident middle turn', async ({
+    mainWindow,
+    electronApp
+  }) => {
+    test.setTimeout(420000)
+    const page = mainWindow
+    await waitForAppReady(page)
+    const assistantId = await prepareAssistant(page, 20)
+    // The message-navigation rail is an opt-in surface (a setting), never the
+    // selection under test.
+    await page.evaluate(() =>
+      (window as unknown as { store: { dispatch: (a: unknown) => void } }).store.dispatch({
+        type: 'settings/setMessageNavigation',
+        payload: true
+      })
+    )
+    const topicId = `move-shift-e2e-${Date.now()}`
+    const TURNS = 60
+    const TAIL_TURN = 57
+    const OLDER_TURN = 8
+    const MIDDLE_TURN = 40
+    const ids = await seedSourceTopic(page, {
+      assistantId,
+      topicId,
+      name: 'Move Shift E2E',
+      total: TURNS * 2,
+      messageIdForIndex: (i: number) => `${topicId}-msg-${pad(i, 5)}`,
+      contentPrefix: 'moveshift-'
+    })
+    // Turns are user+assistant pairs; turn k's user row ids[2k] is its group key.
+    const turnUser = (k: number): string => ids[2 * k]
+    const turnAssistant = (k: number): string => ids[2 * k + 1]
+    await activateTopic(page, topicId, 20)
+    await enableEditMode(page)
+
+    // Plain click near the tail: it becomes the selection anchor.
+    await clickGroup(page, turnUser(TAIL_TURN))
+    await page.waitForFunction(
+      (gid: string) => {
+        const sel = (window as unknown as { store: { getState: () => any } }).store.getState().editMode
+          ?.selectedGroupIds as string[]
+        return Array.isArray(sel) && sel.length === 1 && sel[0] === gid
+      },
+      turnUser(TAIL_TURN),
+      { timeout: 15000 }
+    )
+
+    // Jump far back through the right-side conversation navigation panel.
+    // Enter through the rail's own hover surface (the hitzone ring around the
+    // compact body): the rows take the pointer only once the expand switch
+    // has settled (`data-outline-interactive='ready'`), so the click below is
+    // made on the expanded, top-layer panel — never on the collapsed rail
+    // underneath the edit-mode message covers.
+    const rail = page.locator('[data-testid="conversation-navigation"]').first()
+    await expect(rail, 'message navigation rail must be available').toHaveCount(1, { timeout: 20000 })
+    const halo = page.locator('[data-testid="conversation-nav-hitzone"]').first()
+    await halo.hover({ position: { x: 4, y: 24 }, timeout: 10000 })
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="conversation-nav-panel"]')?.getAttribute('data-outline-interactive') ===
+        'ready',
+      undefined,
+      { timeout: 10000 }
+    )
+    await page.waitForFunction(
+      () => {
+        const landmark = document.querySelector('[data-testid="conversation-navigation"]')
+        const body = landmark?.querySelector('[data-testid="conversation-nav-panel"]')
+          ?.parentElement as HTMLElement | null
+        if (!landmark || !body) return false
+        const text = body.querySelector(
+          '[data-testid^="conversation-nav-item-"] > div:last-child'
+        ) as HTMLElement | null
+        if (!text) return false
+        const style = getComputedStyle(text)
+        return style.display !== 'none' && Number.parseFloat(style.opacity) > 0.5
+      },
+      undefined,
+      { timeout: 10000 }
+    )
+    const navItem = page.locator(`[data-testid="conversation-nav-item-${turnUser(OLDER_TURN)}"]`).first()
+    await expect(navItem, 'far turn must be listed in the message navigation').toHaveCount(1, { timeout: 20000 })
+    await navItem.click({ timeout: 10000 })
+    await page.waitForFunction((id: string) => !!document.getElementById(`message-${id}`), turnUser(OLDER_TURN), {
+      timeout: 20000
+    })
+    // Leave the rail so the expanded panel no longer overlays the message column.
+    const messagesBox = await page.locator('#messages').first().boundingBox()
+    if (messagesBox) {
+      await page.mouse.move(messagesBox.x + messagesBox.width - 24, messagesBox.y + messagesBox.height / 2)
+    }
+    await page
+      .waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="conversation-nav-panel"]')
+            ?.parentElement?.getAttribute('data-expanded') === 'false',
+        undefined,
+        { timeout: 15000 }
+      )
+      .catch(() => {})
+
+    // Projection proof BEFORE the Shift-click: the jump target is resident in
+    // the loaded projection, but the selected range's middle turn is genuinely
+    // nonresident there (not merely outside the DOM) and no load-all ran.
+    await page.waitForFunction(
+      ({
+        tid,
+        older,
+        midUser,
+        midAssistant
+      }: {
+        tid: string
+        older: string
+        midUser: string
+        midAssistant: string
+      }) => {
+        const loaded = ((window as unknown as { store: { getState: () => any } }).store.getState().messages
+          ?.messageIdsByTopic?.[tid] ?? []) as string[]
+        return loaded.includes(older) && !loaded.includes(midUser) && !loaded.includes(midAssistant)
+      },
+      {
+        tid: topicId,
+        older: turnUser(OLDER_TURN),
+        midUser: turnUser(MIDDLE_TURN),
+        midAssistant: turnAssistant(MIDDLE_TURN)
+      },
+      { timeout: 15000 }
+    )
+    const loadedBeforeShift = await loadedMessageIds(page, topicId)
+    expect(loadedBeforeShift, 'middle user row must be nonresident before the Shift-click').not.toContain(
+      turnUser(MIDDLE_TURN)
+    )
+    expect(loadedBeforeShift, 'middle assistant row must be nonresident before the Shift-click').not.toContain(
+      turnAssistant(MIDDLE_TURN)
+    )
+
+    // Shift-click the older target: the closed interval extends anchor..target.
+    await clickGroup(page, turnUser(OLDER_TURN), { shift: true })
+    const expectedSelected = Array.from({ length: TAIL_TURN - OLDER_TURN + 1 }, (_, offset) =>
+      turnUser(OLDER_TURN + offset)
+    )
+    await page.waitForFunction(
+      (want: string[]) => {
+        const sel = ((window as unknown as { store: { getState: () => any } }).store.getState().editMode
+          ?.selectedGroupIds ?? []) as string[]
+        return sel.length === want.length && want.every((id) => sel.includes(id))
+      },
+      expectedSelected,
+      { timeout: 15000 }
+    )
+    expect([...(await selectedGroups(page))].sort()).toEqual([...expectedSelected].sort())
+
+    // Real right-click on the selected older endpoint; the menu item must be
+    // usable and is actually clicked, still without any scroll/load-all.
+    await moveSelectedToNewBranch(page, turnUser(OLDER_TURN))
+    const catalog = await expectCatalog(page, topicId, 1)
+    const branchId = catalog[0].id
+    expect(catalog[0].parentBranchId).toBeNull()
+    expect(catalog[0].anchorMessageId).toBe(turnAssistant(OLDER_TURN - 1))
+    await page.waitForFunction(
+      ({ tid, bid }: { tid: string; bid: string }) => {
+        const s = (window as unknown as { store: { getState: () => any } }).store.getState()
+        return (s.topicBranch?.activeBranchIdByTopic?.[tid] ?? null) === bid
+      },
+      { tid: topicId, bid: branchId },
+      { timeout: 30000 }
+    )
+
+    // Parent route keeps the turns before the range plus the tail after it;
+    // the branch's effective route is its inherited prefix plus the whole
+    // moved range. That route exceeds one bounded latest window, so the
+    // complete expectation is stitched from bounded latest + around reads.
+    expect(await messageIdsOnRoute(page, topicId, null)).toEqual([...ids.slice(0, 16), ...ids.slice(116)])
+    expect(await allMessageIdsOnRoute(page, topicId, branchId)).toEqual(ids.slice(0, 116))
+
+    // SQLite ownership for every row: the unloaded middle moved with the range.
+    const expectedOwnership: Record<string, string | null> = {}
+    ids.forEach((id, index) => {
+      expectedOwnership[id] = index >= 2 * OLDER_TURN && index < 2 * (TAIL_TURN + 1) ? branchId : null
+    })
+    await expectOwnership(page, topicId, expectedOwnership)
+
+    // Post-exit durability: the same ownership columns hold after the app closes.
+    await electronApp.close()
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    await expectOwnership(page, topicId, expectedOwnership)
     expect(assistantId).toBeTruthy()
   })
 })
