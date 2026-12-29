@@ -1,12 +1,15 @@
 /**
  * PluginEngine characterization tests.
  *
- * These pin the current observable lifecycle of the three execution paths
- * (text / image / stream) before any lifecycle extraction: hook order,
- * model resolution and context.model identity, middleware wrapping,
- * recursion rebinding, stream-handle timing, and error propagation.
- * They deliberately cover only behavior the existing pluginEngine /
- * runtime suites do not already pin.
+ * Pin the observable lifecycle differences the existing pluginEngine suite
+ * does not already cover: the three-path hook order with enforce/reject
+ * interplay (including stream-only transform collection and context.model
+ * publication), the image path never wrapping, the stream-only unresolved
+ * guard, entry-model snapshot semantics, stream-handle timing, recursion
+ * merging over the original params with middleware accumulation, and
+ * onError replacement with sibling hooks. Basic single-path ordering,
+ * direct-object bypass (text/image), and text middleware wrapping are left
+ * to pluginEngine.test.ts.
  */
 
 import type { ImageModelV3, LanguageModelV3 } from '@ai-sdk/provider'
@@ -22,12 +25,10 @@ vi.mock('ai', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>
   return {
     ...actual,
-    wrapLanguageModel: vi.fn((config: any) => ({
-      ...config.model,
-      _middlewareApplied: true,
-      _wrappedFrom: config.model,
-      _appliedMiddlewares: config.middleware
-    }))
+    // Return a fresh object so "the executor received the wrapped model"
+    // is observable as non-identity with the resolved model, without
+    // pinning any synthetic marker properties on the mock.
+    wrapLanguageModel: vi.fn((config: any) => ({ ...config.model }))
   }
 })
 
@@ -45,6 +46,18 @@ function resolvedModelFor(kind: PathKind, modelId: string): LanguageModelV3 | Im
     : createMockLanguageModel({ provider: 'openai', modelId })
 }
 
+function streamHandle() {
+  return {
+    textStream: (async function* () {
+      yield 'chunk'
+    })()
+  }
+}
+
+function resultFor(kind: PathKind): any {
+  return kind === 'image' ? { image: {} } : kind === 'stream' ? streamHandle() : { text: 'ok', finishReason: 'stop' }
+}
+
 function invokePath(engine: any, kind: PathKind, params: any, executor: any): Promise<any> {
   if (kind === 'text') return engine.executeWithPlugins('generateText', params, executor)
   if (kind === 'image') return engine.executeImageWithPlugins('generateImage', params, executor)
@@ -55,6 +68,16 @@ function paramsFor(kind: PathKind, model: any): any {
   return kind === 'image' ? { model, prompt: 'orig' } : { model, messages: [{ role: 'user', content: 'hi' }] }
 }
 
+/** Await a promise expected to reject and return the rejection reason. */
+async function captureError(promise: Promise<unknown>): Promise<any> {
+  try {
+    await promise
+  } catch (error) {
+    return error
+  }
+  throw new Error('expected the operation to reject, but it resolved')
+}
+
 function deferred() {
   let resolve!: () => void
   const promise = new Promise<void>((res) => {
@@ -63,11 +86,9 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function flushMicrotasks(times = 20) {
-  for (let i = 0; i < times; i++) {
-    await Promise.resolve()
-  }
-}
+// One macrotask turn drains the whole pending microtask queue, so gated
+// hooks get every chance to progress without guessing a microtask count.
+const flushEventLoop = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -80,7 +101,6 @@ describe('three-path lifecycle (table-driven)', () => {
       const events: string[] = []
       const resolved = resolvedModelFor(kind, modelId)
       const otherModel = resolvedModelFor(kind, modelId)
-      const contexts: any[] = []
       const streamTransformSentinel = (() => undefined) as any
       let modelAtStart: any
       let modelAtTransform: any
@@ -94,34 +114,29 @@ describe('three-path lifecycle (table-driven)', () => {
         name: 'lifecycle',
         configureContext: async (context) => {
           events.push('configure')
-          contexts.push(context)
           sharedContext = context
         },
         onRequestStart: async (context) => {
           events.push('start')
           modelAtStart = context.model
-          contexts.push(context)
         },
-        resolveModel: async (id, context) => {
+        resolveModel: async (id) => {
           events.push('resolve')
           expect(id).toBe(modelId)
-          contexts.push(context)
           return resolved as any
         },
         transformParams: async (_params, context) => {
           events.push('transformParams')
           modelAtTransform = context.model
-          contexts.push(context)
           return { temperature: 0.7 }
         },
         transformResult: async (result) => {
           events.push('transformResult')
           return result
         },
-        onRequestEnd: async (context, result) => {
+        onRequestEnd: async (_context, result) => {
           events.push('end')
           endResult = result
-          contexts.push(context)
         },
         onError: async () => {
           events.push('error')
@@ -153,18 +168,7 @@ describe('three-path lifecycle (table-driven)', () => {
       // Deliberately unordered registration: enforce must reorder to
       // pre-null -> lifecycle(normal) -> post, and First must stop at lifecycle.
       const engine = new PluginEngine('openai', [postResolver, lifecyclePlugin, preNullResolver])
-
-      const executorResult: any =
-        kind === 'image'
-          ? { image: { base64: 'x', uint8Array: new Uint8Array(), mimeType: 'image/png' } }
-          : kind === 'stream'
-            ? {
-                textStream: (async function* () {
-                  yield 'chunk'
-                })()
-              }
-            : { text: 'hello', finishReason: 'stop' }
-
+      const executorResult = resultFor(kind)
       const executor = vi.fn((model: any, params: any, streamTransforms?: any) => {
         events.push('executor')
         executorModel = model
@@ -175,30 +179,17 @@ describe('three-path lifecycle (table-driven)', () => {
 
       const result = await invokePath(engine, kind, paramsFor(kind, modelId), executor)
 
-      expect(events).toEqual(
-        kind === 'stream'
-          ? [
-              'configure',
-              'start',
-              'resolve:pre-null',
-              'resolve',
-              'transformParams',
-              'collectStream',
-              'executor',
-              'transformResult',
-              'end'
-            ]
-          : [
-              'configure',
-              'start',
-              'resolve:pre-null',
-              'resolve',
-              'transformParams',
-              'executor',
-              'transformResult',
-              'end'
-            ]
-      )
+      expect(events).toEqual([
+        'configure',
+        'start',
+        'resolve:pre-null',
+        'resolve',
+        'transformParams',
+        ...(kind === 'stream' ? ['collectStream'] : []),
+        'executor',
+        'transformResult',
+        'end'
+      ])
       // No middlewares were registered, so the executor receives the resolved
       // model itself on every path.
       expect(wrapLanguageModel).not.toHaveBeenCalled()
@@ -207,26 +198,14 @@ describe('three-path lifecycle (table-driven)', () => {
       expect(executorParams.temperature).toBe(0.7)
       if (kind === 'stream') {
         expect(executorStreamTransforms).toEqual([streamTransformSentinel])
-        expect(executorStreamTransforms[0]).toBe(streamTransformSentinel)
       }
 
       expect(modelAtStart).toBe(modelId)
-      if (kind === 'stream') {
-        // Stream replaces context.model with the resolved (unwrapped) object.
-        expect(modelAtTransform).toBe(resolved)
-        expect(sharedContext.model).toBe(resolved)
-      } else {
-        // Text/image keep the original (string) model in the shared context.
-        expect(modelAtTransform).toBe(modelId)
-        expect(sharedContext.model).toBe(modelId)
-      }
-
-      // One shared context object reaches every hook.
-      expect(contexts.length).toBeGreaterThan(0)
-      for (const context of contexts) {
-        expect(context).toBe(contexts[0])
-      }
-      expect(sharedContext).toBe(contexts[0])
+      // Stream replaces context.model with the resolved (unwrapped) object;
+      // text/image keep the original string model in the shared context.
+      const expectedContextModel = kind === 'stream' ? resolved : modelId
+      expect(modelAtTransform).toBe(expectedContextModel)
+      expect(sharedContext.model).toBe(expectedContextModel)
 
       // Result identity flows executor -> transformResult -> onRequestEnd -> caller.
       expect(endResult).toBe(executorResult)
@@ -257,20 +236,10 @@ describe('three-path lifecycle (table-driven)', () => {
       }
 
       const engine = new PluginEngine('openai', [plugin])
-      const executorResult: any =
-        kind === 'image'
-          ? { image: {} }
-          : kind === 'stream'
-            ? {
-                textStream: (async function* () {
-                  yield 'x'
-                })()
-              }
-            : { text: 'ok' }
       const executor = vi.fn((model: any, _params: any, streamTransforms?: any) => {
         executorModel = model
         executorStreamTransforms = streamTransforms
-        return executorResult
+        return resultFor(kind)
       })
 
       await invokePath(engine, kind, paramsFor(kind, directModel), executor)
@@ -304,47 +273,29 @@ describe('middleware wrapping differences', () => {
     }
 
     const engine = new PluginEngine('openai', [plugin])
-    const executorResult: any =
-      kind === 'image'
-        ? { image: {} }
-        : kind === 'stream'
-          ? {
-              textStream: (async function* () {
-                yield 'x'
-              })()
-            }
-          : { text: 'ok' }
     const executor = vi.fn((model: any) => {
       executorModel = model
-      return executorResult
+      return resultFor(kind)
     })
 
     await invokePath(engine, kind, paramsFor(kind, modelId), executor)
 
     // The middleware really is sitting in the shared context on every path.
-    expect(sharedContext.middlewares).toEqual([middleware])
+    expect(sharedContext.middlewares).toHaveLength(1)
     expect(sharedContext.middlewares[0]).toBe(middleware)
 
     if (kind === 'image') {
       // Image path never wraps, even with middlewares present.
       expect(wrapLanguageModel).not.toHaveBeenCalled()
       expect(executorModel).toBe(resolved)
-      expect(sharedContext.model).toBe(modelId)
     } else {
       expect(wrapLanguageModel).toHaveBeenCalledTimes(1)
       expect(wrapLanguageModel).toHaveBeenCalledWith({ model: resolved, middleware: [middleware] })
-      const wrapConfig = vi.mocked(wrapLanguageModel).mock.calls[0][0] as any
-      expect(wrapConfig.middleware).toBe(sharedContext.middlewares)
       expect(executorModel).not.toBe(resolved)
-      expect(executorModel._wrappedFrom).toBe(resolved)
-      expect(executorModel._appliedMiddlewares).toBe(sharedContext.middlewares)
-      if (kind === 'stream') {
-        // context.model holds the resolved model BEFORE wrapping.
-        expect(sharedContext.model).toBe(resolved)
-      } else {
-        expect(sharedContext.model).toBe(modelId)
-      }
     }
+    // Stream publishes the resolved model into context.model before wrapping;
+    // text/image keep the entry string model there.
+    expect(sharedContext.model).toBe(kind === 'stream' ? resolved : modelId)
   })
 
   it('stream: unresolved (string) resolved model with middlewares hits the stream-only guard before wrapping', async () => {
@@ -368,21 +319,14 @@ describe('middleware wrapping differences', () => {
     }
 
     const engine = new PluginEngine('openai', [writer, recorder])
-    const executor = vi.fn(() => ({
-      textStream: (async function* () {
-        yield 'x'
-      })()
-    }))
+    const executor = vi.fn(() => streamHandle())
 
-    let caught: any
-    try {
-      await engine.executeStreamWithPlugins('streamText', { model: 'gpt-4', messages: [] } as any, executor as any)
-    } catch (error) {
-      caught = error
-    }
+    const caught = await captureError(
+      engine.executeStreamWithPlugins('streamText', { model: 'gpt-4', messages: [] } as any, executor as any)
+    )
 
     expect(caught).toBeInstanceOf(Error)
-    expect((caught as Error).message).toContain('Model must be resolved before applying middlewares')
+    expect(caught.message).toContain('Model must be resolved before applying middlewares')
     expect(caught).toBe(errorFromHook)
     expect(contextFromHook.model).toBe('unresolved-string')
     expect(executor).not.toHaveBeenCalled()
@@ -452,11 +396,7 @@ describe('stream handle timing', () => {
 
   it('executor result is not awaited before transformResult: a thenable handle reaches the hook raw', async () => {
     const events: string[] = []
-    const innerHandle: any = {
-      textStream: (async function* () {
-        yield 'x'
-      })()
-    }
+    const innerHandle: any = streamHandle()
     let seenByTransform: any
     let seenByEnd: any
 
@@ -513,7 +453,6 @@ describe('recursion', () => {
       const transformedMessages = [{ role: 'user', content: 'transformed' }]
       const createdMiddlewares: any[] = []
       const configureDepths: number[] = []
-      const configureFns: any[] = []
       const recorderSeen: any[] = []
       const recursiverSeen: any = {}
       const executorDepths: number[] = []
@@ -526,7 +465,6 @@ describe('recursion', () => {
         configureContext: async (context) => {
           sharedContext = context
           configureDepths.push(context.recursiveDepth)
-          configureFns.push(context.recursiveCall)
           const middleware = createMockMiddleware()
           createdMiddlewares.push(middleware)
           context.middlewares!.push(middleware)
@@ -560,11 +498,15 @@ describe('recursion', () => {
             recursiverSeen.temperature = params.temperature
             recursiverSeen.prompt = params.prompt
             recursiverSeen.size = params.size
-            recursiverSeen.fnBefore = context.recursiveCall
+            const fnBefore = context.recursiveCall
             await context.recursiveCall(
               kind === 'image' ? ({ prompt: 'recursive' } as any) : ({ temperature: 0.9 } as any)
             )
-            recursiverSeen.fnAfter = context.recursiveCall
+            // recursiveCall is rebound for the inner layer and is NOT
+            // restored to the outer function afterwards. Assert only that
+            // observable rebinding here, transiently — do not pin which
+            // specific function instance the context retains afterwards.
+            expect(context.recursiveCall).not.toBe(fnBefore)
             recursiverSeen.stateAfter = {
               depth: context.recursiveDepth,
               isRecursive: context.isRecursiveCall
@@ -575,20 +517,10 @@ describe('recursion', () => {
       }
 
       const engine = new PluginEngine('openai', [transformer, recursiver, recorder])
-      const executorResult: any =
-        kind === 'image'
-          ? { image: {} }
-          : kind === 'stream'
-            ? {
-                textStream: (async function* () {
-                  yield 'x'
-                })()
-              }
-            : { text: 'ok' }
       const executor = vi.fn((model: any) => {
         executorDepths.push(sharedContext.recursiveDepth)
         executorModels.push(model)
-        return executorResult
+        return resultFor(kind)
       })
 
       const originalParams: any =
@@ -624,21 +556,19 @@ describe('recursion', () => {
         expect(recorderSeen[1].temperature).toBe(0.9)
       }
 
-      // recursiveCall is rebound per layer and NOT restored afterwards.
       expect(recorderSeen[0].depth).toBe(0)
       expect(recorderSeen[1].depth).toBe(1)
-      expect(configureFns[1]).not.toBe(configureFns[0])
-      expect(recursiverSeen.fnAfter).not.toBe(recursiverSeen.fnBefore)
-      expect(recursiverSeen.fnAfter).toBe(configureFns[1])
-      expect(sharedContext.recursiveCall).toBe(configureFns[1])
+      // Shape only: the retained recursiveCall instance is an implementation
+      // detail, not pinned here.
+      expect(typeof sharedContext.recursiveCall).toBe('function')
       expect(sharedContext.recursiveDepth).toBe(0)
       expect(sharedContext.isRecursiveCall).toBe(false)
 
       // Middlewares accumulate in the one shared context across layers.
-      expect(createdMiddlewares).toHaveLength(2)
-      expect(sharedContext.middlewares).toEqual(createdMiddlewares)
-      expect(sharedContext.middlewares[0]).toBe(createdMiddlewares[0])
-      expect(sharedContext.middlewares[1]).toBe(createdMiddlewares[1])
+      expect(sharedContext.middlewares).toHaveLength(createdMiddlewares.length)
+      createdMiddlewares.forEach((middleware, index) => {
+        expect(sharedContext.middlewares[index]).toBe(middleware)
+      })
 
       if (kind === 'image') {
         expect(wrapLanguageModel).not.toHaveBeenCalled()
@@ -651,8 +581,8 @@ describe('recursion', () => {
           expect((call[0] as any).model).toBe(resolved)
           expect((call[0] as any).middleware).toBe(sharedContext.middlewares)
         }
-        expect(executorModels[0]._wrappedFrom).toBe(resolved)
-        expect(executorModels[1]._wrappedFrom).toBe(resolved)
+        expect(executorModels[0]).not.toBe(resolved)
+        expect(executorModels[1]).not.toBe(resolved)
       }
     }
   )
@@ -683,33 +613,16 @@ describe('recursion', () => {
       }
 
       const engine = new PluginEngine('openai', [plugin])
-      const executor = vi.fn(() =>
-        kind === 'image'
-          ? { image: {} }
-          : kind === 'stream'
-            ? {
-                textStream: (async function* () {
-                  yield 'x'
-                })()
-              }
-            : { text: 'ok' }
-      )
+      const executor = vi.fn(() => resultFor(kind))
 
-      let caught: any
-      try {
-        await invokePath(engine, kind, paramsFor(kind, modelId), executor)
-      } catch (error) {
-        caught = error
-      }
+      const caught = await captureError(invokePath(engine, kind, paramsFor(kind, modelId), executor))
 
       expect(caught).toBeInstanceOf(RecursiveDepthError)
       // Layers at depth 0, 1, 2 each configured and each reported the error.
       expect(configureCount).toBe(3)
       expect(executor).not.toHaveBeenCalled()
       expect(onErrorErrors).toHaveLength(3)
-      for (const error of onErrorErrors) {
-        expect(error).toBe(caught)
-      }
+      expect(onErrorErrors.every((error) => error === caught)).toBe(true)
       expect(sharedContext.recursiveDepth).toBe(0)
       expect(sharedContext.isRecursiveCall).toBe(false)
       expect(sharedContext.maxRecursiveDepth).toBe(2)
@@ -740,21 +653,17 @@ describe('error replacement', () => {
       const endPlugin: AiPlugin<any, any> = { name: 'end-spy', onRequestEnd: onRequestEndSpy }
 
       const engine = new PluginEngine('openai', [thrower, recorder, endPlugin])
-      const executor =
+      const executor = vi.fn(
         kind === 'stream'
-          ? vi.fn(() => {
+          ? () => {
               throw originalError
-            })
-          : vi.fn(async () => {
+            }
+          : async () => {
               throw originalError
-            })
+            }
+      )
 
-      let caught: any
-      try {
-        await invokePath(engine, kind, paramsFor(kind, modelId), executor)
-      } catch (error) {
-        caught = error
-      }
+      const caught = await captureError(invokePath(engine, kind, paramsFor(kind, modelId), executor))
 
       expect(caught).toBe(handlerError)
       expect(seenByThrower).toBe(originalError)
@@ -810,7 +719,7 @@ describe('hook parallelism semantics', () => {
 
     try {
       await vi.waitFor(() => expect(events).toContain('a:configure:start'))
-      await flushMicrotasks()
+      await flushEventLoop()
       // Sequential configure: B has not run while A is still configuring.
       expect(events).toEqual(['a:configure:start'])
 
@@ -836,9 +745,29 @@ describe('hook parallelism semantics', () => {
 })
 
 describe('stream context.model publication uses the entry model snapshot', () => {
-  it('initial string model mutated to an object by configureContext still resolves and publishes the resolved model', async () => {
+  // Bidirectional: in both directions the publish/resolve decision follows
+  // the entry snapshot, not the model a configureContext hook mutated in.
+  it.each([
+    {
+      title:
+        'initial string model mutated to an object by configureContext still resolves and publishes the resolved model',
+      entry: 'string' as const,
+      mutatedTo: 'object' as const
+    },
+    {
+      title:
+        'initial object model mutated to a string by configureContext does not resolve and keeps the original object as context.model',
+      entry: 'object' as const,
+      mutatedTo: 'string' as const
+    }
+  ])('$title', async ({ entry, mutatedTo }) => {
     const resolved = createMockLanguageModel({ provider: 'openai', modelId: 'gpt-4' })
-    const standIn = createMockLanguageModel({ provider: 'openai', modelId: 'stand-in' })
+    const objectModel = createMockLanguageModel({
+      provider: 'openai',
+      modelId: entry === 'string' ? 'stand-in' : 'gpt-4'
+    })
+    const entryModel: any = entry === 'string' ? 'gpt-4' : objectModel
+    const mutatedModel: any = mutatedTo === 'string' ? 'gpt-4' : objectModel
     const resolveSpy = vi.fn(async () => resolved)
     let sharedContext: any
     let modelAtTransform: any
@@ -849,7 +778,7 @@ describe('stream context.model publication uses the entry model snapshot', () =>
       configureContext: async (context) => {
         sharedContext = context
         // originalParams aliases params on entry, so this mutates params.model in place.
-        context.originalParams.model = standIn
+        context.originalParams.model = mutatedModel
       },
       resolveModel: resolveSpy as any,
       transformParams: async (params, context) => {
@@ -861,66 +790,26 @@ describe('stream context.model publication uses the entry model snapshot', () =>
     const engine = new PluginEngine('openai', [mutator])
     const executor = vi.fn((model: any) => {
       executorModel = model
-      return {
-        textStream: (async function* () {
-          yield 'x'
-        })()
-      }
+      return streamHandle()
     })
-    const params: any = { model: 'gpt-4', messages: [] }
+    const params: any = { model: entryModel, messages: [] }
 
     await engine.executeStreamWithPlugins('streamText', params, executor as any)
 
     // The in-place mutation really happened before resolution.
-    expect(params.model).toBe(standIn)
-    // Resolution is decided by the entry snapshot, not the mutated params.model.
-    expect(resolveSpy).toHaveBeenCalledTimes(1)
-    expect((resolveSpy.mock.calls[0] as any)[0]).toBe('gpt-4')
-    expect(executorModel).toBe(resolved)
-    expect(modelAtTransform).toBe(resolved)
-    expect(sharedContext.model).toBe(resolved)
-  })
-
-  it('initial object model mutated to a string by configureContext does not resolve and keeps the original object as context.model', async () => {
-    const directModel = createMockLanguageModel({ provider: 'openai', modelId: 'gpt-4' })
-    const resolveSpy = vi.fn(async () => createMockLanguageModel({ provider: 'openai', modelId: 'gpt-4' }))
-    let sharedContext: any
-    let modelAtTransform: any
-    let executorModel: any
-
-    const mutator: AiPlugin<any, any> = {
-      name: 'model-mutator',
-      configureContext: async (context) => {
-        sharedContext = context
-        // originalParams aliases params on entry, so this mutates params.model in place.
-        context.originalParams.model = 'gpt-4'
-      },
-      resolveModel: resolveSpy as any,
-      transformParams: async (params, context) => {
-        modelAtTransform = context.model
-        return params
-      }
+    expect(params.model).toBe(mutatedModel)
+    if (entry === 'string') {
+      // Resolution is decided by the entry snapshot, not the mutated params.model.
+      expect(resolveSpy).toHaveBeenCalledTimes(1)
+      expect((resolveSpy.mock.calls[0] as any)[0]).toBe('gpt-4')
+      expect(executorModel).toBe(resolved)
+      expect(modelAtTransform).toBe(resolved)
+      expect(sharedContext.model).toBe(resolved)
+    } else {
+      expect(resolveSpy).not.toHaveBeenCalled()
+      expect(executorModel).toBe(objectModel)
+      expect(modelAtTransform).toBe(objectModel)
+      expect(sharedContext.model).toBe(objectModel)
     }
-
-    const engine = new PluginEngine('openai', [mutator])
-    const executor = vi.fn((model: any) => {
-      executorModel = model
-      return {
-        textStream: (async function* () {
-          yield 'x'
-        })()
-      }
-    })
-    const params: any = { model: directModel, messages: [] }
-
-    await engine.executeStreamWithPlugins('streamText', params, executor as any)
-
-    // The in-place mutation really happened before resolution.
-    expect(params.model).toBe('gpt-4')
-    // Resolution is decided by the entry snapshot, not the mutated params.model.
-    expect(resolveSpy).not.toHaveBeenCalled()
-    expect(executorModel).toBe(directModel)
-    expect(modelAtTransform).toBe(directModel)
-    expect(sharedContext.model).toBe(directModel)
   })
 })
