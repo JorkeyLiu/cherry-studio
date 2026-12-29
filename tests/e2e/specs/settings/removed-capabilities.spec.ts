@@ -15,8 +15,9 @@
  * - Legacy/schema: pre-227 `persist:cherry-studio` payload (mcp/memory/
  *   websearch/ocr/preprocess slices + legacy knowledge-base preprocess fields
  *   + assistant legacy fields + inputTools legacy keys, `_persist.version=225`)
- *   run through migrations 226..229 on same-profile relaunch (227 strips the
- *   ocr slice; 226 strips the other three; 229 strips document preprocess).
+ *   run through migrations 226..229 (and on to the current persist version)
+ *   on same-profile relaunch (227 strips the ocr slice; 226 strips the other
+ *   three; 229 strips document preprocess).
  * - Authority: ordinary chat SQLite `chat.db` via `queryChatDbViaElectron` at
  *   the runtime path; mock request logs prove the AI SDK actually sent the
  *   request; Redux/UI alone are never persistence proof.
@@ -54,6 +55,7 @@ import {
   queryChatDbViaElectron,
   test
 } from '../../fixtures/electron.fixture'
+import { ensureComposerExpanded } from '../../utils/composer'
 import { closeElectronWithExactCleanup } from '../../utils/electron-cleanup'
 import { findProcessesByUserDataDir, terminateProcessesByUserDataDir } from '../../utils/process-cleanup'
 import { relaunchSameProfile } from '../../utils/restart-electron-profile'
@@ -259,9 +261,9 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
     })
 
     await test.step('assistant popup exposes only prompt/model/knowledge_base tabs', async () => {
-      // Real UI path: right-click the live assistant row, take the first
-      // context-menu item (Edit — locale-independent position, same pattern as
-      // provider-endpoint-mode.spec.ts), then read structural menu keys.
+      // Real UI path: open the assistant-switcher drawer, right-click the
+      // live assistant row inside it, take the first context-menu item
+      // (Edit — locale-independent position), then read structural menu keys.
       const assistantName = await page.evaluate(
         () => (window as any).store.getState().assistants.assistants[0]?.name ?? ''
       )
@@ -271,7 +273,19 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
         window.location.hash = '#/'
       })
       await expect(page.locator('#home-page')).toBeVisible({ timeout: 15000 })
-      const row = page.getByText(assistantName, { exact: false }).first()
+      // Unified sidebar: `.assistants-tab` (and its AssistantItem
+      // context-menu rows) mounts only inside the temporary
+      // [data-testid="assistant-switcher"] Popover — the permanently visible
+      // switcher button is a click trigger, not a context-menu row, so
+      // right-clicking its label opens nothing. Open the drawer through the
+      // real switcher entry (same pattern as topic-move-undo.spec.ts), then
+      // right-click the row scoped to the drawer.
+      const switcher = page.getByTestId('assistant-switcher')
+      await expect(switcher).toBeVisible({ timeout: 15000 })
+      await switcher.click()
+      const drawer = page.locator('.assistants-tab')
+      await expect(drawer).toBeVisible({ timeout: 15000 })
+      const row = drawer.getByText(assistantName, { exact: false }).first()
       await expect(row).toBeVisible({ timeout: 15000 })
       await row.click({ button: 'right' })
       const editItem = page.locator('[role="menu"] [role="menuitem"]').first()
@@ -309,6 +323,8 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
       await expect(closeButton).toBeVisible({ timeout: 10000 })
       await closeButton.click()
       await expect(modal).toBeHidden({ timeout: 10000 })
+      await page.keyboard.press('Escape')
+      await expect(drawer).toBeHidden({ timeout: 10000 })
     })
 
     await test.step('inputbar ordering carries no removed keys; knowledge entry retained', async () => {
@@ -324,13 +340,35 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
         expect(tools.hidden, `inputTools.hidden must not contain ${key}`).not.toContain(key)
       }
       expect(tools.visible).toContain('knowledge_base')
-      // Knowledge toolbar entry renders (role button + aria-label contract);
-      // the popover exposes the locale-independent kb-add entry point.
+      // Knowledge toolbar entry renders with its aria-label contract; the
+      // popover exposes the locale-independent kb-add entry point. Locate
+      // through the DnD ToolWrapper's structural `data-key="knowledge_base"`
+      // (same pattern as the url_context step below in this file) rather
+      // than the accessible name: the composer buttons render icon-only
+      // inside Popover/Tooltip trigger wrappers in the accessibility tree,
+      // so a role-name locator matches nothing. The wrapper scope, the
+      // exact-one inner button, its aria-label attribute, and the kb-add
+      // popover entry after a real click keep this positive — absent or
+      // mislabelled knowledge entry fails here instead of passing vaguely,
+      // and the store-ordering absence assertions above stay backed by the
+      // `knowledge_base` presence assertion.
       await page.evaluate(() => {
         window.location.hash = '#/'
       })
       await expect(page.locator('#home-page')).toBeVisible({ timeout: 15000 })
-      const kbButton = page.getByRole('button', { name: /知识库|知識庫|Knowledge/i }).first()
+      // Returning from Settings remounts the composer as a collapsed island
+      // (`#inputbar.is-collapsed`, chrome inert): the knowledge button is
+      // then laid out below the viewport fold at the default 960x600 size
+      // and a direct click is intercepted by the messages container.
+      // Expand through the production-supported real path first.
+      await ensureComposerExpanded(page)
+      const kbWrapper = page.locator('[data-key="knowledge_base"]')
+      await expect(kbWrapper).toHaveCount(1, { timeout: 15000 })
+      const kbButton = kbWrapper.locator('button')
+      await expect(kbButton).toHaveCount(1, { timeout: 15000 })
+      await expect(kbButton).toHaveAttribute('aria-label', /知识库|知識庫|Knowledge Base/i, {
+        timeout: 15000
+      })
       await expect(kbButton).toBeVisible({ timeout: 15000 })
       await kbButton.click()
       await expect(page.getByTestId('kb-add')).toBeVisible({ timeout: 10000 })
@@ -342,7 +380,7 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
   // 2. Legacy persist migration + same-profile ordinary chat authority
   // ---------------------------------------------------------------------------
 
-  test('pre-227 legacy persist migrates to version 229 on same-profile relaunch; same profile still chats', async ({
+  test('pre-227 legacy persist migrates through 226..229 to the current version on same-profile relaunch; same profile still chats', async ({
     electronApp,
     mainWindow,
     mockPort,
@@ -362,7 +400,7 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
         // Legacy schema: mcp/memory/websearch/ocr/preprocess slices + legacy
         // knowledge-base preprocess fields + assistant legacy fields +
         // inputTools legacy ordering keys, pinned to version 225 so the
-        // terminal 226..229 scrubs run on the next launch.
+        // 226..229 scrubs (en route to the current version) run on the next launch.
         // Writer guard (mirrors disposable-seed-zip seedLocalStorageProjection
         // steps 0/3): PAUSE the app's own redux-persist writer and drain any
         // already-scheduled write BEFORE touching the wire — otherwise the live
@@ -567,7 +605,9 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
           { timeout: 60000 }
         )
         // Effectiveness criterion 2 (wire): the persist writer has written back
-        // the migrated state — outer version 229. Poll, never immediate read.
+        // the migrated state at or past version 229 (229 is a required step,
+        // not the endpoint — the current version may be higher). Poll, never
+        // immediate read.
         await rpage.waitForFunction(
           (key: string) => {
             try {
@@ -579,7 +619,7 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
                 typeof persistRaw === 'string'
                   ? (JSON.parse(persistRaw) as Record<string, unknown>).version
                   : (((persistRaw as Record<string, unknown> | null)?.version ?? null) as unknown)
-              return version === 229
+              return typeof version === 'number' && version >= 229
             } catch {
               return false
             }
@@ -588,8 +628,9 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
           { timeout: 60000 }
         )
         // Dual-state evidence (Redux + wire captured together): Redux stripped
-        // AND wire version 229 AND wire stripped jointly prove migrations
-        // 226..229 executed at runtime. No direct persistor reference is
+        // AND wire version at/past 229 AND wire stripped jointly prove
+        // migrations 226..229 executed at runtime (en route to the current
+        // version). No direct persistor reference is
         // available from the spec; the polled Redux/wire states are the existing
         // surfaces.
         const scrub = await rpage.evaluate(() => {
@@ -658,8 +699,12 @@ test.describe('Removed capabilities regression (MCP / websearch / memory / OCR)'
           }
         })
         expect(scrub.rehydrated).toBe(true)
-        expect(scrub.reduxVersion).toBe(229)
-        expect(scrub.version).toBe(229)
+        // 229 is a required historical step, not the rehydrate endpoint: both
+        // surfaces must sit at/past 229 and agree with each other, which pins
+        // the endpoint to the current version without hardcoding each future
+        // latest. The scrub assertions below pin 226/227/229 behaviour exactly.
+        expect(scrub.reduxVersion as number).toBeGreaterThanOrEqual(229)
+        expect(scrub.version).toBe(scrub.reduxVersion)
         expect(scrub.wireHasMcp).toBe(false)
         expect(scrub.wireHasMemory).toBe(false)
         expect(scrub.wireHasWebsearch).toBe(false)
