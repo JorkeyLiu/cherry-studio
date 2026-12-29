@@ -26,17 +26,11 @@ const { dispatchSpy, setDisableImageCompressionSpy, settingsState } = vi.hoisted
     proxyUrl: undefined as string | undefined,
     proxyBypassRules: undefined as string | undefined,
     setLaunch: vi.fn(),
-    setTray: vi.fn(),
     launchOnBoot: false,
-    launchToTray: false,
-    trayOnClose: false,
-    tray: true,
     proxyMode: 'system',
     enableDataCollection: false,
     enableSpellCheck: true,
     disableImageCompression: false,
-    disableHardwareAcceleration: false,
-    setDisableHardwareAcceleration: vi.fn(),
     notificationSettings: { assistant: false, backup: false, knowledge: false }
   }
 }))
@@ -51,6 +45,15 @@ vi.mock('..', () => ({
 }))
 
 vi.mock('../DisplaySettingsGroup', () => ({ default: () => null }))
+vi.mock('../useNativeConfig', () => ({
+  useNativeConfig: () => ({
+    config: { tray: false, trayOnClose: false, launchToTray: false, disableHardwareAcceleration: false },
+    status: 'ready',
+    isPending: false,
+    retry: vi.fn(),
+    update: vi.fn().mockResolvedValue(null)
+  })
+}))
 vi.mock('@renderer/components/Layout', () => ({
   HStack: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>
 }))

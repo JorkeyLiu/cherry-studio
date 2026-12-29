@@ -16,8 +16,14 @@ describe('ConfigManager tray absent-key defaults', () => {
     manager = new ConfigManager()
     const store = (manager as unknown as { store: { get: unknown; set: unknown; has: unknown } }).store
     store.get = vi.fn((key: string, defaultValue?: unknown) => (storeMap.has(key) ? storeMap.get(key) : defaultValue))
-    store.set = vi.fn((key: string, value: unknown) => {
-      storeMap.set(key, value)
+    store.set = vi.fn((keyOrObject: string | Record<string, unknown>, value?: unknown) => {
+      if (typeof keyOrObject === 'object') {
+        for (const [key, entryValue] of Object.entries(keyOrObject)) {
+          storeMap.set(key, entryValue)
+        }
+      } else {
+        storeMap.set(keyOrObject, value)
+      }
     })
     store.has = vi.fn((key: string) => storeMap.has(key))
   })
@@ -35,24 +41,24 @@ describe('ConfigManager tray absent-key defaults', () => {
   })
 
   it('preserves explicit tray true preference', () => {
-    manager.setTray(true)
+    manager.updateNativeConfig({ key: 'tray', value: true })
     expect(manager.getTray()).toBe(true)
   })
 
   it('preserves explicit tray false preference after true', () => {
-    manager.setTray(true)
-    manager.setTray(false)
+    manager.updateNativeConfig({ key: 'tray', value: true })
+    manager.updateNativeConfig({ key: 'tray', value: false })
     expect(manager.getTray()).toBe(false)
   })
 
   it('preserves explicit trayOnClose true preference', () => {
-    manager.setTrayOnClose(true)
+    manager.updateNativeConfig({ key: 'trayOnClose', value: true })
     expect(manager.getTrayOnClose()).toBe(true)
   })
 
   it('preserves explicit trayOnClose false preference after true', () => {
-    manager.setTrayOnClose(true)
-    manager.setTrayOnClose(false)
+    manager.updateNativeConfig({ key: 'trayOnClose', value: true })
+    manager.updateNativeConfig({ key: 'trayOnClose', value: false })
     expect(manager.getTrayOnClose()).toBe(false)
   })
 

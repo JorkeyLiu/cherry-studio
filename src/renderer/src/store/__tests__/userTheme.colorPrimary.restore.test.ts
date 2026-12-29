@@ -138,7 +138,7 @@ describe('retired userTheme.colorPrimary through a real persisted restore', () =
     expect(written.userTheme).toEqual({ userFontFamily: 'Inter', userCodeFontFamily: 'JetBrains Mono' })
     expect(written.fontSize).toBe(15)
     expect(written.theme).toBe('dark')
-    expect(persistedVersion(requirePersistedRaw())).toBe(234)
+    expect(persistedVersion(requirePersistedRaw())).toBe(235)
     expect(mockEnsureOrdinaryTopicOwnership).not.toHaveBeenCalled()
   })
 
@@ -152,7 +152,7 @@ describe('retired userTheme.colorPrimary through a real persisted restore', () =
     expect(store.getState().settings.theme).toBe('light')
     const written = persistedSettings(requirePersistedRaw())
     expect(written.userTheme ?? {}).not.toHaveProperty('colorPrimary')
-    expect(persistedVersion(requirePersistedRaw())).toBe(234)
+    expect(persistedVersion(requirePersistedRaw())).toBe(235)
   })
 
   it('repeated restore of the same pre-retirement payload clears the field every boot', async () => {

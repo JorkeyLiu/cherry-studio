@@ -18,18 +18,14 @@ import store, { useAppDispatch, useAppSelector } from '@renderer/store'
 import type { SendMessageShortcut, SettingsState } from '@renderer/store/settings'
 import {
   setAutoCheckUpdate as _setAutoCheckUpdate,
-  setDisableHardwareAcceleration,
   setEnableDeveloperMode,
   setLaunchOnBoot,
-  setLaunchToTray,
   setSendMessageShortcut as _setSendMessageShortcut,
   setSidebarIcons,
   setTargetLanguage,
   setTestChannel as _setTestChannel,
   setTestPlan as _setTestPlan,
   setTheme,
-  setTray as _setTray,
-  setTrayOnClose,
   setUseSystemTitleBar as _setUseSystemTitleBar,
   setWindowStyle
 } from '@renderer/store/settings'
@@ -46,27 +42,12 @@ export function useSettings() {
       dispatch(_setSendMessageShortcut(shortcut))
     },
 
-    setLaunch(isLaunchOnBoot: boolean | undefined, isLaunchToTray: boolean | undefined = undefined) {
-      if (isLaunchOnBoot !== undefined) {
-        dispatch(setLaunchOnBoot(isLaunchOnBoot))
-        void window.api.setLaunchOnBoot(isLaunchOnBoot)
-      }
-
-      if (isLaunchToTray !== undefined) {
-        dispatch(setLaunchToTray(isLaunchToTray))
-        void window.api.setLaunchToTray(isLaunchToTray)
-      }
-    },
-
-    setTray(isShowTray: boolean | undefined, isTrayOnClose: boolean | undefined = undefined) {
-      if (isShowTray !== undefined) {
-        dispatch(_setTray(isShowTray))
-        void window.api.setTray(isShowTray)
-      }
-      if (isTrayOnClose !== undefined) {
-        dispatch(setTrayOnClose(isTrayOnClose))
-        void window.api.setTrayOnClose(isTrayOnClose)
-      }
+    // OS launch-on-boot only. Tray / launch-to-tray are Main-owned native
+    // config (see useNativeConfig in the settings page); they are never
+    // written from renderer Redux state.
+    setLaunch(isLaunchOnBoot: boolean) {
+      dispatch(setLaunchOnBoot(isLaunchOnBoot))
+      void window.api.setLaunchOnBoot(isLaunchOnBoot)
     },
 
     setAutoCheckUpdate(isAutoUpdate: boolean) {
@@ -101,10 +82,6 @@ export function useSettings() {
     },
     updateSidebarDisabledIcons(icons: SidebarIcon[]) {
       dispatch(setSidebarIcons({ disabled: icons }))
-    },
-    setDisableHardwareAcceleration(disableHardwareAcceleration: boolean) {
-      dispatch(setDisableHardwareAcceleration(disableHardwareAcceleration))
-      void window.api.setDisableHardwareAcceleration(disableHardwareAcceleration)
     },
     setUseSystemTitleBar(useSystemTitleBar: boolean) {
       dispatch(_setUseSystemTitleBar(useSystemTitleBar))

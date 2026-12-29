@@ -17,6 +17,8 @@
 import type { UpgradeChannel } from '@shared/config/constant'
 import { ZOOM_SHORTCUTS } from '@shared/config/constant'
 import { normalizeLanguage } from '@shared/config/languages'
+import type { NativeConfig, NativeConfigKey, NativeConfigUpdate } from '@shared/config/nativeConfig'
+import { nativeConfigKeys } from '@shared/config/nativeConfig'
 import type { LanguageVarious, Shortcut } from '@types'
 import { ThemeMode } from '@types'
 import { app } from 'electron'
@@ -42,6 +44,31 @@ export enum ConfigKeys {
   ClientId = 'clientId',
   GitBashPath = 'gitBashPath',
   GitBashPathSource = 'gitBashPathSource' // 'manual' | 'auto' | null
+}
+
+const NATIVE_CONFIG_KEY_SET: ReadonlySet<string> = new Set(nativeConfigKeys)
+
+/**
+ * Runtime validation for a native-config update crossing IPC. Rejects
+ * non-objects, arrays, missing/extra fields, unknown keys, and non-boolean
+ * values before any persisted state is touched.
+ */
+function parseNativeConfigUpdate(change: unknown): NativeConfigUpdate {
+  if (typeof change !== 'object' || change === null || Array.isArray(change)) {
+    throw new TypeError('Native config update must be an object with key and value')
+  }
+  const record = change as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length !== 2 || !keys.includes('key') || !keys.includes('value')) {
+    throw new TypeError('Native config update must contain exactly key and value')
+  }
+  if (typeof record.key !== 'string' || !NATIVE_CONFIG_KEY_SET.has(record.key)) {
+    throw new TypeError(`Unknown native config key: ${String(record.key)}`)
+  }
+  if (typeof record.value !== 'boolean') {
+    throw new TypeError('Native config value must be a boolean')
+  }
+  return { key: record.key as NativeConfigKey, value: record.value }
 }
 
 export class ConfigManager {
@@ -73,24 +100,12 @@ export class ConfigManager {
     return !!this.get(ConfigKeys.LaunchToTray, false)
   }
 
-  setLaunchToTray(value: boolean) {
-    this.set(ConfigKeys.LaunchToTray, value)
-  }
-
   getTray(): boolean {
     return !!this.get(ConfigKeys.Tray, false)
   }
 
-  setTray(value: boolean) {
-    this.setAndNotify(ConfigKeys.Tray, value)
-  }
-
   getTrayOnClose(): boolean {
     return !!this.get(ConfigKeys.TrayOnClose, false)
-  }
-
-  setTrayOnClose(value: boolean) {
-    this.set(ConfigKeys.TrayOnClose, value)
   }
 
   getZoomFactor(): number {
@@ -172,8 +187,52 @@ export class ConfigManager {
     return this.get<boolean>(ConfigKeys.DisableHardwareAcceleration, false)
   }
 
-  setDisableHardwareAcceleration(value: boolean) {
-    this.set(ConfigKeys.DisableHardwareAcceleration, value)
+  /**
+   * Full native-config snapshot from the persisted Main store. Reads never
+   * write: absent keys fall back to the existing false defaults and stored
+   * combinations are returned exactly as persisted.
+   */
+  getNativeConfig(): NativeConfig {
+    return {
+      tray: this.getTray(),
+      trayOnClose: this.getTrayOnClose(),
+      launchToTray: this.getLaunchToTray(),
+      disableHardwareAcceleration: this.getDisableHardwareAcceleration()
+    }
+  }
+
+  /**
+   * Validated single-key native-config update. Linked tray rules: enabling
+   * either child (trayOnClose / launchToTray) enables tray; disabling tray
+   * clears both children. All changed keys are persisted in one batched
+   * store write; the tray subscription fires only after a successful write
+   * that actually changed tray. Returns the re-read persisted snapshot.
+   * Persistence errors propagate to the caller with no notification.
+   */
+  updateNativeConfig(change: NativeConfigUpdate): NativeConfig {
+    const { key, value } = parseNativeConfigUpdate(change)
+    const current = this.getNativeConfig()
+    const next: NativeConfig = { ...current, [key]: value }
+    if (value && (key === 'trayOnClose' || key === 'launchToTray')) {
+      next.tray = true
+    }
+    if (!value && key === 'tray') {
+      next.trayOnClose = false
+      next.launchToTray = false
+    }
+    const partial: Partial<NativeConfig> = {}
+    for (const nativeKey of nativeConfigKeys) {
+      if (next[nativeKey] !== current[nativeKey]) {
+        partial[nativeKey] = next[nativeKey]
+      }
+    }
+    if (Object.keys(partial).length > 0) {
+      this.store.set(partial)
+    }
+    if ('tray' in partial) {
+      this.notifySubscribers(ConfigKeys.Tray, next.tray)
+    }
+    return this.getNativeConfig()
   }
 
   getUseSystemTitleBar(): boolean {
@@ -208,6 +267,11 @@ export class ConfigManager {
   }
 
   set(key: string, value: unknown, isNotify: boolean = false) {
+    // Native config keys are owned exclusively by the native-config update
+    // boundary above; the generic setter must not bypass its linked rules.
+    if (NATIVE_CONFIG_KEY_SET.has(key) || nativeConfigKeys.some((nativeKey) => key.startsWith(`${nativeKey}.`))) {
+      throw new Error(`Config key "${key}" is managed by the native config boundary`)
+    }
     this.store.set(key, value)
     isNotify && this.notifySubscribers(key, value)
   }

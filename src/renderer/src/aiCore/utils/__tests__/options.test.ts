@@ -55,10 +55,6 @@ vi.mock(import('@renderer/utils/provider'), async (importOriginal) => {
   }
 })
 
-vi.mock('@renderer/store/settings', () => ({
-  default: (state = { settings: {} }) => state
-}))
-
 vi.mock('@renderer/hooks/useSettings', () => ({
   getStoreSetting: vi.fn((key) => {
     if (key === 'openAI') {

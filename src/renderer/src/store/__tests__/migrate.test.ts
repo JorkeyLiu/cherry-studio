@@ -2743,4 +2743,69 @@ describe('store migrations', () => {
       expect(second.settings.userTheme.userFontFamily).toBe('A')
     })
   })
+
+  describe('migration 235: remove Main-owned native-config copies from settings', () => {
+    const legacySettings = () => ({
+      tray: true,
+      trayOnClose: true,
+      launchToTray: true,
+      disableHardwareAcceleration: true,
+      launchOnBoot: true,
+      theme: 'dark',
+      fontSize: 15
+    })
+
+    it('deletes exactly the four legacy copies and preserves every other setting', async () => {
+      const state = { settings: legacySettings(), _persist: { version: 234, rehydrated: false } }
+      const migrated: any = await migrate(state as any, 235)
+      for (const key of ['tray', 'trayOnClose', 'launchToTray', 'disableHardwareAcceleration']) {
+        expect(key in migrated.settings).toBe(false)
+      }
+      expect(migrated.settings.launchOnBoot).toBe(true)
+      expect(migrated.settings.theme).toBe('dark')
+      expect(migrated.settings.fontSize).toBe(15)
+    })
+
+    it('tolerates missing containers and is idempotent', async () => {
+      const noSettings: any = await migrate({ _persist: { version: 234, rehydrated: false } } as any, 235)
+      expect(noSettings).toBeDefined()
+      const first: any = await migrate({ settings: legacySettings(), _persist: { version: 234 } } as any, 235)
+      const second: any = await migrate(
+        { settings: first.settings, _persist: { version: 235, rehydrated: false } } as any,
+        235
+      )
+      expect('tray' in second.settings).toBe(false)
+      expect(second.settings.launchOnBoot).toBe(true)
+    })
+
+    it('runs the historical chain 233 -> 235 (234 then 235, in order)', async () => {
+      const state = {
+        settings: {
+          ...legacySettings(),
+          userTheme: { colorPrimary: '#00b96b', userFontFamily: 'Inter', userCodeFontFamily: 'JetBrains Mono' }
+        },
+        _persist: { version: 233, rehydrated: false }
+      }
+      const migrated: any = await migrate(state as any, 235)
+      expect('colorPrimary' in migrated.settings.userTheme).toBe(false)
+      expect(migrated.settings.userTheme.userFontFamily).toBe('Inter')
+      for (const key of ['tray', 'trayOnClose', 'launchToTray', 'disableHardwareAcceleration']) {
+        expect(key in migrated.settings).toBe(false)
+      }
+      expect(migrated.settings.launchOnBoot).toBe(true)
+    })
+
+    it('starting at 234 does not rerun 234 (colorPrimary survives, only 235 keys drop)', async () => {
+      const state = {
+        settings: {
+          ...legacySettings(),
+          userTheme: { colorPrimary: '#00b96b', userFontFamily: 'Inter' }
+        },
+        _persist: { version: 234, rehydrated: false }
+      }
+      const migrated: any = await migrate(state as any, 235)
+      expect(migrated.settings.userTheme.colorPrimary).toBe('#00b96b')
+      expect('disableHardwareAcceleration' in migrated.settings).toBe(false)
+    })
+  })
 })

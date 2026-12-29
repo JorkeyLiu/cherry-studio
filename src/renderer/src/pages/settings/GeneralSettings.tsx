@@ -26,7 +26,8 @@ import { isValidProxyUrl } from '@renderer/utils'
 import { formatErrorMessage } from '@renderer/utils/error'
 import { defaultByPassRules, defaultLanguage } from '@shared/config/constant'
 import { normalizeLanguage } from '@shared/config/languages'
-import { Flex, Input, Switch, Tooltip } from 'antd'
+import type { NativeConfig, NativeConfigKey } from '@shared/config/nativeConfig'
+import { Button, Flex, Input, Switch, Tooltip } from 'antd'
 import type { FC } from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,6 +35,7 @@ import { useSelector } from 'react-redux'
 
 import { SettingContainer, SettingDivider, SettingGroup, SettingRow, SettingRowTitle, SettingTitle } from '.'
 import DisplaySettingsGroup from './DisplaySettingsGroup'
+import { useNativeConfig } from './useNativeConfig'
 
 type SpellCheckOption = { readonly value: string; readonly label: string; readonly flag: string }
 
@@ -58,54 +60,59 @@ const GeneralSettings: FC = () => {
     proxyUrl: storeProxyUrl,
     proxyBypassRules: storeProxyBypassRules,
     setLaunch,
-    setTray,
     launchOnBoot,
-    launchToTray,
-    trayOnClose,
-    tray,
     proxyMode: storeProxyMode,
     enableDataCollection,
     enableSpellCheck,
-    disableImageCompression,
-    disableHardwareAcceleration,
-    setDisableHardwareAcceleration
+    disableImageCompression
   } = useSettings()
   const [proxyUrl, setProxyUrl] = useState<string | undefined>(storeProxyUrl)
   const [proxyBypassRules, setProxyBypassRules] = useState<string | undefined>(storeProxyBypassRules)
   const { theme } = useTheme()
   const { enableDeveloperMode, setEnableDeveloperMode } = useEnableDeveloperMode()
   const { setTimeoutTimer } = useTimer()
-
-  const updateTray = (isShowTray: boolean) => {
-    setTray(isShowTray)
-    //only set tray on close/launch to tray when tray is enabled
-    if (!isShowTray) {
-      updateTrayOnClose(false)
-      updateLaunchToTray(false)
-    }
-  }
-
-  const updateTrayOnClose = (isTrayOnClose: boolean) => {
-    setTray(undefined, isTrayOnClose)
-    //in case tray is not enabled, enable it
-    if (isTrayOnClose && !tray) {
-      updateTray(true)
-    }
-  }
+  const {
+    config: nativeConfig,
+    status: nativeConfigStatus,
+    isPending: isNativeConfigPending,
+    retry: retryNativeConfig,
+    update: updateNativeConfig
+  } = useNativeConfig()
 
   const updateLaunchOnBoot = (isLaunchOnBoot: boolean) => {
     setLaunch(isLaunchOnBoot)
   }
 
-  const updateLaunchToTray = (isLaunchToTray: boolean) => {
-    setLaunch(undefined, isLaunchToTray)
-    if (isLaunchToTray && !tray) {
-      updateTray(true)
+  const dispatch = useAppDispatch()
+  const { t } = useTranslation()
+
+  // Tray / launch-to-tray / hardware-acceleration are Main-owned native
+  // config: writes go through the narrow projection hook and the UI only
+  // reflects the confirmed snapshot Main returns (Main owns the linkages,
+  // e.g. enabling a child enables tray, disabling tray clears both children).
+  const updateNativeConfigValue = async (key: NativeConfigKey, value: boolean) => {
+    try {
+      await updateNativeConfig(key, value)
+    } catch (error) {
+      window.toast.error(formatErrorMessage(error))
     }
   }
 
-  const dispatch = useAppDispatch()
-  const { t } = useTranslation()
+  const renderNativeConfigSwitch = (key: NativeConfigKey, onChange: (checked: boolean) => void) => (
+    <Flex align="center" gap={8}>
+      <Switch
+        checked={nativeConfig?.[key] ?? false}
+        loading={nativeConfigStatus === 'loading' || isNativeConfigPending}
+        disabled={!nativeConfig || nativeConfigStatus !== 'ready' || isNativeConfigPending}
+        onChange={onChange}
+      />
+      {nativeConfigStatus === 'error' && (
+        <Button size="small" disabled={isNativeConfigPending} onClick={retryNativeConfig}>
+          {t('common.retry')}
+        </Button>
+      )}
+    </Flex>
+  )
 
   const onSelectLanguage = async (value: LanguageVarious) => {
     // Language switch changes language/i18n UI state only. It never
@@ -170,15 +177,18 @@ const GeneralSettings: FC = () => {
       okText: t('common.confirm'),
       cancelText: t('common.cancel'),
       centered: true,
-      onOk() {
+      async onOk() {
+        let confirmed: NativeConfig | null
         try {
-          setDisableHardwareAcceleration(checked)
+          confirmed = await updateNativeConfig('disableHardwareAcceleration', checked)
         } catch (error) {
           window.toast.error(formatErrorMessage(error))
           return
         }
 
-        // 重启应用
+        if (!confirmed) return
+
+        // 重启应用 (only after the Main-confirmed write succeeded)
         setTimeoutTimer(
           'handleHardwareAccelerationChange',
           () => {
@@ -299,7 +309,7 @@ const GeneralSettings: FC = () => {
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle>{t('settings.hardware_acceleration.title')}</SettingRowTitle>
-          <Switch checked={disableHardwareAcceleration} onChange={handleHardwareAccelerationChange} />
+          {renderNativeConfigSwitch('disableHardwareAcceleration', handleHardwareAccelerationChange)}
         </SettingRow>
       </SettingGroup>
       <DisplaySettingsGroup />
@@ -336,7 +346,9 @@ const GeneralSettings: FC = () => {
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle>{t('settings.launch.totray')}</SettingRowTitle>
-          <Switch checked={launchToTray} onChange={(checked) => updateLaunchToTray(checked)} />
+          {renderNativeConfigSwitch('launchToTray', (checked) => {
+            void updateNativeConfigValue('launchToTray', checked)
+          })}
         </SettingRow>
       </SettingGroup>
       <SettingGroup theme={theme}>
@@ -344,12 +356,16 @@ const GeneralSettings: FC = () => {
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle>{t('settings.tray.show')}</SettingRowTitle>
-          <Switch checked={tray} onChange={(checked) => updateTray(checked)} />
+          {renderNativeConfigSwitch('tray', (checked) => {
+            void updateNativeConfigValue('tray', checked)
+          })}
         </SettingRow>
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle>{t('settings.tray.onclose')}</SettingRowTitle>
-          <Switch checked={trayOnClose} onChange={(checked) => updateTrayOnClose(checked)} />
+          {renderNativeConfigSwitch('trayOnClose', (checked) => {
+            void updateNativeConfigValue('trayOnClose', checked)
+          })}
         </SettingRow>
       </SettingGroup>
       <SettingGroup theme={theme}>

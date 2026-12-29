@@ -79,6 +79,7 @@ import type {
 } from '@shared/chatDb'
 import type { GitBashPathInfo, UpgradeChannel } from '@shared/config/constant'
 import type { LogLevel, LogSourceWithContext } from '@shared/config/logger'
+import type { NativeConfig, NativeConfigUpdate } from '@shared/config/nativeConfig'
 import type { FileChangeEvent, WebviewKeyEvent } from '@shared/config/types'
 import type { ExternalAppInfo } from '@shared/externalApp/types'
 import type { FileUploadOptions } from '@shared/fileUpload'
@@ -142,9 +143,6 @@ const api = {
   setEnableSpellCheck: (isEnable: boolean) => ipcRenderer.invoke(IpcChannel.App_SetEnableSpellCheck, isEnable),
   setSpellCheckLanguages: (languages: string[]) => ipcRenderer.invoke(IpcChannel.App_SetSpellCheckLanguages, languages),
   setLaunchOnBoot: (isActive: boolean) => ipcRenderer.invoke(IpcChannel.App_SetLaunchOnBoot, isActive),
-  setLaunchToTray: (isActive: boolean) => ipcRenderer.invoke(IpcChannel.App_SetLaunchToTray, isActive),
-  setTray: (isActive: boolean) => ipcRenderer.invoke(IpcChannel.App_SetTray, isActive),
-  setTrayOnClose: (isActive: boolean) => ipcRenderer.invoke(IpcChannel.App_SetTrayOnClose, isActive),
   setTestPlan: (isActive: boolean) => ipcRenderer.invoke(IpcChannel.App_SetTestPlan, isActive),
   setTestChannel: (channel: UpgradeChannel) => ipcRenderer.invoke(IpcChannel.App_SetTestChannel, channel),
   setTheme: (theme: ThemeMode) => ipcRenderer.invoke(IpcChannel.App_SetTheme, theme),
@@ -385,6 +383,11 @@ const api = {
     retrieve: (provider: Provider, fileId: string): Promise<FileUploadResponse> =>
       ipcRenderer.invoke(IpcChannel.FileService_Retrieve, provider, fileId)
   },
+  nativeConfig: {
+    get: (): Promise<NativeConfig> => ipcRenderer.invoke(IpcChannel.NativeConfig_Get),
+    update: (change: NativeConfigUpdate): Promise<NativeConfig> =>
+      ipcRenderer.invoke(IpcChannel.NativeConfig_Update, change)
+  },
   config: {
     set: (key: string, value: any, isNotify: boolean = false) =>
       ipcRenderer.invoke(IpcChannel.Config_Set, key, value, isNotify),
@@ -452,8 +455,6 @@ const api = {
     }
   },
   quoteToMainWindow: (text: string) => ipcRenderer.invoke(IpcChannel.App_QuoteToMain, text),
-  setDisableHardwareAcceleration: (isDisable: boolean) =>
-    ipcRenderer.invoke(IpcChannel.App_SetDisableHardwareAcceleration, isDisable),
   setUseSystemTitleBar: (isActive: boolean) => ipcRenderer.invoke(IpcChannel.App_SetUseSystemTitleBar, isActive),
   trace: {
     saveData: (topicId: string) => ipcRenderer.invoke(IpcChannel.TRACE_SAVE_DATA, topicId),

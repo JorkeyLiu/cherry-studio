@@ -5004,6 +5004,27 @@ const migrateConfig = {
       logger.error('migrate 234 error', error as Error)
       return state
     }
+  },
+  '235': (state: any) => {
+    try {
+      // Tray / launch-to-tray / hardware-acceleration preferences are now
+      // Main-owned native config; the renderer settings copies are removed.
+      // Legacy values are dropped, never sent to Main (the current device's
+      // Main values win), and every remaining setting is preserved untouched.
+      // Idempotent and tolerant of missing containers.
+      const settings = state?.settings
+      if (settings && typeof settings === 'object') {
+        delete settings.tray
+        delete settings.trayOnClose
+        delete settings.launchToTray
+        delete settings.disableHardwareAcceleration
+      }
+      logger.info('migrate 235 success')
+      return state
+    } catch (error) {
+      logger.error('migrate 235 error', error as Error)
+      return state
+    }
   }
 }
 

@@ -11,9 +11,6 @@ export enum IpcChannel {
   App_Quit = 'app:quit',
   App_Info = 'app:info',
   App_Proxy = 'app:proxy',
-  App_SetLaunchToTray = 'app:set-launch-to-tray',
-  App_SetTray = 'app:set-tray',
-  App_SetTrayOnClose = 'app:set-tray-on-close',
   App_SetTheme = 'app:set-theme',
   App_SetAutoUpdate = 'app:set-auto-update',
   App_SetTestPlan = 'app:set-test-plan',
@@ -49,7 +46,6 @@ export enum IpcChannel {
   App_MacRequestProcessTrust = 'app:mac-request-process-trust',
 
   App_QuoteToMain = 'app:quote-to-main',
-  App_SetDisableHardwareAcceleration = 'app:set-disable-hardware-acceleration',
   App_SetUseSystemTitleBar = 'app:set-use-system-title-bar',
 
   Notification_Send = 'notification:send',
@@ -69,6 +65,10 @@ export enum IpcChannel {
 
   Config_Set = 'config:set',
   Config_Get = 'config:get',
+
+  // Native device config — Main-owned snapshot + single-key update.
+  NativeConfig_Get = 'native-config:get',
+  NativeConfig_Update = 'native-config:update',
 
   // Python — generic script execution channel (independent of removed MCP/DXT runtime).
   Python_Execute = 'python:execute',

@@ -19,6 +19,7 @@ import { handleZoomFactor } from '@main/utils/zoom'
 import type { SpanEntity, TokenUsage } from '@mcp-trace/trace-core'
 import type { UpgradeChannel } from '@shared/config/constant'
 import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH } from '@shared/config/constant'
+import type { NativeConfigUpdate } from '@shared/config/nativeConfig'
 import { IpcChannel } from '@shared/IpcChannel'
 import { getCanonicalLabs } from '@shared/modelMetadata'
 import { extractPdfText } from '@shared/utils/pdf'
@@ -209,20 +210,12 @@ export async function registerIpc(mainWindow: BrowserWindow, app: Electron.App) 
     await appService.setAppLaunchOnBoot(isLaunchOnBoot)
   })
 
-  // launch to tray
-  ipcMain.handle(IpcChannel.App_SetLaunchToTray, (_, isActive: boolean) => {
-    configManager.setLaunchToTray(isActive)
-  })
-
-  // tray
-  ipcMain.handle(IpcChannel.App_SetTray, (_, isActive: boolean) => {
-    configManager.setTray(isActive)
-  })
-
-  // to tray on close
-  ipcMain.handle(IpcChannel.App_SetTrayOnClose, (_, isActive: boolean) => {
-    configManager.setTrayOnClose(isActive)
-  })
+  // native device config: validated single-key updates; both handlers
+  // return the full confirmed Main snapshot.
+  ipcMain.handle(IpcChannel.NativeConfig_Get, () => configManager.getNativeConfig())
+  ipcMain.handle(IpcChannel.NativeConfig_Update, (_, change: NativeConfigUpdate) =>
+    configManager.updateNativeConfig(change)
+  )
 
   // auto update
   ipcMain.handle(IpcChannel.App_SetAutoUpdate, (_, isActive: boolean) => {
@@ -800,9 +793,6 @@ export async function registerIpc(mainWindow: BrowserWindow, app: Electron.App) 
 
   ipcMain.handle(IpcChannel.App_QuoteToMain, (_, text: string) => windowService.quoteToMainWindow(text))
 
-  ipcMain.handle(IpcChannel.App_SetDisableHardwareAcceleration, (_, isDisable: boolean) => {
-    configManager.setDisableHardwareAcceleration(isDisable)
-  })
   ipcMain.handle(IpcChannel.App_SetUseSystemTitleBar, (_, isActive: boolean) => {
     configManager.setUseSystemTitleBar(isActive)
   })

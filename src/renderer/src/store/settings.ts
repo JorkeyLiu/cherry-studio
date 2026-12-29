@@ -37,6 +37,7 @@ import type {
 } from '@renderer/types/aiCoreTypes'
 import { API_SERVER_DEFAULTS, UpgradeChannel } from '@shared/config/constant'
 import { normalizeLanguage } from '@shared/config/languages'
+import { createTransform } from 'redux-persist'
 import { v4 as uuid } from 'uuid'
 
 export type SendMessageShortcut = 'Enter' | 'Shift+Enter' | 'Ctrl+Enter' | 'Command+Enter' | 'Alt+Enter'
@@ -139,9 +140,6 @@ export interface SettingsState {
   showPrompt: boolean
   showMessageDivider: boolean
   launchOnBoot: boolean
-  launchToTray: boolean
-  trayOnClose: boolean
-  tray: boolean
   theme: ThemeMode
   userTheme: UserTheme
   windowStyle: 'transparent' | 'opaque'
@@ -264,8 +262,6 @@ export interface SettingsState {
    * switch was inverted.
    */
   disableImageCompression: boolean
-  // 硬件加速设置
-  disableHardwareAcceleration: boolean
   // 使用系统标题栏 (仅Linux)
   useSystemTitleBar: boolean
   // OpenAI
@@ -311,6 +307,36 @@ export interface SettingsState {
   topicListWidth: number
 }
 
+/**
+ * Legacy Main-owned native-config copies (`tray`, `trayOnClose`,
+ * `launchToTray`, `disableHardwareAcceleration`) are stripped on both persist
+ * and rehydrate, so a same-version or future-version payload that still
+ * carries them cannot resurrect the removed renderer fields. The versioned
+ * migration handles the normal upgrade path; this transform is the
+ * belt-and-braces sanitize for payloads that bypass migration.
+ */
+const LEGACY_NATIVE_CONFIG_SETTINGS_KEYS = [
+  'tray',
+  'trayOnClose',
+  'launchToTray',
+  'disableHardwareAcceleration'
+] as const
+
+function stripLegacyNativeConfigKeys(settings: SettingsState): SettingsState {
+  if (!settings || typeof settings !== 'object') return settings
+  const next = { ...settings }
+  for (const key of LEGACY_NATIVE_CONFIG_SETTINGS_KEYS) {
+    Reflect.deleteProperty(next, key)
+  }
+  return next
+}
+
+export const settingsPersistTransform = createTransform<SettingsState, SettingsState>(
+  (inboundState) => stripLegacyNativeConfigKeys(inboundState),
+  (outboundState) => stripLegacyNativeConfigKeys(outboundState),
+  { whitelist: ['settings'] }
+)
+
 export const initialState: SettingsState = {
   showAssistants: true,
   showTopics: true,
@@ -329,9 +355,6 @@ export const initialState: SettingsState = {
   showPrompt: true,
   showMessageDivider: true,
   launchOnBoot: false,
-  launchToTray: false,
-  trayOnClose: false,
-  tray: false,
   theme: ThemeMode.system,
   userTheme: {
     userFontFamily: '',
@@ -405,8 +428,6 @@ export const initialState: SettingsState = {
   // 消息操作确认设置
   confirmDeleteMessage: true,
   confirmRegenerateMessage: true,
-  // 硬件加速设置
-  disableHardwareAcceleration: false,
   // 使用系统标题栏 (仅Linux)
   useSystemTitleBar: false,
   // OpenAI
@@ -525,15 +546,6 @@ const settingsSlice = createSlice({
     },
     setLaunchOnBoot: (state, action: PayloadAction<boolean>) => {
       state.launchOnBoot = action.payload
-    },
-    setLaunchToTray: (state, action: PayloadAction<boolean>) => {
-      state.launchToTray = action.payload
-    },
-    setTray: (state, action: PayloadAction<boolean>) => {
-      state.tray = action.payload
-    },
-    setTrayOnClose: (state, action: PayloadAction<boolean>) => {
-      state.trayOnClose = action.payload
     },
     setTheme: (state, action: PayloadAction<ThemeMode>) => {
       state.theme = action.payload
@@ -677,9 +689,6 @@ const settingsSlice = createSlice({
     setConfirmRegenerateMessage: (state, action: PayloadAction<boolean>) => {
       state.confirmRegenerateMessage = action.payload
     },
-    setDisableHardwareAcceleration: (state, action: PayloadAction<boolean>) => {
-      state.disableHardwareAcceleration = action.payload
-    },
     setUseSystemTitleBar: (state, action: PayloadAction<boolean>) => {
       state.useSystemTitleBar = action.payload
     },
@@ -774,9 +783,6 @@ export const {
   setShowPrompt,
   setShowMessageDivider,
   setLaunchOnBoot,
-  setLaunchToTray,
-  setTrayOnClose,
-  setTray,
   setTheme,
   setFontSize,
   setWindowStyle,
@@ -821,7 +827,6 @@ export const {
   setDisableImageCompression,
   setConfirmDeleteMessage,
   setConfirmRegenerateMessage,
-  setDisableHardwareAcceleration,
   setUseSystemTitleBar,
   setOpenAISummaryText,
   setOpenAIVerbosity,

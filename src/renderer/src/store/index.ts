@@ -66,7 +66,7 @@ import residentRegistryReducer, {
   shouldDiscardSegmentCatalogPublish
 } from './residentRegistry'
 import runtime from './runtime'
-import settings from './settings'
+import settings, { settingsPersistTransform } from './settings'
 import shortcuts from './shortcuts'
 import tabs from './tabs'
 import topicActivity from './topicActivity'
@@ -559,8 +559,8 @@ const persistedReducer = persistReducer<RootState>(
   {
     key: 'cherry-studio',
     storage,
-    version: 234,
-    transforms: [topicBranchPersistTransform],
+    version: 235,
+    transforms: [topicBranchPersistTransform, settingsPersistTransform],
     blacklist: [
       'runtime',
       'messages',
