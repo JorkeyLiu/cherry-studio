@@ -60,7 +60,7 @@ Node.js backend services. Key services:
 | `LoggerService` | Winston-based structured logging (daily rotate) |
 | `BackupManager` | Data backup/restore (WebDAV, S3, Nutstore) |
 | `ChatDbService` | SQLite chat database (`Data/chat.db`) connection lifecycle, schema migrations, integrity checks, and maintenance coordination — see `src/main/services/chatDb/` |
-| `ChatDbAggregateService` | Command-oriented typed access to the chat database (topics, messages, blocks, topic_segments, file references); the `ChatDb_*` IPC channels map 1:1 onto its capabilities |
+| `ChatDbAggregateService` | Command-oriented typed access to the chat database (topics, messages, blocks, topic_segments, file references); the `ChatDb_*` IPC channels map 1:1 onto its capabilities. Also owns resend-attempt authority: Main-accepted latest execution per message wins (connection-scoped TEMP authority tables, no persistent migration); superseded executions lose write/display rights without error |
 | `ApiServerService` | Express HTTP API server (Swagger docs at `/api-docs`) |
 | `AppUpdater` | electron-updater auto-update (frozen; see the Application Identity ADR) |
 | `ShortcutService` | Global keyboard shortcuts |
