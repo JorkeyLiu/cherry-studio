@@ -827,3 +827,8 @@
 - 本阶段未做：UI runtime 观察与 E2E。改动不改变可见交互，state 级（root reducer + slice + 服务）测试已能覆盖本轮 claim，故不新增 durable E2E 资产；无墙钟性能量化，只有算法扫描 count。既有 E2E 环境残余（§77 记录的基线失败）不在本轮范围。
 - 状态：12 个文件 + 本节以 signed-off（`--signoff`）conventional commit 记录在 feature branch，并以 `--no-ff --signoff` 合入本地 `jorkey/integration`；**未 push**，未改写历史；其他 worktree 与用户修改未触碰。
 - 集成组合验证补充（与 `jorkey/integration` 的 `5034ae4d62` 合并后的最终组合态，pinned Node 24.11.1 / pnpm 10.27.0）：`pnpm test:renderer --no-file-parallelism` **exit 0**，`772` files / `9287` tests（含新增 inputbar 9 例与本节 `routeRebaseCleanup.test.ts:63` 的最终形态）；`pnpm build` exit 0（其内 5 项 typecheck 全 exit 0）；组合代码与 feature commit 的 13 个路径逐文件 blob 一致，输入框侧 4 个路径保持 `5034ae4d62` 原样。本轮**未测**墙钟性能，未跑 E2E。
+
+## 79. 移除 Redux Action 跨窗口同步链：catalog 仅由同 dispatch 本地 joint 安装（已实现，本地未提交）
+- 状态更新（不改写 §55/§56 历史原文）：§55 与 §56 记载的“joint 发布后二次 `replaceSegmentsForTopic` 跟发 / 广播到其它窗口”机制已删除。当前仅 joint 同 dispatch 本地安装：`loadTopicMessagesThunk` 的一次 `publishResidentComplete` 在本地窗口原子安装 messages/messageBlocks/topicSegments/residentRegistry（含 route capability），不再有第二次 segment dispatch、不再经 Main/preload 向其它窗口广播 Redux action；跨窗口 action 同步生产链（Main 服务、preload 对象、shared 通道、renderer 服务/中间件）整体删除。
+- 保留的本地语义不变：joint 单次 dispatch 原子安装、generation/route/deletion 整份拒绝、未配对 segment 结构变更使 resident 失效、metadata-only 豁免、segment-only preserving publication；删除后 paired catalog 安装仍为本地路径（`publishDeleteAuthorityCatalog`，在移除消息后安装权威 catalog 并保全 residency，签名无当前 generation/window 快照，不收敛到 segment-catalog publish）。
+- multi-device-sync（设备间同步）为未合并的独立工作，未随本节上线；基线中不存在的 `packages/shared/sync/*` 不在此声明为已交付能力。

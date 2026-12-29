@@ -1,7 +1,7 @@
 /**
- * Joint-publish dedup: identical segment follow-up / window completeness are not
- * committed twice; differing catalogs still apply locally without invalidating
- * the originating residency. Real store modules, no mocks.
+ * Paired delete-ack dedup: an identical catalog receive / window completeness
+ * is not committed twice; a differing paired catalog still applies locally
+ * without invalidating residency. Real store modules, no mocks.
  */
 import { configureStore } from '@reduxjs/toolkit'
 import { rootReducer } from '@renderer/store'
@@ -30,8 +30,8 @@ function makeWindowResponse(topicId: string, ids: string[]) {
   } as any
 }
 
-describe('joint publish dedup', () => {
-  it('identical follow-up keeps state reference; differing catalog applies', () => {
+describe('paired catalog dedup', () => {
+  it('identical paired catalog keeps state reference; differing paired catalog applies', () => {
     const store = configureStore({ reducer: rootReducer })
     const topicId = 't-dedup'
     store.dispatch(bumpGeneration(topicId))
@@ -61,7 +61,7 @@ describe('joint publish dedup', () => {
     const beforeIdsRef = (beforeState as any).topicSegments.segmentsByTopic[topicId]
     store.dispatch({
       ...replaceSegmentsForTopic({ topicId, segments: [{ ...seg }] }),
-      meta: { isJointFollowUp: true }
+      meta: { isDeletePairedFollowUp: true }
     } as any)
     const afterIdentical = store.getState()
     expect(afterIdentical).toBe(beforeState)
@@ -74,7 +74,7 @@ describe('joint publish dedup', () => {
     const seg2 = { ...seg, id: 'seg-2', messageIds: ['m-1'] }
     store.dispatch({
       ...replaceSegmentsForTopic({ topicId, segments: [seg, seg2] }),
-      meta: { isJointFollowUp: true }
+      meta: { isDeletePairedFollowUp: true }
     } as any)
     const afterDiff = store.getState() as any
     expect(afterDiff.topicSegments.segmentsByTopic[topicId]).toEqual(['seg-1', 'seg-2'])

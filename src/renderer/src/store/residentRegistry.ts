@@ -26,7 +26,7 @@ import type { FetchMessagesWindowResponse } from '@shared/chatDb'
  * about a projection whose oldest row is not A. Consumers apply each flag
  * through the viewport's edge-scoping gate, so a retained record can never
  * claim a page the read did not declare.
- * Non-persistent and never StoreSync'ed (resident-registry slice contract): a
+ * Non-persistent, renderer-local only (resident-registry slice contract): a
  * projection record that is discardable and rebuildable, never a second
  * authority.
  */
@@ -170,8 +170,8 @@ const writeWindowBoundary = (
  * (PROJ-10/I-5) plus applicability-generation and resident-window provenance.
  * Route-neutral catalog vs route-local window: the catalog list is neutral;
  * `messageIds` protects the current loaded window (null = no resident window
- * to protect, never re-residents). Raw unpaired/fromSync structural actions
- * keep invalidating; never spoof isJointFollowUp/isDeletePairedFollowUp here.
+ * to protect, never re-residents). Raw unpaired structural actions keep
+ * invalidating; never spoof isDeletePairedFollowUp here.
  */
 export const SEGMENT_CATALOG_PUBLISH_COMPLETE = 'resident/segmentCatalogPublishComplete'
 
@@ -358,7 +358,7 @@ export const RETENTION_EVICT_MANY = 'retention/evictTopics'
  *
  * `retentionEvictMany` is the batched form of the same action: one dispatch
  * for a whole victim set, with the per-topic generation/window/entry semantics
- * identical to `retentionEvict` (below). Never StoreSync'ed, renderer-local.
+ * identical to `retentionEvict` (below). Renderer-local only.
  */
 export const retentionEvict = createAction<string>(RETENTION_EVICT)
 export const retentionEvictMany = createAction<string[]>(RETENTION_EVICT_MANY)

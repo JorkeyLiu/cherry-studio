@@ -13,8 +13,8 @@ const nowISO = (): string => new Date().toISOString()
 /**
  * Per-topic activity clock — the sole `updatedAt` authority.
  *
- * The timestamp is generated once in `prepare`, so the broadcast StoreSync
- * action carries the same value to every window (no per-window clock skew).
+ * The timestamp is generated once in `prepare`, so one dispatch carries
+ * the same value to every reducer in this window (no per-reducer clock skew).
  * Callers keep the `{ topicId }` call shape; `updatedAt` is filled here.
  */
 const topicActivitySlice = createSlice({

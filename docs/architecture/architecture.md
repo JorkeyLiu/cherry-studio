@@ -58,7 +58,6 @@ Node.js backend services. Key services:
 | `KnowledgeService` | RAG / knowledge base (via `@cherrystudio/embedjs`) |
 | `AnthropicService` | Anthropic API integration |
 | `LoggerService` | Winston-based structured logging (daily rotate) |
-| `StoreSyncService` | Syncs Redux state to/from main process |
 | `BackupManager` | Data backup/restore (WebDAV, S3, Nutstore) |
 | `ChatDbService` | SQLite chat database (`Data/chat.db`) connection lifecycle, schema migrations, integrity checks, and maintenance coordination — see `src/main/services/chatDb/` |
 | `ChatDbAggregateService` | Command-oriented typed access to the chat database (topics, messages, blocks, topic_segments, file references); the `ChatDb_*` IPC channels map 1:1 onto its capabilities |
@@ -87,7 +86,7 @@ workers/         # Web Workers
 windows/         # Multi-window entry points (mini, trace viewer)
 ```
 
-Route loading (implemented 2026-08-30, renderer-only; task-dialog overlay since chat-only base; settings-only Activity keep-alive pilot added later): `HomePage` eager and always mounted and visible; `FilesPage`/`KnowledgePage`/`SettingsPage` lazy-loaded as separate production chunks via `React.lazy`/`Suspense` and rendered inside a centered in-app modal task dialog (`TaskDialog`) above the visible chat base — never as full-page routes, and the chat base is never hidden or unmounted. The pilot keeps the Settings overlay resident behind a host `Activity` (state/DOM survive hidden periods, effects stop); Files/Knowledge retain the route-mounted dialog's destroy-on-hide semantics. Tagged chunk-load failures show explicit retry/Home recovery inside the dialog, untagged render errors bubble to the global boundary — no Main/preload/shared IPC/SQLite/Dexie/StoreSync/identity/sync governance crossing. Dialog close navigates explicitly to `/`; legacy `/launchpad` entries redirect to `/`; the notebook page and its nav entries are removed (storage/migration compatibility preserved).
+Route loading (implemented 2026-08-30, renderer-only; task-dialog overlay since chat-only base; settings-only Activity keep-alive pilot added later): `HomePage` eager and always mounted and visible; `FilesPage`/`KnowledgePage`/`SettingsPage` lazy-loaded as separate production chunks via `React.lazy`/`Suspense` and rendered inside a centered in-app modal task dialog (`TaskDialog`) above the visible chat base — never as full-page routes, and the chat base is never hidden or unmounted. The pilot keeps the Settings overlay resident behind a host `Activity` (state/DOM survive hidden periods, effects stop); Files/Knowledge retain the route-mounted dialog's destroy-on-hide semantics. Tagged chunk-load failures show explicit retry/Home recovery inside the dialog, untagged render errors bubble to the global boundary — no Main/preload/shared IPC/SQLite/Dexie/identity/sync governance crossing. Dialog close navigates explicitly to `/`; legacy `/launchpad` entries redirect to `/`; the notebook page and its nav entries are removed (storage/migration compatibility preserved).
 
 ### Keyboard and focus policy
 
@@ -101,7 +100,7 @@ Concurrent layout (same surface = same slot): when several participants animate 
 
 ## Redux Store (`src/renderer/src/store/`)
 
-Slices (redux-persist enabled; `residentRegistry` is non-persisted and excluded from StoreSync — see below):
+Slices (redux-persist enabled; `residentRegistry` is non-persisted — see below):
 
 | Slice | State |
 |---|---|

@@ -63,7 +63,6 @@ import {
   saveSpans,
   tokenUsage
 } from './services/SpanCacheService'
-import storeSyncService from './services/StoreSyncService'
 import { themeService } from './services/ThemeService'
 import { setOpenLinkExternal } from './services/WebviewService'
 import { windowService } from './services/WindowService'
@@ -776,9 +775,6 @@ export async function registerIpc(mainWindow: BrowserWindow, app: Electron.App) 
     const { saveWebviewAsHTML } = await import('./services/WebviewService')
     return await saveWebviewAsHTML(webviewId)
   })
-
-  // store sync
-  storeSyncService.registerIpcHandler()
 
   // ChatDB — 23 command-oriented IPC handlers for SQLite message persistence
   registerChatDbIpc()

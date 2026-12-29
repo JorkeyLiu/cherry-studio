@@ -11,8 +11,7 @@
  * - absent/invalid/empty -> `bumpAndInvalidateAll` (deliberate global fallback)
  *
  * Reducer payload semantics are untouched (reducers ignore `meta`).
- * Ownership metadata merges with (never replaces) existing `meta`
- * (e.g. `fromSync`), so StoreSync propagation keeps both.
+ * Ownership metadata merges with (never replaces) existing `meta`.
  *
  * This contract lives in its own module — separate from the messageBlocks
  * slice — so production code can import the helper without going through the
@@ -126,7 +125,7 @@ export function getClosureTopicIds(action: unknown): string[] | null {
 
 /**
  * Attach the explicit read-only hydration marker to an action.
- * Preserves existing `meta` (including closureTopicIds/fromSync).
+ * Preserves existing `meta` (including closureTopicIds).
  * Tolerates a missing action the same way `withClosureTopics` does.
  */
 export function markClosureReadOnly<T>(action: T): T {

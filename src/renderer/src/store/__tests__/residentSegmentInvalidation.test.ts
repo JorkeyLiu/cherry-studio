@@ -1,15 +1,18 @@
 /**
- * LOCK-302 receiving-window and local structural mutation regression
+ * Local structural mutation regression for resident lifecycle invalidation.
  *
  * Verifies:
- *  - Inbound StoreSync `topicSegments/replaceSegmentsForTopic` (meta.fromSync) invalidates
- *    only the affected topic's resident claim and advances generation, leaving unrelated
- *    resident topics untouched.
+ *  - An unpaired local `topicSegments/replaceSegmentsForTopic` invalidates
+ *    only the affected topic's resident claim and advances generation,
+ *    leaving unrelated resident topics untouched.
  *  - Every unpaired local structural segment mutation family invalidates the
- *    originating window's resident claim via centralized rootReducer, not only
- *    via hooks/thunks. Metadata-only updateSegment is exempt.
- *  - Local joint follow-up `replaceSegmentsForTopic` with meta.isJointFollowUp does NOT
- *    invalidate originating, while inbound copy (fromSync) still does.
+ *    originating resident claim via centralized rootReducer, not only via
+ *    hooks/thunks. Metadata-only updateSegment is exempt.
+ *  - The paired delete acknowledgment
+ *    (`meta.isDeletePairedFollowUp:true` on replaceSegmentsForTopic) is the
+ *    only local publish-style exemption: it installs the complete catalog
+ *    while preserving residency, and an identical catalog is a
+ *    state-identity no-op.
  */
 import { configureStore } from '@reduxjs/toolkit'
 import { getPhase4BoundScalars, getPhase4Snapshot } from '@renderer/services/phase4Observability'
@@ -109,7 +112,7 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     return gen
   }
 
-  it('inbound StoreSync replaceSegmentsForTopic invalidates only affected resident and advances generation', () => {
+  it('unpaired replaceSegmentsForTopic invalidates only affected resident and advances generation', () => {
     const genA = establishResident('t-a')
     const genB = establishResident('t-b')
     expect((store.getState() as any).residentRegistry.entries['t-a'].residentTopic).toBe(true)
@@ -117,12 +120,9 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     expect(genA).toBe(1)
     expect(genB).toBe(1)
 
-    // inbound fromSync standalone replacement for t-a only
-    const inboundSeg = makeSegment('seg-a-inbound', 't-a', ['m-a-2'])
-    store.dispatch({
-      ...replaceSegmentsForTopic({ topicId: 't-a', segments: [inboundSeg] }),
-      meta: { fromSync: true }
-    } as any)
+    // unpaired local standalone replacement for t-a only
+    const unpairedSeg = makeSegment('seg-a-unpaired', 't-a', ['m-a-2'])
+    store.dispatch(replaceSegmentsForTopic({ topicId: 't-a', segments: [unpairedSeg] }) as any)
 
     const entryA = (store.getState() as any).residentRegistry.entries['t-a']
     const entryB = (store.getState() as any).residentRegistry.entries['t-b']
@@ -134,126 +134,101 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     expect(entryB.residentTopic).toBe(true)
     expect(entryB.applicabilityGeneration).toBe(1)
     // projection updated for t-a
-    expect((store.getState() as any).topicSegments.segmentsByTopic['t-a']).toEqual(['seg-a-inbound'])
+    expect((store.getState() as any).topicSegments.segmentsByTopic['t-a']).toEqual(['seg-a-unpaired'])
     expect((store.getState() as any).topicSegments.segmentsByTopic['t-b']).toEqual(['seg-t-b'])
   })
 
-  it('local joint follow-up replaceSegmentsForTopic does NOT invalidate originating, inbound does', () => {
-    const gen = establishResident('t-joint')
-    expect((store.getState() as any).residentRegistry.entries['t-joint'].residentTopic).toBe(true)
+  it('paired delete-ack replace does NOT invalidate; unpaired replace does', () => {
+    const gen = establishResident('t-delete-paired')
+    expect((store.getState() as any).residentRegistry.entries['t-delete-paired'].residentTopic).toBe(true)
 
-    // local joint follow-up (originating window) — must not invalidate
-    const jointSeg = makeSegment('seg-joint-follow', 't-joint')
-    const localFollow = {
-      ...replaceSegmentsForTopic({ topicId: 't-joint', segments: [jointSeg] }),
-      meta: { isJointFollowUp: true }
-    } as any
-    store.dispatch(localFollow)
-    let entry = (store.getState() as any).residentRegistry.entries['t-joint']
+    // paired delete acknowledgment — must not invalidate, catalog installs
+    const pairedSeg = makeSegment('seg-delete-paired', 't-delete-paired')
+    store.dispatch({
+      ...replaceSegmentsForTopic({ topicId: 't-delete-paired', segments: [pairedSeg] }),
+      meta: { isDeletePairedFollowUp: true }
+    } as any)
+    let entry = (store.getState() as any).residentRegistry.entries['t-delete-paired']
     expect(entry.residentTopic).toBe(true)
     expect(entry.applicabilityGeneration).toBe(gen) // still 1
+    expect((store.getState() as any).topicSegments.segmentsByTopic['t-delete-paired']).toEqual(['seg-delete-paired'])
 
-    // inbound copy of same segments (fromSync) — must invalidate receiving window
-    // Simulate receiving window state: reset to resident true at gen 1, then receive inbound
-    // For simplicity, use same store as receiving window after re-establishing
-    // Bump to simulate receiving window had resident at gen 1
-    // Already at gen 1 resident true, now inbound
-    const inboundJointSeg = makeSegment('seg-joint-inbound', 't-joint')
-    store.dispatch({
-      ...replaceSegmentsForTopic({ topicId: 't-joint', segments: [inboundJointSeg] }),
-      meta: { fromSync: true, isJointFollowUp: true } // inbound carries both, but fromSync takes precedence
-    } as any)
-    entry = (store.getState() as any).residentRegistry.entries['t-joint']
+    // unpaired replace of the same topic — must invalidate
+    const unpairedSeg = makeSegment('seg-delete-unpaired', 't-delete-paired')
+    store.dispatch(replaceSegmentsForTopic({ topicId: 't-delete-paired', segments: [unpairedSeg] }) as any)
+    entry = (store.getState() as any).residentRegistry.entries['t-delete-paired']
     expect(entry.residentTopic).toBe(false)
-    expect(entry.applicabilityGeneration).toBe(2)
+    expect(entry.applicabilityGeneration).toBe(gen + 1)
   })
 
-  it('inbound identical fromSync replace is state-identity no-op (generation/flags/completeness unchanged)', () => {
-    const gen = establishResident('t-sync-ident')
+  it('paired delete-ack identical catalog is state-identity no-op (generation/flags/completeness unchanged)', () => {
+    const gen = establishResident('t-delete-ident')
     const beforeState = store.getState() as any
-    const beforeEntry = beforeState.residentRegistry.entries['t-sync-ident']
+    const beforeEntry = beforeState.residentRegistry.entries['t-delete-ident']
     expect(beforeEntry.residentTopic).toBe(true)
     expect(beforeEntry.chatData).toBe(true)
     expect(beforeEntry.segments).toBe(true)
-    const beforeSegIdsRef = beforeState.topicSegments.segmentsByTopic['t-sync-ident']
-    const beforeCompleteness = selectWindowBoundary('t-sync-ident', store)
+    const beforeSegIdsRef = beforeState.topicSegments.segmentsByTopic['t-delete-ident']
+    const beforeCompleteness = selectWindowBoundary('t-delete-ident', store)
     // Build field-identical incoming catalog from the current projection
     const entities = beforeState.topicSegments.segments.entities as Record<string, any>
     const identicalCatalog = (beforeSegIdsRef as string[]).map((id) => ({ ...entities[id] }))
 
     store.dispatch({
-      ...replaceSegmentsForTopic({ topicId: 't-sync-ident', segments: identicalCatalog }),
-      meta: { fromSync: true }
+      ...replaceSegmentsForTopic({ topicId: 't-delete-ident', segments: identicalCatalog }),
+      meta: { isDeletePairedFollowUp: true }
     } as any)
 
     const afterState = store.getState() as any
     expect(afterState).toBe(beforeState)
-    expect(afterState.topicSegments.segmentsByTopic['t-sync-ident']).toBe(beforeSegIdsRef)
-    const afterEntry = afterState.residentRegistry.entries['t-sync-ident']
+    expect(afterState.topicSegments.segmentsByTopic['t-delete-ident']).toBe(beforeSegIdsRef)
+    const afterEntry = afterState.residentRegistry.entries['t-delete-ident']
     expect(afterEntry).toBe(beforeEntry)
     expect(afterEntry.applicabilityGeneration).toBe(gen)
     expect(afterEntry.residentTopic).toBe(true)
     expect(afterEntry.chatData).toBe(true)
     expect(afterEntry.segments).toBe(true)
-    expect(selectWindowBoundary('t-sync-ident', store)).toBe(beforeCompleteness)
+    expect(selectWindowBoundary('t-delete-ident', store)).toBe(beforeCompleteness)
     void gen
   })
 
-  it('inbound identical fromSync+isJointFollowUp is no-op while differing still invalidates', () => {
-    establishResident('t-sync-joint')
+  it('paired delete-ack identical catalog is no-op while differing still preserves residency', () => {
+    establishResident('t-delete-joint-ident')
     const beforeState = store.getState() as any
-    const beforeEntry = beforeState.residentRegistry.entries['t-sync-joint']
-    const beforeSegIdsRef = beforeState.topicSegments.segmentsByTopic['t-sync-joint']
+    const beforeEntry = beforeState.residentRegistry.entries['t-delete-joint-ident']
+    const beforeSegIdsRef = beforeState.topicSegments.segmentsByTopic['t-delete-joint-ident']
     const entities = beforeState.topicSegments.segments.entities as Record<string, any>
     const identicalCatalog = (beforeSegIdsRef as string[]).map((id) => ({ ...entities[id] }))
 
-    // Identical inbound joint follow-up — full no-op
+    // Identical paired delete-ack — full no-op
     store.dispatch({
-      ...replaceSegmentsForTopic({ topicId: 't-sync-joint', segments: identicalCatalog }),
-      meta: { fromSync: true, isJointFollowUp: true }
+      ...replaceSegmentsForTopic({ topicId: 't-delete-joint-ident', segments: identicalCatalog }),
+      meta: { isDeletePairedFollowUp: true }
     } as any)
     let afterState = store.getState() as any
     expect(afterState).toBe(beforeState)
-    expect(afterState.residentRegistry.entries['t-sync-joint']).toBe(beforeEntry)
-    expect(afterState.residentRegistry.entries['t-sync-joint'].applicabilityGeneration).toBe(
+    expect(afterState.residentRegistry.entries['t-delete-joint-ident']).toBe(beforeEntry)
+    expect(afterState.residentRegistry.entries['t-delete-joint-ident'].applicabilityGeneration).toBe(
       beforeEntry.applicabilityGeneration
     )
-    expect(afterState.residentRegistry.entries['t-sync-joint'].residentTopic).toBe(true)
+    expect(afterState.residentRegistry.entries['t-delete-joint-ident'].residentTopic).toBe(true)
 
-    // Differing inbound joint follow-up — must replace, bump +1, invalidate resident/chatData
-    const genBefore = (store.getState() as any).residentRegistry.entries['t-sync-joint'].applicabilityGeneration
-    const diffSeg = makeSegment('seg-sync-joint-diff', 't-sync-joint', ['m-diff'])
+    // Differing paired delete-ack — catalog installs, residency preserved (no bump)
+    const genBefore = (store.getState() as any).residentRegistry.entries['t-delete-joint-ident'].applicabilityGeneration
+    const diffSeg = makeSegment('seg-delete-diff', 't-delete-joint-ident', ['m-diff'])
     const stateBeforeDiff = store.getState()
     store.dispatch({
-      ...replaceSegmentsForTopic({ topicId: 't-sync-joint', segments: [diffSeg] }),
-      meta: { fromSync: true, isJointFollowUp: true }
+      ...replaceSegmentsForTopic({ topicId: 't-delete-joint-ident', segments: [diffSeg] }),
+      meta: { isDeletePairedFollowUp: true }
     } as any)
     afterState = store.getState() as any
     expect(afterState).not.toBe(stateBeforeDiff)
-    const afterEntry = afterState.residentRegistry.entries['t-sync-joint']
-    expect(afterEntry.applicabilityGeneration).toBe(genBefore + 1)
-    expect(afterEntry.residentTopic).toBe(false)
-    expect(afterEntry.chatData).toBe(false)
+    const afterEntry = afterState.residentRegistry.entries['t-delete-joint-ident']
+    expect(afterEntry.applicabilityGeneration).toBe(genBefore)
+    expect(afterEntry.residentTopic).toBe(true)
+    expect(afterEntry.chatData).toBe(true)
     expect(afterEntry.segments).toBe(true)
-    expect(afterState.topicSegments.segmentsByTopic['t-sync-joint']).toEqual(['seg-sync-joint-diff'])
-  })
-
-  it('inbound differing fromSync replace bumps generation, invalidates resident/chatData, applies new catalog', () => {
-    const gen = establishResident('t-sync-diff')
-    const beforeState = store.getState() as any
-    const diffSeg = makeSegment('seg-sync-diff-new', 't-sync-diff', ['m-new'])
-    store.dispatch({
-      ...replaceSegmentsForTopic({ topicId: 't-sync-diff', segments: [diffSeg] }),
-      meta: { fromSync: true }
-    } as any)
-    const afterState = store.getState() as any
-    expect(afterState).not.toBe(beforeState)
-    const afterEntry = afterState.residentRegistry.entries['t-sync-diff']
-    expect(afterEntry.applicabilityGeneration).toBe(gen + 1)
-    expect(afterEntry.residentTopic).toBe(false)
-    expect(afterEntry.chatData).toBe(false)
-    expect(afterEntry.segments).toBe(true)
-    expect(afterState.topicSegments.segmentsByTopic['t-sync-diff']).toEqual(['seg-sync-diff-new'])
+    expect(afterState.topicSegments.segmentsByTopic['t-delete-joint-ident']).toEqual(['seg-delete-diff'])
   })
 
   // ---- Local structural mutation families ----
@@ -363,16 +338,16 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     expect((store.getState() as any).topicSegments.segmentsByTopic['t-replace']).toEqual(['seg-replace-new'])
   })
 
-  it('narrow exemption: only local paired replaceSegmentsForTopic with isJointFollowUp retains residency; other structural actions with isJointFollowUp still invalidate', () => {
-    // addSegment with isJointFollowUp must still invalidate (not exempt)
+  it('narrow exemption: only the paired delete-ack replaceSegmentsForTopic retains residency; other structural actions carrying the same paired flag still invalidate', () => {
+    // addSegment with the paired flag must still invalidate (not exempt)
     const genAdd = establishResident('t-exempt-add')
     const segAdd = makeSegment('seg-exempt-add', 't-exempt-add')
-    store.dispatch({ ...addSegment(segAdd), meta: { isJointFollowUp: true } } as any)
+    store.dispatch({ ...addSegment(segAdd), meta: { isDeletePairedFollowUp: true } } as any)
     let entry = (store.getState() as any).residentRegistry.entries['t-exempt-add']
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(genAdd + 1)
 
-    // removeSegment with isJointFollowUp must still invalidate
+    // removeSegment with the paired flag must still invalidate
     establishResident('t-exempt-remove')
     const segRem = makeSegment('seg-exempt-rem', 't-exempt-remove')
     store.dispatch(addSegment(segRem) as any)
@@ -388,12 +363,12 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
       })
     )
     const beforeRemove = (store.getState() as any).residentRegistry.entries['t-exempt-remove'].applicabilityGeneration
-    store.dispatch({ ...removeSegment('seg-exempt-rem'), meta: { isJointFollowUp: true } } as any)
+    store.dispatch({ ...removeSegment('seg-exempt-rem'), meta: { isDeletePairedFollowUp: true } } as any)
     entry = (store.getState() as any).residentRegistry.entries['t-exempt-remove']
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(beforeRemove + 1)
 
-    // updateSegment structural (messageIds) with isJointFollowUp must still invalidate
+    // updateSegment structural (messageIds) with the paired flag must still invalidate
     establishResident('t-exempt-update')
     const segUp = makeSegment('seg-exempt-up', 't-exempt-update', ['m1'])
     store.dispatch(addSegment(segUp) as any)
@@ -410,13 +385,13 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     const beforeUpdate = (store.getState() as any).residentRegistry.entries['t-exempt-update'].applicabilityGeneration
     store.dispatch({
       ...updateSegment({ id: 'seg-exempt-up', changes: { messageIds: ['m2'] } }),
-      meta: { isJointFollowUp: true }
+      meta: { isDeletePairedFollowUp: true }
     } as any)
     entry = (store.getState() as any).residentRegistry.entries['t-exempt-update']
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(beforeUpdate + 1)
 
-    // metadata-only updateSegment with isJointFollowUp must remain exempt (non-structural)
+    // metadata-only updateSegment must remain exempt (non-structural)
     const genMeta = (store.getState() as any).residentRegistry.entries['t-exempt-update'].applicabilityGeneration
     const wrMeta = makeWindowResponse('t-exempt-update', [{ id: 'm-t-exempt-update' }])
     store.dispatch(
@@ -430,48 +405,35 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     const beforeMeta = (store.getState() as any).residentRegistry.entries['t-exempt-update'].applicabilityGeneration
     store.dispatch({
       ...updateSegment({ id: 'seg-exempt-up', changes: { name: 'NewName' } }),
-      meta: { isJointFollowUp: true }
+      meta: { isDeletePairedFollowUp: true }
     } as any)
     entry = (store.getState() as any).residentRegistry.entries['t-exempt-update']
     expect(entry.residentTopic).toBe(true)
     expect(entry.applicabilityGeneration).toBe(beforeMeta)
 
-    // loadSegments with isJointFollowUp must still invalidate
+    // loadSegments with the paired flag must still invalidate
     establishResident('t-exempt-load')
     const segLoad = makeSegment('seg-exempt-load', 't-exempt-load')
     const beforeLoad = (store.getState() as any).residentRegistry.entries['t-exempt-load'].applicabilityGeneration
-    store.dispatch({ ...loadSegments([segLoad]), meta: { isJointFollowUp: true } } as any)
+    store.dispatch({ ...loadSegments([segLoad]), meta: { isDeletePairedFollowUp: true } } as any)
     entry = (store.getState() as any).residentRegistry.entries['t-exempt-load']
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(beforeLoad + 1)
 
-    // clearSegmentsForTopic with isJointFollowUp must still invalidate
+    // clearSegmentsForTopic with the paired flag must still invalidate
     establishResident('t-exempt-clear')
     const beforeClear = (store.getState() as any).residentRegistry.entries['t-exempt-clear'].applicabilityGeneration
-    store.dispatch({ ...clearSegmentsForTopic('t-exempt-clear'), meta: { isJointFollowUp: true } } as any)
+    store.dispatch({ ...clearSegmentsForTopic('t-exempt-clear'), meta: { isDeletePairedFollowUp: true } } as any)
     entry = (store.getState() as any).residentRegistry.entries['t-exempt-clear']
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(beforeClear + 1)
-
-    // replaceSegmentsForTopic inbound with isJointFollowUp must still invalidate (fromSync precedence)
-    establishResident('t-exempt-inbound-joint')
-    const segInbound = makeSegment('seg-exempt-inbound', 't-exempt-inbound-joint')
-    const beforeInbound = (store.getState() as any).residentRegistry.entries['t-exempt-inbound-joint']
-      .applicabilityGeneration
-    store.dispatch({
-      ...replaceSegmentsForTopic({ topicId: 't-exempt-inbound-joint', segments: [segInbound] }),
-      meta: { fromSync: true, isJointFollowUp: true }
-    } as any)
-    entry = (store.getState() as any).residentRegistry.entries['t-exempt-inbound-joint']
-    expect(entry.residentTopic).toBe(false)
-    expect(entry.applicabilityGeneration).toBe(beforeInbound + 1)
   })
 
-  it('inbound structural mutations via StoreSync (add/remove/update) invalidate receiving window', () => {
+  it('local structural mutations (remove/update) invalidate the resident window', () => {
     const gen = establishResident('t-inbound-struct')
     // prepare segment for removal
     const seg = makeSegment('seg-inbound-struct-1', 't-inbound-struct')
-    // need to have segment present before inbound remove; add via local then re-establish
+    // Need the segment present before removal; add locally then re-establish.
     store.dispatch(addSegment(seg))
     const gen2 = (store.getState() as any).residentRegistry.entries['t-inbound-struct']
       .applicabilityGeneration as number
@@ -481,9 +443,7 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     )
     const beforeGen = (store.getState() as any).residentRegistry.entries['t-inbound-struct']
       .applicabilityGeneration as number
-    // inbound addSegment for another topic should not affect this one? Test per-topic
-    // inbound removeSegment for this topic
-    store.dispatch({ ...removeSegment('seg-inbound-struct-1'), meta: { fromSync: true } } as any)
+    store.dispatch(removeSegment('seg-inbound-struct-1') as any)
     let entry = (store.getState() as any).residentRegistry.entries['t-inbound-struct']
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(beforeGen + 1)
@@ -491,8 +451,7 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     // re-establish for update test
     const seg2 = makeSegment('seg-inbound-update-1', 't-inbound-struct', ['m1'])
     store.dispatch(addSegment(seg2) as any)
-    // need to handle that add had fromSync? Actually inbound add would also invalidate, but we did local add above which already invalidated, need to reset
-    // For update test, re-establish resident
+    // Re-establish resident for the update subcase.
     const gen3 = (store.getState() as any).residentRegistry.entries['t-inbound-struct']
       .applicabilityGeneration as number
     const wr2 = makeWindowResponse('t-inbound-struct', [{ id: 'm-t-inbound-struct' }])
@@ -501,10 +460,7 @@ describe('resident segment invalidation — centralized LOCK-302', () => {
     )
     const beforeGen2 = (store.getState() as any).residentRegistry.entries['t-inbound-struct']
       .applicabilityGeneration as number
-    store.dispatch({
-      ...updateSegment({ id: 'seg-inbound-update-1', changes: { messageIds: ['m2'] } }),
-      meta: { fromSync: true }
-    } as any)
+    store.dispatch(updateSegment({ id: 'seg-inbound-update-1', changes: { messageIds: ['m2'] } }) as any)
     entry = (store.getState() as any).residentRegistry.entries['t-inbound-struct']
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(beforeGen2 + 1)

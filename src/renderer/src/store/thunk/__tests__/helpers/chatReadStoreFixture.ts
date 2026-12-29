@@ -8,7 +8,7 @@
  * never hand-roll a registry/entry shape that the real reducers could drift
  * away from.
  *
- * Deliberately excluded: persistence middleware, StoreSync middleware, app
+ * Deliberately excluded: persistence middleware, app
  * lifecycle wiring and every other root slice. The fixture is only the read-path
  * substrate, not a full application store.
  *

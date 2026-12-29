@@ -142,7 +142,6 @@ describe('initAutoSync — demand activation (S7.9)', () => {
     vi.resetModules()
 
     const mockInitScrollSnapshotCache = vi.fn()
-    const mockSubscribeStoreSync = vi.fn()
     const mockSubscribeTopicDeletion = vi.fn()
     const mockWebTraceInit = vi.fn()
     const mockApplyMainWindowTitle = vi.fn()
@@ -158,7 +157,6 @@ describe('initAutoSync — demand activation (S7.9)', () => {
       initScrollSnapshotCache: mockInitScrollSnapshotCache,
       scheduleScrollSnapshotStartupSweep: vi.fn()
     }))
-    vi.doMock('./services/StoreSyncService', () => ({ default: { subscribe: mockSubscribeStoreSync } }))
     vi.doMock('./services/topicDeletionSubscription', () => ({
       subscribeTopicDeletionEvents: mockSubscribeTopicDeletion
     }))

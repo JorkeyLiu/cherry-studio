@@ -804,15 +804,6 @@ export interface Citation {
   metadata?: Record<string, any>
 }
 
-export interface StoreSyncAction {
-  type: string
-  payload: any
-  meta?: {
-    fromSync?: boolean
-    source?: string
-  }
-}
-
 export type S3Config = {
   endpoint: string
   region: string
