@@ -7,7 +7,6 @@
  *  - loaded messages shrink N -> N-1 (not transient [] / undefined)
  *  - segments are authority-derived (full catalog consumed, not standalone stale)
  *  - ordinary standalone replaceSegmentsForTopic still invalidates (no weakening)
- *  - inbound fromSync copy still invalidates receivers
  */
 import { configureStore } from '@reduxjs/toolkit'
 import { rootReducer } from '@renderer/store'
@@ -122,20 +121,6 @@ describe('semantic delete — natural boundary resident preservation', () => {
     expect(loadedIds).toEqual(['m1', 'm3'])
   })
 
-  it('paired delete with isJointFollowUp also retains (existing mechanism compatibility)', () => {
-    const topicId = 't-del-joint'
-    const gen = establish(topicId, ['m1', 'm2'], [makeSegment('seg-1', topicId, ['m1', 'm2'])])
-    store.dispatch(newMessagesActions.removeMessages({ topicId, messageIds: ['m1'] }))
-    store.dispatch({
-      ...replaceSegmentsForTopic({ topicId, segments: [makeSegment('seg-1', topicId, ['m2'])] }),
-      meta: { isJointFollowUp: true }
-    } as any)
-    const after = store.getState() as any
-    expect(after.residentRegistry.entries[topicId].residentTopic).toBe(true)
-    expect(after.residentRegistry.entries[topicId].applicabilityGeneration).toBe(gen)
-    expect(after.messages.messageIdsByTopic[topicId]).toEqual(['m2'])
-  })
-
   it('ordinary standalone replaceSegmentsForTopic still invalidates (no weakening)', () => {
     const topicId = 't-standalone'
     const gen = establish(topicId, ['m1', 'm2'], [makeSegment('seg-1', topicId, ['m1', 'm2'])])
@@ -146,19 +131,6 @@ describe('semantic delete — natural boundary resident preservation', () => {
     expect(after.residentRegistry.entries[topicId].applicabilityGeneration).toBe(gen + 1)
     // Standalone still applies new catalog even while invalidating
     expect(after.topicSegments.segments.entities['seg-1'].messageIds).toEqual(['m1'])
-  })
-
-  it('inbound fromSync replace with identical paired flag still invalidates receiver (fromSync precedence)', () => {
-    const topicId = 't-inbound'
-    const gen = establish(topicId, ['m1', 'm2'], [makeSegment('seg-1', topicId, ['m1', 'm2'])])
-    const segNew = makeSegment('seg-inbound', topicId, ['m1'])
-    store.dispatch({
-      ...replaceSegmentsForTopic({ topicId, segments: [segNew] }),
-      meta: { fromSync: true, isDeletePairedFollowUp: true }
-    } as any)
-    const after = store.getState() as any
-    expect(after.residentRegistry.entries[topicId].residentTopic).toBe(false)
-    expect(after.residentRegistry.entries[topicId].applicabilityGeneration).toBe(gen + 1)
   })
 
   it('other structural actions with isDeletePairedFollowUp still invalidate (narrow exemption)', () => {

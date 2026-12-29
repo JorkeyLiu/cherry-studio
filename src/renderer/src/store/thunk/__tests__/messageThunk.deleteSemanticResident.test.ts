@@ -164,8 +164,6 @@ describe('delete thunk — narrow paired follow-up retains residency', () => {
     const replaceAction = dispatchCaptures.find((a) => a?.type === 'topicSegments/replaceSegmentsForTopic')
     expect(replaceAction).toBeDefined()
     expect(replaceAction.meta?.isDeletePairedFollowUp).toBe(true)
-    // Must not have fromSync (originating window)
-    expect(replaceAction.meta?.fromSync).toBeFalsy()
   })
 
   it('standalone replace without paired flag still invalidates (thunk slice sanity)', async () => {

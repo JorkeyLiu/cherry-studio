@@ -6,7 +6,7 @@
  * structure-only probe once the catalog arrives. Both halves are REAL here:
  * - the bootstrap is the production `loadTopicMessagesThunk` (real `newMessage`
  *   / `topicBranch` / `residentRegistry` / `topicSegments` reducers through the
- *   root reducer, real joint publication, real StoreSync follow-up);
+ *   root reducer, real joint publication installed in the same dispatch);
  * - the consumer is the production `ChatRouteStructureProvider` and the real
  *   `useRouteScopedSegments` acceptance path.
  * Only the Main-side data source (`dbService.fetchMessagesWindow`) and heavy
@@ -599,7 +599,7 @@ describe('topic activation read ownership (republication and route currency)', (
     expect(screen.getByTestId('route-probe').textContent).toBe('T::main:false:')
     expect(readCount()).toBe(1)
 
-    // An independent catalog arrival (StoreSync/another writer) still triggers
+    // An independent unpaired catalog arrival (another local writer) still triggers
     // the surface's own structural read, which becomes current.
     act(() => {
       store.dispatch({

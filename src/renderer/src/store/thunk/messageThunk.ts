@@ -1645,8 +1645,8 @@ export function publishBranchCatalogAck(
  * the complete Main segment catalog from an already-returned
  * `deleteMessagesWithDependents` response. No extra list (the message,
  * segment, and branch catalogs all rode the same transaction); the paired
- * `isDeletePairedFollowUp` flag keeps the single atomic commit preserving
- * the valid loaded projection (raw/fromSync invalidation unchanged).
+ * `isDeletePairedFollowUp` flag keeps the local catalog install preserving
+ * the valid loaded projection (raw standalone invalidation unchanged).
  */
 export function publishDeleteAuthorityCatalog(
   dispatch: AppDispatch,
@@ -4395,20 +4395,9 @@ export const loadTopicMessagesThunk =
           routeGeneration: bootstrapRouteGenerationAtStart
         })
       )
-      // Preserve existing topicSegments/ StoreSync projection behavior when joint publication
-      // updates segments, without broadcasting/syncing resident registry lifecycle state itself.
-      // The joint publication atomically updates local segments via its extraReducer; a separate
-      // syncable topicSegments/ action carries the same segments across windows via StoreSync.
-      // An identical follow-up commits no second local segment state (rootReducer dedups);
-      // only a differing catalog applies locally. Inbound StoreSync copies
-      // (meta.fromSync:true) still invalidate receiving windows.
-      try {
-        const syncAction = replaceSegmentsForTopic({ topicId, segments }) as any
-        syncAction.meta = { ...syncAction.meta, isJointFollowUp: true }
-        dispatch(syncAction)
-      } catch {
-        // best-effort StoreSync projection; never break joint publication
-      }
+      // The joint publication atomically installs the message window, blocks,
+      // segment catalog, route capability, and resident registry in this one
+      // dispatch; no second segment dispatch follows.
 
       // Topic-activation structure handoff (caller-local only): the same Main
       // transaction that produced the published window also returned the

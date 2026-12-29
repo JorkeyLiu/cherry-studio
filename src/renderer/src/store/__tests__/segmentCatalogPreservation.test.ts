@@ -6,7 +6,7 @@
  * segment-catalog publication (`resident/segmentCatalogPublishComplete`) that
  * preserves an unchanged resident message projection after a segment-only
  * mutation, with generation + resident-window provenance. Raw unpaired and
- * fromSync structural actions keep invalidating (intentional, LOCK-302).
+ * Raw unpaired structural actions keep invalidating.
  *
  * Relationship verdict (backed below): the create/dissolve blank and the
  * clipboard/undo/restore blank share this root (unpaired structural
@@ -247,7 +247,7 @@ describe('segment catalog preservation — real root store', () => {
     expect(selectLoadedMessagesForTopic(store.getState() as any, 't-src')).toBeDefined()
   })
 
-  it('raw unpaired and fromSync structural actions still invalidate (no global exemption)', async () => {
+  it('raw unpaired structural actions still invalidate (no global exemption)', async () => {
     const gen = establishResident(store, 't-raw', ['m1'], [seg('seg-r', 't-raw', 0, ['m1'])])
     store.dispatch(addSegment(seg('seg-raw-new', 't-raw', 1, ['m1'])) as any)
     const entry = (store.getState() as any).residentRegistry.entries['t-raw']
@@ -257,7 +257,7 @@ describe('segment catalog preservation — real root store', () => {
     void gen
   })
 
-  it('standalone and fromSync replace without the preserving publication still invalidate', async () => {
+  it('standalone replace without the preserving publication still invalidates', async () => {
     establishResident(store, 't-standalone', ['m1'], [seg('seg-s', 't-standalone', 0, ['m1'])])
     const beforeGen = (store.getState() as any).residentRegistry.entries['t-standalone'].applicabilityGeneration
     store.dispatch(
@@ -267,7 +267,7 @@ describe('segment catalog preservation — real root store', () => {
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(beforeGen + 1)
 
-    // Re-establish then inbound fromSync differing catalog still invalidates.
+    // Re-establish, then a second unpaired differing catalog still invalidates.
     const gen2 = entry.applicabilityGeneration as number
     store.dispatch(
       publishResidentComplete({
@@ -278,10 +278,9 @@ describe('segment catalog preservation — real root store', () => {
       })
     )
     const beforeGen2 = (store.getState() as any).residentRegistry.entries['t-standalone'].applicabilityGeneration
-    store.dispatch({
-      ...replaceSegmentsForTopic({ topicId: 't-standalone', segments: [seg('seg-in', 't-standalone', 0, ['m1'])] }),
-      meta: { fromSync: true }
-    } as any)
+    store.dispatch(
+      replaceSegmentsForTopic({ topicId: 't-standalone', segments: [seg('seg-in', 't-standalone', 0, ['m1'])] }) as any
+    )
     entry = (store.getState() as any).residentRegistry.entries['t-standalone']
     expect(entry.residentTopic).toBe(false)
     expect(entry.applicabilityGeneration).toBe(beforeGen2 + 1)

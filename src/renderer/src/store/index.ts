@@ -31,7 +31,6 @@ import {
   markFreshBootstrapPendingIfFreshProfile,
   runFreshChatBootstrap
 } from '../services/freshChatBootstrap'
-import storeSyncService from '../services/StoreSyncService'
 import assistants from './assistants'
 import backup from './backup'
 import clipboard from './clipboard'
@@ -103,25 +102,17 @@ const appReducer = combineReducers({
 
 /**
  * Centralized resident lifecycle invalidation for unpaired segment
- * projection mutations. Distinguishes paired joint publication from standalone
- * changes and respects the local sync follow-up exemption.
+ * projection mutations. Distinguishes the paired joint-delete publication
+ * from standalone changes.
  *
  * - Only `resident/jointPublishComplete` may establish or retain residency.
  * - Every unpaired structural segment change must advance generation and make
  *   residentTopic false atomically in the same dispatch.
- * - Inbound StoreSync `topicSegments/replaceSegmentsForTopic` with
- *   `meta.fromSync:true` is an authoritative complete catalog: when it is
- *   field-identical (empty-filtered, authority-ordered) to the receiving
- *   projection, the entire receive is a state-identity no-op (no generation
- *   bump, no resident/chatData clearing). When it differs it replaces the
- *   catalog, bumps the affected topic generation, and invalidates
- *   residentTopic/chatData — fromSync precedence overrides any joint
- *   follow-up flag for the differing case.
- * - The ONLY local exemption is the exact paired
- *   `topicSegments/replaceSegmentsForTopic` with `meta.isJointFollowUp:true`
- *   and `meta.fromSync:false`, dispatched solely for StoreSync projection
- *   after a paired publish. All other structural action types carrying
- *   `isJointFollowUp` must still invalidate.
+ * - The ONLY local exemption is the exact paired delete acknowledgment
+ *   (`topicSegments/replaceSegmentsForTopic` with
+ *   `meta.isDeletePairedFollowUp:true`), which installs the complete
+ *   authoritative catalog from the same committed delete transaction while
+ *   preserving the valid loaded projection.
  * - Metadata-only `updateSegment` (no `messageIds` in changes) does not affect
  *   structural completeness and is exempt. All other segment membership/
  *   availability mutations are structural.
@@ -188,12 +179,11 @@ function isTopicSegmentFieldEqual(a: any, b: any): boolean {
  * segment catalog is field-identical (order-sensitive, authority fields +
  * membership) to the current projection for the topic. Order follows the stored
  * authority order; incoming is compared in the authority (sortOrder, id) order
- * the slice would store. Reused for both the local joint follow-up dedup and
- * the inbound StoreSync identical-receive no-op. Only the authoritative
- * replacement shape is compared here; add/update/remove are never treated as
- * complete catalogs.
+ * the slice would store. Only the authoritative replacement shape is compared
+ * here; add/update/remove are never treated as complete catalogs. Used by the
+ * paired delete acknowledgment's identical-receive no-op.
  */
-function areJointSegmentsIdentical(state: any, topicId: string, incoming: any[]): boolean {
+function areDeleteCatalogSegmentsIdentical(state: any, topicId: string, incoming: any[]): boolean {
   try {
     const ids: string[] = state?.topicSegments?.segmentsByTopic?.[topicId] ?? []
     const entities = state?.topicSegments?.segments?.entities ?? {}
@@ -368,7 +358,7 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
   // Segment-only catalog publication: atomic authority install that preserves
   // the resident message window. Stale/evicted/switched/mismatched payloads
   // discard with no catalog install and no residency restore (fail closed).
-  // Raw unpaired/fromSync structural actions below keep invalidating.
+  // Raw unpaired structural actions below keep invalidating.
   if (action?.type === SEGMENT_CATALOG_PUBLISH_COMPLETE) {
     if (shouldDiscardSegmentCatalogPublish(state, action.payload)) {
       return state as any
@@ -376,24 +366,21 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
   }
 
   // Identical complete-catalog receive no-op (before any segment side effects,
-  // generation bump, or resident/chatData clearing).
-  // - Local paired joint follow-up (!fromSync + isJointFollowUp) identical to the
-  //   just-published joint state must not commit a second local segment state.
-  //   The follow-up still flows through the StoreSync middleware (which broadcasts
-  //   after next), so other windows receive it as fromSync; only the originating
-  //   window skips the local apply. Broadcast is never gated by this guard.
-  // - Inbound StoreSync replacement (fromSync, with or without isJointFollowUp)
-  //   identical to the receiving projection is a full state-identity no-op.
-  // Only the authoritative `replaceSegmentsForTopic` shape is compared; local
-  // standalone replaces (neither flag) still apply even when identical.
+  // generation bump, or resident/chatData clearing). Only the paired delete
+  // acknowledgment (`meta.isDeletePairedFollowUp:true`) takes this path:
+  // when its incoming catalog is already field-identical to the projection,
+  // the receive commits no second segment state. Local standalone replaces
+  // still apply even when identical.
   if (action?.type === 'topicSegments/replaceSegmentsForTopic') {
-    const isFromSync = !!action?.meta?.fromSync
-    const isJointFollowUp = !!action?.meta?.isJointFollowUp
     const isDeletePairedFollowUp = !!action?.meta?.isDeletePairedFollowUp
-    if (isFromSync || isJointFollowUp || isDeletePairedFollowUp) {
+    if (isDeletePairedFollowUp) {
       const tid = action?.payload?.topicId
       const incoming = action?.payload?.segments
-      if (typeof tid === 'string' && Array.isArray(incoming) && areJointSegmentsIdentical(state, tid, incoming)) {
+      if (
+        typeof tid === 'string' &&
+        Array.isArray(incoming) &&
+        areDeleteCatalogSegmentsIdentical(state, tid, incoming)
+      ) {
         return state as any
       }
     }
@@ -476,15 +463,10 @@ export const rootReducer: typeof appReducer = (state, action: any) => {
   let segmentAffected: string[] | null = null
   let shouldInvalidateSegments = false
   if (typeof action?.type === 'string' && action.type.startsWith('topicSegments/')) {
-    const isFromSync = !!action?.meta?.fromSync
-    const isJointFollowUp = !!action?.meta?.isJointFollowUp
     const isDeletePairedFollowUp = !!action?.meta?.isDeletePairedFollowUp
-    const isLocalPairedReplaceFollowUp =
-      !isFromSync &&
-      (isJointFollowUp || isDeletePairedFollowUp) &&
-      action.type === 'topicSegments/replaceSegmentsForTopic'
-    if (isLocalPairedReplaceFollowUp) {
-      // exact exemption: only local paired replaceSegmentsForTopic follow-up
+    const isDeletePairedReplace = isDeletePairedFollowUp && action.type === 'topicSegments/replaceSegmentsForTopic'
+    if (isDeletePairedReplace) {
+      // exact exemption: only the paired delete-ack replaceSegmentsForTopic
       segmentAffected = []
     } else {
       const ids = getSegmentAffectedTopicIds(state, action)
@@ -595,21 +577,6 @@ const persistedReducer = persistReducer<RootState>(
   },
   rootReducer
 )
-
-/**
- * Configures the store sync service to synchronize specific state slices across all windows.
- * For detailed implementation, see @renderer/services/StoreSyncService.ts
- *
- * Usage:
- * - 'xxxx/' - Synchronizes the entire state slice
- * - 'xxxx/sliceName' - Synchronizes a specific slice within the state
- *
- * To listen for store changes in a window:
- * Call storeSyncService.subscribe() in the window's entryPoint.tsx
- */
-storeSyncService.setOptions({
-  syncList: ['assistants/', 'settings/', 'llm/', 'selectionStore/', 'note/', 'topicSegments/', 'topicActivity/']
-})
 
 /**
  * R-06 closure freshness invalidation middleware (Task A: topic-scoped).
@@ -765,9 +732,7 @@ const store = configureStore({
       serializableCheck: {
         ignoredActions: [FLUSH, REHYDRATE, PAUSE, PERSIST, PURGE, REGISTER]
       }
-    })
-      .concat(storeSyncService.createMiddleware())
-      .concat(closureInvalidationMiddleware)
+    }).concat(closureInvalidationMiddleware)
   },
   devTools: true
 })

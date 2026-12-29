@@ -5,7 +5,6 @@ import { applyMainWindowTitle } from './config/title'
 import { initialI18nReady } from './i18n'
 import { findOwningProvider, setExactProviderResolver } from './services/exactProviderResolver'
 import { scheduleScrollSnapshotStartupSweep } from './services/scrollSnapshotCache'
-import storeSyncService from './services/StoreSyncService'
 import { webTraceService } from './services/WebTraceService'
 import type { RootState } from './store'
 
@@ -58,14 +57,6 @@ function initAutoSync(store: { getState(): RootState }) {
         })
     }
   }, 8000)
-}
-
-function initStoreSync() {
-  try {
-    storeSyncService.subscribe()
-  } catch (e) {
-    bootstrapLogger.warn('[Bootstrap] StoreSync subscribe failed', e as Error)
-  }
 }
 
 function initWebTrace() {
@@ -189,7 +180,6 @@ async function bootstrapStoreDependent(): Promise<void> {
 // Store-free inits run immediately (unchanged behavior); store-reaching inits
 // run behind the i18n readiness barrier above.
 initKeyv()
-initStoreSync()
 initWebTrace()
 initModelMetadata()
 void bootstrapStoreDependent()

@@ -214,8 +214,8 @@ export function isSegmentCatalogConvergenceError(error: unknown): error is Segme
  *   single-wire success.
  * - On stable success dispatches exactly one
  *   `resident/segmentCatalogPublishComplete` (full authority catalog, no
- *   transient resident=false frame, no generation bump). Raw unpaired and
- *   fromSync structural actions keep their centralized invalidation.
+ *   transient resident=false frame, no generation bump). Raw unpaired
+ *   structural actions keep their centralized invalidation.
  * - All production callers provide getState (required signature); there is
  *   no silent raw path.
  */

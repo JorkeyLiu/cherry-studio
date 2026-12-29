@@ -216,6 +216,30 @@ describe('bounded topic activation', () => {
     // Thunk settled while anchor still pending — anchor never blocked loading.
     resolveAnchor()
   })
+  it(
+    'valid miss activation invokes onPublishedStructure once with the published handoff; cache hit does not',
+    { timeout: 60_000 },
+    async () => {
+      const { loadTopicMessagesThunk } = await import('../messageThunk')
+      mocks.ensureTopicAnchorEstablished.mockResolvedValue(undefined)
+      mocks.fetchMessagesWindow.mockResolvedValueOnce(makeWindowResponse('t1', ['m-1']))
+      const onPublishedStructure = vi.fn()
+      await loadTopicMessagesThunk('t1', false, { onPublishedStructure })(vi.fn(), (() => storeState) as any)
+      expect(onPublishedStructure).toHaveBeenCalledTimes(1)
+      const handoff = onPublishedStructure.mock.calls[0][0]
+      expect(handoff.topicId).toBe('t1')
+      expect(handoff.structure.catalog).toEqual([])
+
+      // Resident cache hit: no publication, so the activation callback stays silent.
+      storeState.messages.messageIdsByTopic = { t1: ['m-1'] }
+      const hitCallback = vi.fn()
+      await loadTopicMessagesThunk('t1', false, { onPublishedStructure: hitCallback })(
+        vi.fn(),
+        (() => storeState) as any
+      )
+      expect(hitCallback).not.toHaveBeenCalled()
+    }
+  )
 
   it('cache-hit: no fetch/publish, anchor scheduled without blocking', { timeout: 60_000 }, async () => {
     const { loadTopicMessagesThunk } = await import('../messageThunk')

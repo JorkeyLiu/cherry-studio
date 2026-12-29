@@ -186,12 +186,12 @@ describe('closureInvalidationMiddleware topic scoping (Task A)', () => {
     expect(getFreshValidatedClosure('topicB', 'u1', fpB)).not.toBeNull()
   })
 
-  it('ownership metadata merges with (never replaces) existing meta such as fromSync', () => {
+  it('ownership metadata merges with (never replaces) existing caller meta', () => {
     const action = withClosureTopics(
-      { type: 'messageBlocks/upsertManyBlocks', payload: [], meta: { fromSync: true } },
+      { type: 'messageBlocks/upsertManyBlocks', payload: [], meta: { callerTag: 'local-test' } },
       'topicA'
     )
-    expect((action as any).meta.fromSync).toBe(true)
+    expect((action as any).meta.callerTag).toBe('local-test')
     expect((action as any).meta.closureTopicIds).toEqual(['topicA'])
   })
 })

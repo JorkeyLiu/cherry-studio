@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  *   store/assistants before `initialI18nReady` (see also
  *   `__tests__/mainWindowBootGraph.test.ts`, which owns the static
  *   reachability proof — this file asserts only the local source shape).
- * - Store-free initializers (Keyv, StoreSync, WebTrace, ModelMetadata) run
+ * - Store-free initializers (Keyv, WebTrace, ModelMetadata) run
  *   immediately at module evaluation.
  * - Store-dependent initializers (residentRetention, AutoSync, TopicDeletion,
  *   ExactProviderResolver) dynamically import after `await initialI18nReady`,
@@ -47,7 +47,6 @@ describe('init.ts — async-barrier bootstrap topology (source-level)', () => {
 
   it('statically imports store-free services but never the store or topicDeletion subscription as values', () => {
     // Store-free services stay static and run immediately.
-    expect(content).toMatch(/import\s+storeSyncService\s+from\s+['"]\.\/services\/StoreSyncService['"]/)
     expect(content).toMatch(/import\s+\{\s*webTraceService\s*\}\s+from\s+['"]\.\/services\/WebTraceService['"]/)
     // Readiness barrier itself is a static import.
     expect(content).toMatch(/import\s+\{\s*initialI18nReady\s*\}\s+from\s+['"]\.\/i18n['"]/)
@@ -75,7 +74,6 @@ describe('init.ts — async-barrier bootstrap topology (source-level)', () => {
     expect(tail.length).toBeGreaterThan(0)
     // Immediate store-free inits at module evaluation.
     expect(tail).toMatch(/^initKeyv\(\)/m)
-    expect(tail).toMatch(/^initStoreSync\(\)/m)
     expect(tail).toMatch(/^initWebTrace\(\)/m)
     expect(tail).toMatch(/^initModelMetadata\(\)/m)
 
@@ -88,12 +86,9 @@ describe('init.ts — async-barrier bootstrap topology (source-level)', () => {
     expect(idxTopicCall).toBeGreaterThan(-1)
     expect(idxTopicCall).toBeGreaterThan(idxBarrier)
 
-    // StoreSync/WebTrace direct calls still exist in their immediate wrappers.
-    const storeSyncRegion = extractFunctionRegion(content, 'initStoreSync')
+    // WebTrace direct call still exists in its immediate wrapper.
     const webTraceRegion = extractFunctionRegion(content, 'initWebTrace')
-    expect(storeSyncRegion.length).toBeGreaterThan(0)
     expect(webTraceRegion.length).toBeGreaterThan(0)
-    expect(storeSyncRegion).toMatch(/storeSyncService\.subscribe\(\)/)
     expect(webTraceRegion).toMatch(/webTraceService\.init\(\)/)
   })
 
@@ -104,25 +99,20 @@ describe('init.ts — async-barrier bootstrap topology (source-level)', () => {
 
     // Distinct warning messages containing service identifiers (per-step
     // failure isolation retained across the async barrier).
-    expect(content).toMatch(/bootstrapLogger\.warn\(.*StoreSync/)
     expect(content).toMatch(/bootstrapLogger\.warn\(.*TopicDeletion/)
     expect(content).toMatch(/bootstrapLogger\.warn\(.*WebTrace/)
 
     // Each step individually guarded so one failure never blocks the rest.
-    expect(content).toMatch(/function initStoreSync\(\)\s*\{\s*try\s*\{/)
     expect(content).toMatch(/function initWebTrace\(\)\s*\{\s*try\s*\{/)
     expect(content).toMatch(/subscribeTopicDeletionEvents\(\)/)
   })
 
   it('keeps store-free initializers timer/microtask-free; async is scoped to the store-dependent bootstrap', () => {
-    const storeSyncBody = extractFunctionRegion(content, 'initStoreSync')
     const webTraceBody = extractFunctionRegion(content, 'initWebTrace')
-    expect(storeSyncBody.length).toBeGreaterThan(0)
     expect(webTraceBody.length).toBeGreaterThan(0)
-    expect(storeSyncBody).toMatch(/storeSyncService\.subscribe\(\)/)
     expect(webTraceBody).toMatch(/webTraceService\.init\(\)/)
 
-    for (const body of [storeSyncBody, webTraceBody]) {
+    for (const body of [webTraceBody]) {
       expect(body).not.toMatch(/setTimeout/)
       expect(body).not.toMatch(/setInterval/)
       expect(body).not.toMatch(/queueMicrotask/)
@@ -238,7 +228,6 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
   })
 
   type LoadOpts = {
-    storeSyncImpl?: () => void
     topicImpl?: () => void
     webTraceImpl?: () => void
     /** When 'reject', initialI18nReady rejects; when 'never', it stays pending. */
@@ -257,11 +246,6 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
     vi.resetModules()
     const events: string[] = []
 
-    const storeSyncImpl =
-      opts.storeSyncImpl ??
-      vi.fn(() => {
-        events.push('StoreSync')
-      })
     const topicImpl =
       opts.topicImpl ??
       vi.fn(() => {
@@ -300,7 +284,6 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
     vi.doMock('./i18n', () => ({ initialI18nReady: readinessPromise }))
     vi.doMock('./services/exactProviderResolver', () => ({ setExactProviderResolver: vi.fn() }))
     vi.doMock('./services/modelMetadata', () => ({ initModelMetadataRegistry: vi.fn() }))
-    vi.doMock('./services/StoreSyncService', () => ({ default: { subscribe: storeSyncImpl } }))
     if (opts.topicLoadShouldReject) {
       vi.doMock('./services/topicDeletionSubscription', () => {
         throw new Error('topic chunk load failed')
@@ -357,13 +340,12 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
       await flushMicrotasks()
     }
 
-    return { events, warnSpy, withContextSpy, importError, storeSyncImpl, topicImpl, webTraceImpl }
+    return { events, warnSpy, withContextSpy, importError, topicImpl, webTraceImpl }
   }
 
   it('runs store-free inits immediately and gates TopicDeletion behind readiness, in order', async () => {
     vi.resetModules()
     const events: string[] = []
-    const storeSyncMock = vi.fn(() => events.push('StoreSync'))
     const topicMock = vi.fn(() => events.push('TopicDeletion'))
     const webTraceMock = vi.fn(() => events.push('WebTrace'))
 
@@ -387,7 +369,6 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
     vi.doMock('./i18n', () => ({ initialI18nReady: readinessPromise }))
     vi.doMock('./services/exactProviderResolver', () => ({ setExactProviderResolver: vi.fn() }))
     vi.doMock('./services/modelMetadata', () => ({ initModelMetadataRegistry: vi.fn() }))
-    vi.doMock('./services/StoreSyncService', () => ({ default: { subscribe: storeSyncMock } }))
     vi.doMock('./services/topicDeletionSubscription', () => ({
       subscribeTopicDeletionEvents: topicMock
     }))
@@ -415,45 +396,14 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
     // Deterministic gate proof: store-free inits already ran, TopicDeletion
     // has not — the barrier is still pending.
     expect(importError).toBeNull()
-    expect(events).toEqual(['StoreSync', 'WebTrace'])
+    expect(events).toEqual(['WebTrace'])
     expect(topicMock).not.toHaveBeenCalled()
 
     resolveReadiness()
     await flushMicrotasks()
     expect(topicMock).toHaveBeenCalledTimes(1)
-    expect(events).toEqual(['StoreSync', 'WebTrace', 'TopicDeletion'])
+    expect(events).toEqual(['WebTrace', 'TopicDeletion'])
     expect(warnSpy).not.toHaveBeenCalled()
-    expect(withContextSpy.mock.calls.filter((c) => c[0] === 'Bootstrap').length).toBe(1)
-    expect(unhandled.length).toBe(0)
-  })
-
-  it('StoreSync throw is bounded to one warning with error; WebTrace still runs sync and TopicDeletion after barrier', async () => {
-    const storeSyncError = new Error('storeSync boom')
-    const events: string[] = []
-    const storeSyncThrow = vi.fn(() => {
-      events.push('StoreSync:throw')
-      throw storeSyncError
-    })
-    const topicOk = vi.fn(() => events.push('TopicDeletion'))
-    const webTraceOk = vi.fn(() => events.push('WebTrace'))
-    const {
-      events: got,
-      warnSpy,
-      withContextSpy,
-      importError
-    } = await loadInit({
-      storeSyncImpl: storeSyncThrow,
-      topicImpl: topicOk,
-      webTraceImpl: webTraceOk
-    })
-    void got
-    expect(importError).toBeNull()
-    expect(events).toEqual(['StoreSync:throw', 'WebTrace', 'TopicDeletion'])
-    expect(warnSpy).toHaveBeenCalledTimes(1)
-    expect(String(warnSpy.mock.calls[0][0])).toMatch(/StoreSync/i)
-    expect(warnSpy.mock.calls[0][1]).toBe(storeSyncError)
-    expect(topicOk).toHaveBeenCalledTimes(1)
-    expect(webTraceOk).toHaveBeenCalledTimes(1)
     expect(withContextSpy.mock.calls.filter((c) => c[0] === 'Bootstrap').length).toBe(1)
     expect(unhandled.length).toBe(0)
   })
@@ -461,20 +411,17 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
   it('TopicDeletion throw after barrier is bounded to one warning and bootstrap completes', async () => {
     const topicError = new Error('topic boom')
     const events: string[] = []
-    const storeSyncMock = vi.fn(() => events.push('StoreSync'))
     const topicThrow = vi.fn(() => {
       events.push('TopicDeletion:throw')
       throw topicError
     })
     const webTraceMock = vi.fn(() => events.push('WebTrace'))
     const { warnSpy, withContextSpy, importError } = await loadInit({
-      storeSyncImpl: storeSyncMock,
       topicImpl: topicThrow,
       webTraceImpl: webTraceMock
     })
     expect(importError).toBeNull()
-    expect(events).toEqual(['StoreSync', 'WebTrace', 'TopicDeletion:throw'])
-    expect(storeSyncMock).toHaveBeenCalledTimes(1)
+    expect(events).toEqual(['WebTrace', 'TopicDeletion:throw'])
     expect(topicThrow).toHaveBeenCalledTimes(1)
     expect(webTraceMock).toHaveBeenCalledTimes(1)
     expect(warnSpy).toHaveBeenCalledTimes(1)
@@ -488,7 +435,7 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
     const { events, warnSpy, importError } = await loadInit({ topicLoadShouldReject: true })
     expect(importError).toBeNull()
     // Store-free inits still ran; the gated subscription was skipped with a warning.
-    expect(events).toEqual(['StoreSync', 'WebTrace'])
+    expect(events).toEqual(['WebTrace'])
     expect(warnSpy).toHaveBeenCalledTimes(1)
     expect(String(warnSpy.mock.calls[0][0])).toMatch(/TopicDeletion/i)
     expect(unhandled.length).toBe(0)
@@ -497,19 +444,17 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
   it('WebTrace throw is bounded to one warning with error and bootstrap completes', async () => {
     const webTraceError = new Error('webTrace boom')
     const events: string[] = []
-    const storeSyncMock = vi.fn(() => events.push('StoreSync'))
     const topicMock = vi.fn(() => events.push('TopicDeletion'))
     const webTraceThrow = vi.fn(() => {
       events.push('WebTrace:throw')
       throw webTraceError
     })
     const { warnSpy, withContextSpy, importError } = await loadInit({
-      storeSyncImpl: storeSyncMock,
       topicImpl: topicMock,
       webTraceImpl: webTraceThrow
     })
     expect(importError).toBeNull()
-    expect(events).toEqual(['StoreSync', 'WebTrace:throw', 'TopicDeletion'])
+    expect(events).toEqual(['WebTrace:throw', 'TopicDeletion'])
     expect(warnSpy).toHaveBeenCalledTimes(1)
     expect(String(warnSpy.mock.calls[0][0])).toMatch(/WebTrace/i)
     expect(warnSpy.mock.calls[0][1]).toBe(webTraceError)
@@ -518,35 +463,28 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
   })
 
   it('each failing initializer produces exactly one bounded warning with distinct message and error, no extra warnings', async () => {
-    const errors = [new Error('s1'), new Error('t1'), new Error('w1')]
+    const errors = [new Error('t1'), new Error('w1')]
     const events: string[] = []
-    const storeSyncThrow = vi.fn(() => {
-      events.push('StoreSync:throw')
-      throw errors[0]
-    })
     const topicThrow = vi.fn(() => {
       events.push('TopicDeletion:throw')
-      throw errors[1]
+      throw errors[0]
     })
     const webTraceThrow = vi.fn(() => {
       events.push('WebTrace:throw')
-      throw errors[2]
+      throw errors[1]
     })
     const { warnSpy, withContextSpy, importError } = await loadInit({
-      storeSyncImpl: storeSyncThrow,
       topicImpl: topicThrow,
       webTraceImpl: webTraceThrow
     })
     expect(importError).toBeNull()
-    // Store-free failures surface synchronously; the gated failure after the barrier.
-    expect(events).toEqual(['StoreSync:throw', 'WebTrace:throw', 'TopicDeletion:throw'])
-    expect(warnSpy).toHaveBeenCalledTimes(3)
-    expect(String(warnSpy.mock.calls[0][0])).toMatch(/StoreSync/i)
-    expect(warnSpy.mock.calls[0][1]).toBe(errors[0])
-    expect(String(warnSpy.mock.calls[1][0])).toMatch(/WebTrace/i)
-    expect(warnSpy.mock.calls[1][1]).toBe(errors[2])
-    expect(String(warnSpy.mock.calls[2][0])).toMatch(/TopicDeletion/i)
-    expect(warnSpy.mock.calls[2][1]).toBe(errors[1])
+    // Store-free failure surfaces synchronously; the gated failure after the barrier.
+    expect(events).toEqual(['WebTrace:throw', 'TopicDeletion:throw'])
+    expect(warnSpy).toHaveBeenCalledTimes(2)
+    expect(String(warnSpy.mock.calls[0][0])).toMatch(/WebTrace/i)
+    expect(warnSpy.mock.calls[0][1]).toBe(errors[1])
+    expect(String(warnSpy.mock.calls[1][0])).toMatch(/TopicDeletion/i)
+    expect(warnSpy.mock.calls[1][1]).toBe(errors[0])
     expect(withContextSpy.mock.calls.filter((c) => c[0] === 'Bootstrap').length).toBe(1)
     expect(unhandled.length).toBe(0)
   })
@@ -554,7 +492,7 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
   it('store import failure skips only store-dependent init with a warning; store-free inits already ran', async () => {
     const { events, warnSpy, importError } = await loadInit({ storeLoadShouldReject: true })
     expect(importError).toBeNull()
-    expect(events).toEqual(['StoreSync', 'WebTrace'])
+    expect(events).toEqual(['WebTrace'])
     expect(warnSpy).toHaveBeenCalledTimes(1)
     expect(String(warnSpy.mock.calls[0][0])).toMatch(/Store import failed/)
     expect(unhandled.length).toBe(0)
@@ -564,41 +502,37 @@ describe('init.ts — async-barrier bootstrap failure isolation (behavioral)', (
     const { events, topicImpl, importError } = await loadInit({ readiness: 'reject' })
     expect(importError).toBeNull()
     expect(topicImpl).toHaveBeenCalledTimes(1)
-    expect(events).toEqual(['StoreSync', 'WebTrace', 'TopicDeletion'])
+    expect(events).toEqual(['WebTrace', 'TopicDeletion'])
     expect(unhandled.length).toBe(0)
   })
 
   it('bootstrap module completes without unhandled rejection when initializer throws (continuation proof)', async () => {
     const events: string[] = []
-    const storeSyncThrow = vi.fn(() => {
-      events.push('StoreSync:throw')
+    const webTraceThrow = vi.fn(() => {
+      events.push('WebTrace:throw')
       throw new Error('boom')
     })
     const topicMock = vi.fn(() => events.push('TopicDeletion'))
-    const webTraceMock = vi.fn(() => events.push('WebTrace'))
     const { warnSpy, importError } = await loadInit({
-      storeSyncImpl: storeSyncThrow,
       topicImpl: topicMock,
-      webTraceImpl: webTraceMock
+      webTraceImpl: webTraceThrow
     })
     expect(importError).toBeNull()
-    expect(events).toEqual(['StoreSync:throw', 'WebTrace', 'TopicDeletion'])
+    expect(events).toEqual(['WebTrace:throw', 'TopicDeletion'])
     expect(warnSpy).toHaveBeenCalledTimes(1)
     expect(unhandled.length).toBe(0)
   })
 
   it('uses exactly one bootstrap logger context (withContext Bootstrap called once) even when failures occur', async () => {
     const events: string[] = []
-    const storeSyncThrow = vi.fn(() => {
-      events.push('StoreSync:throw')
+    const webTraceThrow = vi.fn(() => {
+      events.push('WebTrace:throw')
       throw new Error('x')
     })
     const topicMock = vi.fn(() => events.push('TopicDeletion'))
-    const webTraceMock = vi.fn(() => events.push('WebTrace'))
     const { withContextSpy, importError } = await loadInit({
-      storeSyncImpl: storeSyncThrow,
       topicImpl: topicMock,
-      webTraceImpl: webTraceMock
+      webTraceImpl: webTraceThrow
     })
     expect(importError).toBeNull()
     const bootstrapCalls = withContextSpy.mock.calls.filter((c) => c[0] === 'Bootstrap')
