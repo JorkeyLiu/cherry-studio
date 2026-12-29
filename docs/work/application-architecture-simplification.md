@@ -1,6 +1,6 @@
 # 应用架构简化计划（Application Architecture Simplification）
 
-> **状态**：活跃计划（`docs/work/`）。本文不是 ADR；条目状态以回填证据为准，未回填的按待验证处理。A0 核实完成；A1、A2、A3 已实施，并已在组合分支以代码 `dd7bed5eb8`（Node v24.11.1 / pnpm 10.27.0）完成最终验证（§4）。A4–A7 仍为候选，不在本分支实施。
+> **状态**：活跃计划（`docs/work/`）。本文不是 ADR；条目状态以回填证据为准，未回填的按待验证处理。A0 核实完成；A1、A2、A3 已实施，并已在组合分支以代码 `dd7bed5eb8`（Node v24.11.1 / pnpm 10.27.0）完成最终验证（§4）。A5–A7 仍为候选。A4 首批四项已完成（§3 边界与验证记录）；A4 后续清单项未处理，不宣称全部完成。
 > **与 S 系列的关系**：本文与 [应用运行时演进蓝图](application-runtime-evolution-blueprint.md) 的 S0–S5 分开编号、分开证据。本文不继承、不关闭、不重开 S0–S5 的任何结论；S 系列残余项只作为本文核实问题的输入，不作为本文结论。
 > **治理边界**：持久语义由 ADR 唯一治理（见蓝图 §2 链接的投影完备性、上下文窗口、视口定位、分支治理）。本文与 ADR 冲突时以 ADR 为准；任一条目需要改动 ADR 语义时先停止，回治理决策流程。
 > **纪律**：先核实、后决定；每项写明可消除职责、保护边界与停止条件；不新增全局框架、不新增产品语义、不预设达标线。
@@ -19,7 +19,7 @@
 | A1 | 退休 Redux StoreSync（已实施并验证，`ad1bf6abea`） | 已消除：Renderer `StoreSyncService` 中间件广播与白名单、Main `StoreSyncService` 转发、preload/shared 中仅服务于 Redux 同步的通道（本地 joint 同 dispatch 原子安装取代二次跟发+广播） | 本地原子性与失效语义不变；Main `ReduxService` 保留；非 Redux 同步的独立窗口通信保留 | A0 未证唯一生产接收窗口；或退休后出现本地失效丢失、跨窗状态不一致的可复现证据；或生产接收方依赖白名单广播的 action 类型 → 停止，不以新的轮询/重同步机制替代（组合最终验证未触发） |
 | A2 | 收敛 pluginEngine 重复生命周期（已实施并验证，`f962f9c778`） | 已消除：三路径重复的请求生命周期编排收敛为单一 `executeRequestLifecycle`（公共生命周期三变一），仅经执行 body closure 与递归重入 closure 表达路径差异 | 三路径差异保留：图像路径不应用 middlewares 的既有差异；流式路径的字符串模型解析后 `context.model` 更新与流式句柄直传 `transformResult`、`onRequestEnd` 时机（流式为流开始响应时触发）；插件顺序与上下文配置不变 | 收敛须抹平任一路径的语义差异；或插件顺序、模型解析、上下文配置出现可观察差异；或相关测试变红且无法归因 → 停止（组合最终验证未触发） |
 | A3 | Main retry attempt 权威有效性（已实施并验证，`46f8797874`） | 基线结论保留（见 §3）：六入口转发 `resendAttemptId` 但基线 Main 未做权威判定；实施后旧执行迟写不再取得写入资格 | Main 成功接受同一回复最新执行后，旧执行失去写入与显示资格、尽力取消、不报错；不改变普通编辑/翻译与其他消息并行；失败的新重试不作取代；已 ack 行不撤销；权威状态为连接 TEMP 表，非永久迁移 | 实施越出下述策略边界或出现旧执行仍可写入/显示的可复现证据 → 停止并重开（组合最终验证未触发） |
-| A4 | 配置反向依赖 | 配置模块反向依赖服务/运行时模块的倒置 import 边（以核实清单为准，如配置层依赖 `ReduxService` 一类） | 配置值、默认值与加载时机语义不变；依赖方向只能由“配置依赖服务”改为“服务依赖配置” | 消除倒置边须改变加载时机或默认值语义，或形成新循环依赖 → 停止 |
+| A4 | 配置归属核实；四项原生配置首批收敛至 Main（首批完成） | 配置模块反向 import 假说已由代码证伪（见 §3）；四项 `tray`/`trayOnClose`/`launchToTray`/`disableHardwareAcceleration` 已改为 Main-owned：Renderer 副本移除，单键更新经校验与联动规则落 Main，原生行为只读 Main 键 | 本机 Main 既有键优先；旧备份/旧持久化中的四项 Redux 副本仅忽略/移除；默认值、原生生效时机、OS 登录项、L3 格式与其他偏好不变 | 四项之外的后续项未完成，不得宣称全部收敛；任一后续项须改变加载时机/默认值语义或形成新循环依赖 → 停止 |
 | A5 | 知识库文件资源恢复 | 候选：与既有恢复机制重复的恢复扫描/手写恢复逻辑（以核实清单为准） | 文件与索引一致性；不删除用户文件；恢复失败 fail-closed，不静默跳过 | 恢复路径须删除或重建用户文件，或权威数据源不明确 → 停止 |
 | A6 | 知识库文件资源所有权 | 候选：多头所有权（多处可删除/清理同一文件资源）中多余的一方 | 单一所有者；删除须核对引用；所有权转移不得伴随未核实的机制替换 | 所有权收敛须数据迁移，或与 A5 恢复语义冲突 → 停止，先定所有权再谈恢复 |
 | A7 | 提交与投影交接（仅候选） | 暂不主张可消除任何职责；仅登记为候选观察项 | Main ack、publication 与投影完备性 ADR 边界不变 | 观察结论若要求改动 ADR 语义 → 立即停止，不立项 |
@@ -52,9 +52,26 @@
 
 **实施结论（已实施并验证）**：`46f8797874`（`fix(chat): make latest accepted retry authoritative`，经 `a98f6315ee` 合入）已落地上述策略：Main 在接受执行时登记 attempt 权威（`registerResendAttempt`，单调 revision），`assertResendAttemptCurrent` 在六入口写入前校验当前性；Main 成功接受同一回复的最新执行后，旧执行失去写入与显示资格、尽力取消、不报错；不改变普通编辑/翻译、其他消息并行；失败的新重试不作取代。权威状态存于连接级 TEMP 表（`temp_chat_resend_attempt_authority` 等，随连接消失），非永久迁移、无 schema 变更。Renderer 经执行镜像联动显示资格；组合最终验证含 `s64-semantic-resend` 真实连续重试的 DOM/Redux/SQLite 核对（§4）。
 
-### A4 配置反向依赖
+### A4 配置归属核实：四项原生配置（首批完成）
 
-核实对象：配置模块对服务/运行时模块的反向 import 边清单。可消除的仅是倒置边本身；配置的取值来源、默认值与加载时机属于保护边界，任何需要改变加载时机的收敛都应停止并单独决策。
+**“仅 import”假说纠正（以代码为准）**：`src/main/services/ConfigManager.ts:17-26,28-47` 只导入 shared 常量/语言归一化与原生配置类型、`@types`、electron、`electron-store` 与 `uuid`；`ConfigKeys` 枚举在 `:28-47`，无 `ReduxService` import，配置模块本身不反向依赖服务层。实际方向为服务→配置（`WindowService`/`TrayService`/`ThemeService`/`ipc`/`main/index.ts` 等导入 `configManager`）。真实反向依赖在另一侧：Main 经 `ReduxService` 回读 Renderer Redux——API Server 配置读 `state.settings`（`src/main/apiServer/config.ts:19-34`，缺 `apiKey` 时还反向 dispatch 回写）、提供商列表读 `state.llm.providers`（`src/main/apiServer/utils/index.ts:25`、`src/main/apiServer/routes/knowledge/handlers.ts:133`）、知识库读 `state.knowledge.bases`（同文件 `:44` 等）。仅按 import 边判定归属会误判，故归属以逐项源码为准（见下）。
+
+**API 与联动（当前源码）**：共享线类型在 `packages/shared/config/nativeConfig.ts:14-37`（`NativeConfig` 全量快照、`NativeConfigKey`、`nativeConfigKeys`、`NativeConfigUpdate` 单键请求，JSON-only）；通道仅 `NativeConfig_Get/Update`（`IpcChannel.ts:70-71`，旧四通道 `App_SetLaunchToTray/App_SetTray/App_SetTrayOnClose/App_SetDisableHardwareAcceleration` 已移除），Main 处理器（`src/main/ipc.ts:213-218`）与 preload `window.api.nativeConfig.get/update`（`src/preload/index.ts:386-390`）均返回 Main 确认的完整快照。`ConfigManager.getNativeConfig()`（`:195-202`）只读不写：经既有 getter（`getLaunchToTray :99-101`、`getTray :103-105`、`getTrayOnClose :107-109`、`getDisableHardwareAcceleration :186-188`，缺省均 `false`）组装，存量组合原样返回。`updateNativeConfig()`（`:212-236`）先经 `parseNativeConfigUpdate`（`:56-72`）校验（拒非对象/数组、缺失或额外字段、未知键、非 boolean，不过持久化不触碰），再应用联动规则：启用子项 `trayOnClose`/`launchToTray` → `tray=true`；关闭 `tray` → 两子项清零；仅对实际变化键做一次批量 `store.set(partial)`，成功且 `tray` 实际变化时才通知托盘订阅者，持久化错误原样向上抛且不通知；返回重读的持久化快照。通用 `set()`（`:270-275`）对原生键（含 `key.` 前缀）抛错，禁止绕过该边界。四项 Renderer 副本已从 `SettingsState`/初值/reducer 移除（`src/renderer/src/store/settings.ts` 对应字段已删）；`useSettings` 只保留 `setLaunch(launchOnBoot)`（`:48-51`），不再写四项——先前四键经 `useSettings` 双写仅为已移除的历史形态，本文不再作现在时描述。设置页改由页面局部投影 `useNativeConfig`（`src/renderer/src/pages/settings/useNativeConfig.ts:20-92`）读取：Main `get()` 成功前 `config` 为 `null`（控件禁用、重试入口），写入串行化且仅从确认快照发出，界面只被 Main 返回确认快照替换，联动由 Main 决定不于 Renderer 复算；`disableHardwareAcceleration` 仅在确认写入成功后触发重启确认路径（`GeneralSettings.tsx` 中 `updateNativeConfigValue`/`renderNativeConfigSwitch`）。
+
+**兼容（旧备份/旧持久化）**：本机 Main 既有键优先。redux-persist 升至 version 235（`src/renderer/src/store/index.ts:562-563`）：迁移 `'235'`（`src/renderer/src/store/migrate.ts:5008-5028`）删除 `settings` 中四项旧副本、绝不发送给 Main、其余设置不动，幂等且容忍缺失容器；`settingsPersistTransform`（`settings.ts:310-338`，白名单 `settings`， persist 与 rehydrate 双向剥离，`index.ts:69,563` 接线）兜底绕过迁移的同版本/未来 payload。代码事实：L3 直备份只复制 IndexedDB、Local Storage 与 Data（`BackupManager.ts:888`），启动恢复只替换 `*.restore` 对应目录（`:559-561,648,655`），不触 electron-store——旧备份即使带回旧 Redux payload，四项也会被迁移/transform 剥离，本机 Main 键不被覆盖；新机无原生键时按缺省 `false` 生效。不变项：缺省值、原生生效时机（`disableHardwareAcceleration` 在 `main/index.ts:64-66` 于 app 就绪前读取、仅下次启动生效，故确认弹窗仍提示重启；`launchToTray` 在 `:152-155` 读取；`tray`/`trayOnClose` 运行时读取）、OS 登录项、L3 格式、其他偏好。
+
+**范围与限制（保留）**：本批仅四项（首批完成）；四项以外的后续项未完成、不宣称收敛，后续清单仅登记已知归属。【验证记录简记】`CI=1 pnpm test` exit 0（14214 pass、72 skipped）、`pnpm build` exit 0；`pnpm test:e2e tests/e2e/specs/settings/{tray-settings-local-wins,removed-capabilities}.spec.ts` 五项通过（含 v234 冲突同 profile 重启场景）。未覆盖边界：非真实 L3 全流程恢复、OS 登录项与硬件加速 relaunch 未实测；单测覆盖更新成功/失败路径。评审结论：本项只收拢 device-local 原生配置读写边界并移除 Renderer 镜像，未改变投影完备性、上下文窗口、分支、模型元数据与应用身份等 ADR 的持久语义——普通聊天仍以 Main SQLite 为权威、Redux 仍是投影/配置面、提供商仍是 user-defined connections（本批未迁移 `llm`），与既有 ADR 无冲突。
+
+**A4 后续配置归属清单（简明，以代码为准，本批不处理）**：
+
+| 项 | 当前归属（代码事实） | 后续要点 |
+|---|---|---|
+| 语言 `language` | 双写双读：Renderer `settings.language`（初值 `navigator.language`，`settings.ts:348`）与 Main `ConfigKeys.Language`（缺省 `app.getLocale()`，`ConfigManager.ts:82-89`）；Main 侧 locales/托盘/菜单/更新器读原生副本，Renderer 设置页双写（`GeneralSettings.tsx:117-123`） | 待决定权威副本与备份恢复行为，不在本批 |
+| 主题 `theme` | 双写双读：Renderer `settings.theme`（缺省 `system`，`settings.ts:358`）与 Main `ConfigKeys.Theme`（缺省 `system`，`ConfigManager.ts:91-97`）；`ThemeService` 读原生副本，`ThemeProvider` 经 `window.api.setTheme` 同步 | 同上，待后续核实 |
+| 其余原生配置 | `ConfigKeys` 其余键（`ZoomFactor`/`shortcuts`/`autoUpdate`/`testPlan`/`testChannel`/`enableDataCollection`/`useSystemTitleBar`/`proxy`/`enableDeveloperMode`/`clientId`/`gitBashPath` 等，`ConfigManager.ts:28-47`）以 Main electron-store 为原生读写点；其中 `autoUpdate`/`testPlan`/`testChannel`/`useSystemTitleBar`/`enableDeveloperMode` 在 Renderer `settings` 亦有副本并经 `useSettings.ts` 镜像双写（非四项，仍为现行形态，见各 setter 行号） | 逐项区分原生键与镜像副本，不预设接口 |
+| `launchOnBoot` | 无 `ConfigKeys`：唯一持久副本在 Renderer `settings.launchOnBoot`（`useSettings.ts:48-51` 只写该键），Main 仅经 IPC 调 `AppService` 写 OS 登录项（`app.setLoginItemSettings`，Linux 为 autostart 文件，`AppService.ts:25-29`） | 备份恢复不重放该调用；恢复语义待单独决策 |
+| API Server / 提供商 / 知识库 | Renderer Redux 为存量源：`settings.apiServer`、`llm.providers`、`knowledge.bases`，Main 经 `ReduxService.select` 读取（见上段行号） | 属下方反向依赖，本批不迁移 |
+| `ReduxService` 反向依赖 | `ApiServerService.ts:14,41` 与 `apiServer/` 多处导入 `reduxService` 回读/回写 Renderer 状态；`ConfigManager` 不在该链上 | 方向与归属待后续核实，不在本批消除 |
 
 ### A5 知识库文件资源恢复
 
@@ -78,4 +95,4 @@
 ## 5. 不做事项与开放问题
 
 - 不做：在无新证据时扩大已实施条目（A0–A3）的范围、合并三条 plugin 路径的语义差异、改变配置加载时机、迁移知识库文件所有权或恢复路径。
-- 开放：A4–A7 仍为候选，须逐项核实后再决定是否立项；A5/A6 顺序以所有权核实结果为准。
+- 开放：A5–A7 仍为候选，须逐项核实后再决定是否立项；A4 首批四项已完成，后续清单项未处理、不宣称全部完成，其余配置归属按 §3 清单逐项核实；A5/A6 顺序以所有权核实结果为准。
