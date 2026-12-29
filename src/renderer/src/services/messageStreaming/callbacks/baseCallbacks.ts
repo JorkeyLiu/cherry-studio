@@ -137,6 +137,13 @@ interface BaseCallbacksDependencies {
     blockIdsToDelete?: readonly string[]
   ) => Promise<unknown>
   assistant: Assistant
+  /**
+   * Optional execution-authority hook (see callbacks/index): after each
+   * awaited terminal boundary the continuation re-checks currency before
+   * any Redux dispatch, rename, notification, persist, or emit. Absent =
+   * always current (ordinary callers unchanged).
+   */
+  isExecutionCurrent?: () => boolean
   getCurrentThinkingInfo?: () => { blockId: string | null; millsec: number }
 }
 
@@ -154,6 +161,7 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
   } = deps
   // Captured request route (never re-derived from latest active when pinned).
   const pinnedRequestRoute: string | null | undefined = deps.requestRoute
+  const isExecutionCurrent = (): boolean => deps.isExecutionCurrent?.() ?? true
   const executionState: AssistantExecutionState = blockManager.executionState
 
   const startTime = Date.now()
@@ -245,6 +253,9 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
       // text even though the owner is about to dispose (which cancels RAF).
       await blockManager.quiesceWrites()
       blockManager.drainMirrors()
+      // Superseded while quiescing: exit silently (no notification, Redux,
+      // persist, or emit) — the winning execution owns this message now.
+      if (!isExecutionCurrent()) return
       const isErrorTypeAbort = isAbortError(error)
       const isErrorTypeTimeout = isTimeoutError(error)
       const serializableError = serializeError(error)
@@ -271,6 +282,8 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
         }
       }
 
+      // Superseded while notifying: drop every remaining side effect.
+      if (!isExecutionCurrent()) return
       const possibleBlockId = findBlockIdForCompletion()
 
       if (possibleBlockId) {
@@ -410,6 +423,8 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
 
       const errorBlock = createErrorBlock(assistantMsgId, serializableError, { status: MessageBlockStatus.SUCCESS })
       await blockManager.handleBlockTransition(errorBlock, MessageBlockType.ERROR)
+      // Superseded during the transition: no terminal Redux/persist/emit.
+      if (!isExecutionCurrent()) return
       const messageErrorUpdate = {
         status: isErrorTypeAbort ? AssistantMessageStatus.SUCCESS : AssistantMessageStatus.ERROR
       }
@@ -467,6 +482,8 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
       // Scoped to this execution's blocks via the BlockManager barrier — no
       // global wait, no cross-message blocking.
       await blockManager.quiesceWrites()
+      // Superseded while quiescing: never reach estimate/persist/Redux.
+      if (!isExecutionCurrent()) return
       // Withheld Redux mirrors (a frame that never fired) are drained inline
       // so the success-final projection publishes complete text before the
       // owner disposes (which cancels RAF). DB writes are untouched.
@@ -562,6 +579,7 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
           }
         }
 
+        if (!isExecutionCurrent()) return
         const duration = Date.now() - startTime
         const content = loaded ? getMainTextContent(latestAssistantMsg) : getLocalMainTextContent()
 
@@ -593,6 +611,8 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
             response?.usage?.completion_tokens === 0)
         ) {
           const usage = await estimateMessagesUsage({ assistant, messages: finalContextWithAssistant })
+          // Superseded during the estimate: no persist or terminal effects.
+          if (!isExecutionCurrent()) return
           response.usage = usage
         }
 
@@ -672,9 +692,15 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
             foldedAwayBlockIds
           )
         } catch (error) {
+          // A stale final save signals supersession (never a dummy success):
+          // exit silently instead of interpreting or surfacing the failure.
+          if (!isExecutionCurrent()) return
           logger.error(`[onComplete] Final atomic persist failed for message ${assistantMsgId}:`, error as Error)
           throw error
         }
+        // Superseded after the commit landed: the winner owns the terminal
+        // projection now — no Redux, rename, or MESSAGE_COMPLETE from here.
+        if (!isExecutionCurrent()) return
         // Redux AFTER the successful commit (DB-first), only when still
         // loaded: folded-away rows dropped, converged thinking blocks +
         // terminal block, then message. Detached executions never inject.
@@ -738,6 +764,7 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
         // 永不触发；fire-and-forget，保留 catch 日志，不 await，不重复调用。
         // The captured request route is used even if the active branch
         // switched during completion; never re-derive from latest active here.
+        if (!isExecutionCurrent()) return
         const namingRoute =
           pinnedRequestRoute !== undefined ? pinnedRequestRoute : selectActiveBranchId(latestState, topicId)
         void Promise.resolve(autoRenameTopic(assistant, topicId, namingRoute)).catch((error: unknown) =>
@@ -778,9 +805,11 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
       try {
         await saveFinalUpdatesAtomically(assistantMsgId, topicId, finalMessageUpdates, finalBlocks)
       } catch (error) {
+        if (!isExecutionCurrent()) return
         logger.error(`[onComplete] Final atomic persist failed for message ${assistantMsgId}:`, error as Error)
         throw error
       }
+      if (!isExecutionCurrent()) return
       // Redux AFTER the successful commit (DB-first): the store converges to
       // exactly what the single transaction persisted. Detached never injects.
       if (isLoaded()) {

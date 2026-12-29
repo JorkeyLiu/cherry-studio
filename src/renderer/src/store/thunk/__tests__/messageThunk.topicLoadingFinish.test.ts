@@ -268,6 +268,8 @@ function freshState(): StoreState {
   }
 }
 
+let echoAttemptRevision = 0
+
 function echoAck(
   topicId: string,
   message: { id: string },
@@ -277,12 +279,23 @@ function echoAck(
   _a: unknown,
   branchId: unknown
 ) {
+  const isAssistant = (message as { role?: string }).role === 'assistant'
   return {
     topicId,
     branchId: (branchId as string | null | undefined) ?? null,
     messageId: message.id,
     createdMessageIds: [message.id],
-    mutableMessageIds: [message.id]
+    mutableMessageIds: [message.id],
+    ...(isAssistant
+      ? {
+          attempt: {
+            messageId: message.id,
+            attemptId: `attempt-init-${message.id}`,
+            attemptRevision: ++echoAttemptRevision,
+            attemptEpoch: 'test-epoch'
+          }
+        }
+      : {})
   }
 }
 

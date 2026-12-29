@@ -42,10 +42,40 @@ export interface SyntheticStreamConfig {
   chunkDelayMs: number
 }
 
+/**
+ * One scripted streaming response, consumed in request-arrival order by the
+ * first streaming chat-completions request whose last user content includes
+ * `marker`. Same bounds as the synthetic seam. Requests that do not match
+ * the head marker (or non-streaming requests) fall through to the default
+ * echo routes and do not consume the queue.
+ */
+export interface ScriptedStreamResponse {
+  marker: string
+  answer: string
+  chunkSize: number
+  chunkDelayMs: number
+}
+
+export function normalizeScriptedStreamResponses(responses: ScriptedStreamResponse[]): ScriptedStreamResponse[] {
+  if (!Array.isArray(responses)) throw new Error('scripted stream responses must be an array')
+  return responses.map((config) => normalizeSyntheticStreamConfig(config))
+}
+
 /** Typed seam for the in-process owner of one mock server instance. */
 export interface MockServerHandle extends MockServerPort {
   setSyntheticStream(config: SyntheticStreamConfig): void
   clearSyntheticStream(): void
+}
+
+/**
+ * Narrow extension carrying the scripted-stream queue capability. Kept
+ * separate from `MockServerHandle` so existing literal constructions of
+ * the base handle (other harnesses/tests) stay compatible; only the real
+ * server created here (and consumers that opt in) see the extra methods.
+ */
+export interface ScriptedMockServerHandle extends MockServerHandle {
+  queueScriptedStreams(responses: ScriptedStreamResponse[]): void
+  clearScriptedStreams(): void
 }
 
 export function normalizeSyntheticStreamConfig(config: SyntheticStreamConfig): SyntheticStreamConfig {
@@ -911,6 +941,7 @@ function createMockServer(): Promise<MockServerHandle> {
   // behavior so no thinking-format config leaks across specs.
   anthropicThinkingBehaviors.clear()
   let activeSyntheticStream: ActiveSyntheticStream | null = null
+  let scriptedStreams: ActiveSyntheticStream[] = []
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       let body = ''
@@ -998,6 +1029,35 @@ function createMockServer(): Promise<MockServerHandle> {
               'Cache-Control': 'no-cache',
               Connection: 'keep-alive'
             })
+
+            // Scripted queue route: head-of-line only. A matching streaming
+            // request consumes the head response in arrival order; anything
+            // else falls through untouched (queue preserved for its request).
+            const scriptedHead = scriptedStreams[0]
+            if (
+              scriptedHead &&
+              typeof lastUserContent === 'string' &&
+              lastUserContent.includes(scriptedHead.config.marker)
+            ) {
+              scriptedStreams.shift()
+              let i = 0
+              const timer = setInterval(() => {
+                if (res.writableEnded || res.destroyed) {
+                  clearInterval(timer)
+                  return
+                }
+                res.write(`data: ${JSON.stringify(scriptedHead.chunks[i])}\n\n`)
+                i += 1
+                if (i >= scriptedHead.chunks.length) {
+                  clearInterval(timer)
+                  res.write('data: [DONE]\n\n')
+                  res.end()
+                }
+              }, scriptedHead.config.chunkDelayMs)
+              res.on('close', () => clearInterval(timer))
+              res.on('error', () => clearInterval(timer))
+              return
+            }
 
             // Synthetic diagnostic route: exact opt-in per live server only;
             // no marker hit keeps every pre-existing route byte-identical.
@@ -1235,18 +1295,25 @@ function createMockServer(): Promise<MockServerHandle> {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address()
       if (typeof addr === 'object' && addr !== null) {
-        const handle: MockServerHandle = {
+        const handle: ScriptedMockServerHandle = {
           port: addr.port,
           setSyntheticStream(config) {
             activeSyntheticStream = buildSyntheticChunks(normalizeSyntheticStreamConfig(config))
           },
           clearSyntheticStream() {
             activeSyntheticStream = null
+          },
+          queueScriptedStreams(responses) {
+            scriptedStreams = normalizeScriptedStreamResponses(responses).map((config) => buildSyntheticChunks(config))
+          },
+          clearScriptedStreams() {
+            scriptedStreams = []
           }
         }
         handleByServer.set(server, handle)
         server.once('close', () => {
           activeSyntheticStream = null
+          scriptedStreams = []
           handleByServer.delete(server)
         })
         resolve(handle)
@@ -1265,6 +1332,7 @@ export function stopMockServer(): void {
   if (server) {
     // Owned config is released before/with the owned server, never globally.
     handleByServer.get(server)?.clearSyntheticStream()
+    ;(handleByServer.get(server) as ScriptedMockServerHandle | undefined)?.clearScriptedStreams()
     server.close()
     ;(globalThis as any).__mockOpenAIServer = null
   }

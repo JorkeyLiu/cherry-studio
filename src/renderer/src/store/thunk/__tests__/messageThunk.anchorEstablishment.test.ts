@@ -33,33 +33,38 @@ import { type ChatReadFixture, createChatReadFixture } from './helpers/chatReadS
 
 // --- Mocks ----------------------------------------------------------------
 
-const { mocks } = vi.hoisted(() => ({
-  mocks: {
-    ensureTopicAnchorEstablished: vi.fn(),
-    appendMessage: vi.fn(),
-    insertMessagesAfterAnchor: vi.fn(),
-    addMessage: vi.fn((p: unknown) => ({ type: 'newMessages/addMessage', payload: p })),
-    upsertManyBlocks: vi.fn(),
-    updateTopicUpdatedAt: vi.fn((p: unknown) => ({ type: 'updateTopicUpdatedAt', payload: p })),
-    messagesReceived: vi.fn((p: unknown) => ({ type: 'newMessages/messagesReceived', payload: p })),
-    createAssistantMessage: vi.fn((assistantId: string, topicId: string) => ({
-      id: `asst-${topicId}`,
-      assistantId,
-      topicId,
-      role: 'assistant',
-      askId: 'user-1',
-      status: AssistantMessageStatus.PENDING,
-      blocks: []
-    })),
-    setTopicLoading: vi.fn((p: unknown) => ({ type: 'newMessages/setTopicLoading', payload: p })),
-    setCurrentTopicId: vi.fn((p: unknown) => ({ type: 'newMessages/setCurrentTopicId', payload: p })),
-    applyAppendAck: vi.fn((p: unknown) => ({ type: 'newMessages/applyAppendAcknowledgment', payload: p })),
-    loadTopicSegmentsThunk: vi.fn(),
-    queueAdd: vi.fn(),
-    transformMessagesAndFetch: vi.fn(),
-    applyInserted: vi.fn((p: unknown) => ({ type: 'newMessages/applyInsertedMessagesAfterAnchor', payload: p }))
+const { mocks } = vi.hoisted(() => {
+  let assistantStubCounter = 0
+  return {
+    mocks: {
+      ensureTopicAnchorEstablished: vi.fn(),
+      appendMessage: vi.fn(),
+      insertMessagesAfterAnchor: vi.fn(),
+      addMessage: vi.fn((p: unknown) => ({ type: 'newMessages/addMessage', payload: p })),
+      upsertManyBlocks: vi.fn(),
+      updateTopicUpdatedAt: vi.fn((p: unknown) => ({ type: 'updateTopicUpdatedAt', payload: p })),
+      messagesReceived: vi.fn((p: unknown) => ({ type: 'newMessages/messagesReceived', payload: p })),
+      createAssistantMessage: vi.fn((assistantId: string, topicId: string) => ({
+        // Unique per stub (production ids are unique): multi-model siblings are
+        // distinct message rows and must never mirror-collide.
+        id: `asst-${topicId}-${++assistantStubCounter}`,
+        assistantId,
+        topicId,
+        role: 'assistant',
+        askId: 'user-1',
+        status: AssistantMessageStatus.PENDING,
+        blocks: []
+      })),
+      setTopicLoading: vi.fn((p: unknown) => ({ type: 'newMessages/setTopicLoading', payload: p })),
+      setCurrentTopicId: vi.fn((p: unknown) => ({ type: 'newMessages/setCurrentTopicId', payload: p })),
+      applyAppendAck: vi.fn((p: unknown) => ({ type: 'newMessages/applyAppendAcknowledgment', payload: p })),
+      loadTopicSegmentsThunk: vi.fn(),
+      queueAdd: vi.fn(),
+      transformMessagesAndFetch: vi.fn(),
+      applyInserted: vi.fn((p: unknown) => ({ type: 'newMessages/applyInsertedMessagesAfterAnchor', payload: p }))
+    }
   }
-}))
+})
 
 vi.mock('@logger', () => ({
   loggerService: {
@@ -278,6 +283,8 @@ const deepFreeze = <T>(value: T): T => {
 
 // --- Tests ----------------------------------------------------------------
 
+let echoAttemptRevision = 0
+
 describe('messageThunk anchor hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -298,23 +305,46 @@ describe('messageThunk anchor hooks', () => {
         branchId: (branchId as string | null | undefined) ?? null,
         messageId: message.id,
         createdMessageIds: [message.id],
-        mutableMessageIds: [message.id]
+        mutableMessageIds: [message.id],
+        ...((message as { role?: string }).role === 'assistant'
+          ? {
+              attempt: {
+                messageId: message.id,
+                attemptId: `attempt-init-${message.id}`,
+                attemptRevision: ++echoAttemptRevision,
+                attemptEpoch: 'test-epoch'
+              }
+            }
+          : {})
       })
     )
-    mocks.insertMessagesAfterAnchor.mockResolvedValue({
-      affectedFileIds: [],
-      remainingReferenceCounts: {},
-      topicId: 'topic-1',
-      branchId: null,
-      afterMessageId: 'asst-msg-1',
-      insertedMessages: [{ id: 'asst-new', topicId: 'topic-1', role: 'assistant', blocks: [] }],
-      insertedBlocks: [],
-      insertedMessageIds: ['asst-new'],
-      patchedMessageIds: [],
-      beforeMessageId: 'asst-msg-1',
-      nextMessageId: null,
-      mutableMessageIds: ['asst-new']
-    })
+    mocks.insertMessagesAfterAnchor.mockImplementation(
+      async (_topicId: string, _anchorId: string, entries: Array<{ message: { id: string } }>) => {
+        const newId = entries[0].message.id
+        return {
+          affectedFileIds: [],
+          remainingReferenceCounts: {},
+          topicId: 'topic-1',
+          branchId: null,
+          afterMessageId: 'asst-msg-1',
+          insertedMessages: [{ id: newId, topicId: 'topic-1', role: 'assistant', blocks: [] }],
+          insertedBlocks: [],
+          insertedMessageIds: [newId],
+          patchedMessageIds: [],
+          beforeMessageId: 'asst-msg-1',
+          nextMessageId: null,
+          mutableMessageIds: [newId],
+          attempts: [
+            {
+              messageId: newId,
+              attemptId: `attempt-append-${newId}`,
+              attemptRevision: ++echoAttemptRevision,
+              attemptEpoch: 'test-epoch'
+            }
+          ]
+        }
+      }
+    )
     storeState = {
       assistants: { assistants: [{ id: 'asst-1', settings: { contextCount: 5 }, topics: [{ id: 'topic-1' }] }] },
       messages: {

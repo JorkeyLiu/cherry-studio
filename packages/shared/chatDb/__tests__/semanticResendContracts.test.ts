@@ -25,7 +25,7 @@ function validSemanticValue() {
     removedBlockIds: ['b-old'],
     createdMessageIds: [],
     mutableMessageIds: [],
-    attempts: [{ messageId: 'a-1', attemptId: 'att-1' }]
+    attempts: [{ messageId: 'a-1', attemptId: 'att-1', attemptRevision: 1, attemptEpoch: 'epoch-1' }]
   }
 }
 
@@ -99,7 +99,7 @@ describe('semantic resend/regenerate contracts', () => {
         { message: { id: 'a-1', topicId: 't-1', blocks: [] }, blocks: [] },
         { message: { id: 'a-2', topicId: 't-1', blocks: [] }, blocks: [] }
       ],
-      attempts: [{ messageId: 'a-1', attemptId: 'x' }]
+      attempts: [{ messageId: 'a-1', attemptId: 'x', attemptRevision: 1, attemptEpoch: 'epoch-1' }]
     }
     expect(() => validateChatDbResult('chatdb:resend-user-messages', { ok: true, value: mismatch })).toThrow()
     const badCreated = { ...validSemanticValue(), createdMessageIds: ['missing-id'] }

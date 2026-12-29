@@ -203,6 +203,8 @@ const freshState = (): StoreState => ({
   topicBranch: { branchesByTopic: {}, activeBranchIdByTopic: {}, routeGenerationByTopic: {} }
 })
 
+let echoAttemptRevision = 0
+
 /** Echo a Main-issued creation acknowledgment for the appended message. */
 function echoAck(
   topicId: string,
@@ -218,7 +220,17 @@ function echoAck(
     branchId: (branchId as string | null | undefined) ?? null,
     messageId: message.id,
     createdMessageIds: [message.id],
-    mutableMessageIds: [message.id]
+    mutableMessageIds: [message.id],
+    ...((message as { role?: string }).role === 'assistant'
+      ? {
+          attempt: {
+            messageId: message.id,
+            attemptId: `attempt-init-${message.id}`,
+            attemptRevision: ++echoAttemptRevision,
+            attemptEpoch: 'test-epoch'
+          }
+        }
+      : {})
   }
 }
 

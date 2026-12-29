@@ -37,6 +37,14 @@ interface CallbacksDependencies {
     blockIdsToDelete?: readonly string[]
   ) => Promise<unknown>
   assistant: Assistant
+  /**
+   * Optional execution-authority hook: consulted after every awaited
+   * terminal boundary (quiesce, usage estimate, final persist). When it
+   * reports the execution superseded, terminal/error continuations exit
+   * silently — no Redux, rename, notification, or emit. Ordinary callers
+   * omit it (default: always current).
+   */
+  isExecutionCurrent?: () => boolean
 }
 
 export const createCallbacks = (deps: CallbacksDependencies) => {
@@ -49,7 +57,8 @@ export const createCallbacks = (deps: CallbacksDependencies) => {
     saveUpdatesToDB,
     saveFinalUpdatesAtomically,
     assistant,
-    requestRoute
+    requestRoute,
+    isExecutionCurrent
   } = deps
   // Single execution-state source: the BlockManager's own runtime instance.
   const executionState = blockManager.executionState
@@ -70,6 +79,7 @@ export const createCallbacks = (deps: CallbacksDependencies) => {
     saveUpdatesToDB,
     saveFinalUpdatesAtomically,
     assistant,
+    isExecutionCurrent,
     getCurrentThinkingInfo: thinkingCallbacks.getCurrentThinkingInfo
   })
 

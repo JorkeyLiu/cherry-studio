@@ -33,7 +33,7 @@ describe('SqliteMessageDataSource semantic resend', () => {
       executionMessages: [{ message: { id: 'a-1' }, blocks: [] }],
       removedBlockIds: [],
       createdMessageIds: [],
-      attempts: [{ messageId: 'a-1', attemptId: 'x' }]
+      attempts: [{ messageId: 'a-1', attemptId: 'x', attemptRevision: 1, attemptEpoch: 'test-epoch' }]
     }
     api.resendUserMessages.mockResolvedValue(success(response))
     const out = await ds.resendUserMessages({
@@ -65,7 +65,7 @@ describe('SqliteMessageDataSource semantic resend', () => {
         executionMessages: [{ message: { id: 'a-1' }, blocks: [] }],
         removedBlockIds: [],
         createdMessageIds: [],
-        attempts: [{ messageId: 'a-1', attemptId: 'x' }]
+        attempts: [{ messageId: 'a-1', attemptId: 'x', attemptRevision: 1, attemptEpoch: 'test-epoch' }]
       })
     )
     await ds.regenerateAssistantMessage({ topicId: 't-1', assistantMessageId: 'a-1', assistantId: 'as-1' })
@@ -87,7 +87,7 @@ describe('SqliteMessageDataSource semantic resend', () => {
         executionMessages: [{ message: { id: 'a-1' }, blocks: [] }],
         removedBlockIds: [],
         createdMessageIds: [],
-        attempts: [{ messageId: 'a-1', attemptId: 'x' }]
+        attempts: [{ messageId: 'a-1', attemptId: 'x', attemptRevision: 1, attemptEpoch: 'test-epoch' }]
       })
     )
     await ds.regenerateAssistantMessage({

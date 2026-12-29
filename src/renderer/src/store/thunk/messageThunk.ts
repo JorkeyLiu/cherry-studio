@@ -24,6 +24,16 @@ import {
   transferAnchorsWithAuthorityGroupKeys
 } from '@renderer/services/anchorService'
 import { transformMessagesAndFetch } from '@renderer/services/ApiService'
+import {
+  type AssistantExecutionIdentity,
+  attachAssistantExecutionAbort,
+  claimAssistantExecutionForStart,
+  clearAssistantExecutionIfLatest,
+  createAssistantExecutionIdentity,
+  getLatestAssistantExecution,
+  installAcceptedAssistantExecution,
+  installInitialAssistantExecution
+} from '@renderer/services/assistantExecutionMirror'
 import { getAssistantSettings } from '@renderer/services/AssistantService'
 import { pushBranchCreateAction, pushBranchMoveAction } from '@renderer/services/branchOperationHistory'
 import type { AuthorityUserSnapshot } from '@renderer/services/ConversationService'
@@ -106,6 +116,7 @@ import type {
   UpdateMessageUsageSource
 } from '@shared/chatDb'
 import type { HistoryReferenceMeta } from '@shared/chatDb'
+import { type ChatDbResult, ERR_SUPERSEDED, isSupersededFailure } from '@shared/chatDb'
 import { defaultAppHeaders } from '@shared/utils'
 import type { TextStreamPart } from 'ai'
 import { t } from 'i18next'
@@ -206,6 +217,143 @@ const finishTopicLoading = async (topicId: string) => {
  * adopting the superseding execution's id. Ordinary executions pass
  * `undefined` (carrier omitted).
  */
+
+/**
+ * Attempt facts carried on Main acknowledgment mappings
+ * (`ResendAttemptMapping`): `attemptId`, the per-connection monotonic
+ * `attemptRevision` (positive safe integer), and that connection's
+ * `attemptEpoch` UUID. Reset responses carry them in `attempts[]`; the
+ * append ack carries a single optional `attempt` (genuinely inserted
+ * assistant only) and the insert-after-anchor ack an optional `attempts[]`
+ * (genuinely inserted assistants only). Mappings without a positive safe
+ * revision or a non-empty epoch are unusable and never bootstrapped.
+ */
+type ParsedAttemptMapping = { attemptId: string; attemptRevision: number; attemptEpoch: string }
+
+/**
+ * A mapping is usable only with ALL Main fields present and valid (mirroring
+ * the shared contract): non-empty `attemptId`, positive safe-integer
+ * `attemptRevision`, and a non-empty `attemptEpoch` (≤256 chars, no `:` , no
+ * lone surrogates). Anything else — including legacy attemptId-only mocks —
+ * is unusable: callers fail closed, never fall back to arrival order.
+ */
+const parseAttemptMappingEntry = (entry: unknown): ParsedAttemptMapping | undefined => {
+  if (!entry || typeof entry !== 'object') return undefined
+  const rec = entry as Record<string, unknown>
+  const attemptId = typeof rec.attemptId === 'string' && rec.attemptId.length > 0 ? rec.attemptId : undefined
+  if (!attemptId) return undefined
+  const attemptRevision = rec.attemptRevision
+  if (typeof attemptRevision !== 'number' || !Number.isSafeInteger(attemptRevision) || attemptRevision < 1) {
+    return undefined
+  }
+  const attemptEpoch = rec.attemptEpoch
+  if (
+    typeof attemptEpoch !== 'string' ||
+    attemptEpoch.length < 1 ||
+    attemptEpoch.length > 256 ||
+    attemptEpoch.includes(':') ||
+    /[\uD800-\uDFFF]/.test(attemptEpoch)
+  ) {
+    return undefined
+  }
+  return { attemptId, attemptRevision, attemptEpoch }
+}
+
+const parseAttemptMappings = (attempts: unknown): Map<string, ParsedAttemptMapping> => {
+  const byMessage = new Map<string, ParsedAttemptMapping>()
+  if (!Array.isArray(attempts)) return byMessage
+  for (const entry of attempts) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const parsed = parseAttemptMappingEntry(rec)
+    if (typeof rec.messageId !== 'string' || rec.messageId.length === 0 || !parsed) continue
+    byMessage.set(rec.messageId, parsed)
+  }
+  return byMessage
+}
+
+/**
+ * Consume the Main-minted initial attempt from an append/insert ack for one
+ * message: the append ack's singular `attempt` mapping (bound to this
+ * message) or the insert ack's `attempts[]` mapping. Returns undefined when
+ * the ack carries no usable mapping for this message.
+ */
+const initialAttemptFromAck = (ack: unknown, messageId: string): ParsedAttemptMapping | undefined => {
+  if (!ack || typeof ack !== 'object') return undefined
+  const rec = ack as Record<string, unknown>
+  const mapped = parseAttemptMappings(rec.attempts).get(messageId)
+  if (mapped) return mapped
+  if (rec.attempt && typeof rec.attempt === 'object') {
+    const nestedRec = rec.attempt as Record<string, unknown>
+    // A singular attempt bound to another message never binds this one.
+    if (nestedRec.messageId !== undefined && nestedRec.messageId !== messageId) return undefined
+    return parseAttemptMappingEntry(rec.attempt)
+  }
+  return undefined
+}
+
+const identityFromAttemptMapping = (
+  topicId: string,
+  messageId: string,
+  mapping: ParsedAttemptMapping
+): AssistantExecutionIdentity =>
+  createAssistantExecutionIdentity(topicId, messageId, mapping.attemptId, mapping.attemptRevision, mapping.attemptEpoch)
+
+/**
+ * Superseded-failure check for Main TEMP-authority rejections
+ * (`SUPERSEDED_ERROR`, reasons `superseded` | `unknown-attempt` |
+ * `attempt-message-mismatch`): the shared `isSupersededFailure` guard for
+ * result-shaped failures, plus the thrown-error spelling (`code`/`details`)
+ * the data source surfaces. Either way a stale execution exits normally
+ * (no error/toast/loading release).
+ */
+const isSupersededError = (error: unknown): boolean => {
+  if (!error || typeof error !== 'object') return false
+  if (isSupersededFailure(error as ChatDbResult<unknown>)) return true
+  const rec = error as Record<string, unknown>
+  if (rec.code === ERR_SUPERSEDED || rec.name === ERR_SUPERSEDED) return true
+  const details = rec.details as Record<string, unknown> | undefined
+  return details?.code === ERR_SUPERSEDED
+}
+
+/**
+ * Supersession signal thrown by a stale execution's final-save door instead
+ * of a dummy success: the continuation must never interpret an unpublished
+ * terminal as committed. The fetch outer catch recognizes it (stale or
+ * `isSupersededError`) and exits normally — no toast, no loading release.
+ */
+const supersededExecutionError = (): Error => {
+  const error = new Error('Assistant execution superseded before final persist') as Error & { code?: string }
+  error.name = ERR_SUPERSEDED
+  error.code = ERR_SUPERSEDED
+  return error
+}
+
+/**
+ * A usable Main-minted execution identity: bound attempt id plus the
+ * per-connection revision/epoch facts, addressed to this exact message.
+ * Anything less (missing attempt, legacy id-only mapping, cross-message
+ * identity) is not executable — no real generation may run under a
+ * renderer-local/no-id fallback that a later reset cannot supersede.
+ */
+const hasUsableMintedIdentity = (
+  identity: AssistantExecutionIdentity | undefined,
+  topicId: string,
+  messageId: string
+): identity is AssistantExecutionIdentity =>
+  !!identity &&
+  identity.topicId === topicId &&
+  identity.messageId === messageId &&
+  typeof identity.attemptId === 'string' &&
+  identity.attemptId.length > 0 &&
+  typeof identity.attemptRevision === 'number' &&
+  Number.isSafeInteger(identity.attemptRevision) &&
+  identity.attemptRevision >= 1 &&
+  typeof identity.attemptEpoch === 'string' &&
+  identity.attemptEpoch.length >= 1 &&
+  identity.attemptEpoch.length <= 256 &&
+  !identity.attemptEpoch.includes(':') &&
+  !/[\uD800-\uDFFF]/u.test(identity.attemptEpoch)
 
 // TODO: 后续可以将db操作移到Listener Middleware中
 // export const saveMessageAndBlocksToDB = async (message: Message, blocks: MessageBlock[], messageIndex: number = -1) => {
@@ -581,14 +729,24 @@ const dispatchMultiModelResponses = async (
           }
         })()
       : sendGeneration
-  const confirmed: Array<{ message: Message; createdMessageIds: string[]; mutableMessageIds: string[] }> = []
+  const confirmed: Array<{
+    message: Message
+    createdMessageIds: string[]
+    mutableMessageIds: string[]
+    initialAttempt?: ParsedAttemptMapping
+  }> = []
   try {
     for (const stub of assistantMessageStubs) {
       const stubAck = await saveMessageAndBlocksToDB(topicId, stub, [], -1, sendContext, stubRoute, {
         touchActivity: false
       })
       const entry = toValidAppendEntry(topicId, stub, stubAck, stubRoute)
-      if (entry) confirmed.push(entry)
+      if (entry) {
+        // Bind the Main-minted initial attempt (append ack `.attempt`) before
+        // any queueing; a genuinely inserted stub without one fails closed
+        // below and is never executed with an unknown carrier.
+        confirmed.push({ ...entry, initialAttempt: initialAttemptFromAck(stubAck, stub.id) })
+      }
     }
   } catch (error) {
     publishConfirmedAppendAcks(dispatch, getState, topicId, confirmed, stubRoute, stubGeneration)
@@ -606,15 +764,30 @@ const dispatchMultiModelResponses = async (
   // and a currency-only publication rejection still executes (the owned row
   // exists on the pinned route; only the late projection publication is
   // filtered).
-  const acknowledgedStubIds = new Set(confirmed.map((entry) => entry.message.id))
+  const acknowledgedById = new Map(confirmed.map((entry) => [entry.message.id, entry]))
   for (const task of tasksToQueue) {
-    if (!acknowledgedStubIds.has(task.messageStub.id)) {
+    const ackEntry = acknowledgedById.get(task.messageStub.id)
+    if (!ackEntry) {
       logger.warn('Multi-model response stub was not acknowledged; provider request skipped', {
         topicId,
         messageId: task.messageStub.id
       })
       continue
     }
+    const initialIdentity = ackEntry.initialAttempt
+      ? identityFromAttemptMapping(topicId, task.messageStub.id, ackEntry.initialAttempt)
+      : undefined
+    if (!initialIdentity) {
+      // Every acknowledged stub needs its Main-minted attempt identity —
+      // genuinely inserted or patched — or no generation may start under a
+      // local fallback. The ack projection above already published.
+      logger.error(
+        'Multi-model response stub lacks a Main-minted attempt mapping; failing closed, provider request skipped',
+        { topicId, messageId: task.messageStub.id }
+      )
+      continue
+    }
+    installInitialAssistantExecution(initialIdentity)
     queue ??= getTopicQueue(topicId)
     void queue.add(async () => {
       await fetchAndProcessAssistantResponseImpl(
@@ -623,9 +796,10 @@ const dispatchMultiModelResponses = async (
         topicId,
         task.assistantConfig,
         task.messageStub,
+        initialIdentity?.attemptId,
         undefined,
-        undefined,
-        stubRoute
+        stubRoute,
+        initialIdentity
       )
     })
   }
@@ -738,8 +912,43 @@ const fetchAndProcessAssistantResponseImpl = async (
    * undefined (legacy callers) falls back to the active route at execution
    * start. Queue-time re-resolution is never used when pinned.
    */
-  pinnedRoute?: string | null
+  pinnedRoute?: string | null,
+  /**
+   * Mirror identity minted at the Main-accepted issuance seam (append /
+   * insert / reset ack) and installed before this execution was queued.
+   * REQUIRED for every production caller: an execution without a usable
+   * Main-minted identity fails closed here before any overlay, loading, or
+   * provider request — a real generation must never run under a
+   * renderer-local/no-id fallback that a later accepted reset cannot
+   * supersede. A superseded queued execution likewise fails its claim.
+   */
+  executionIdentity?: AssistantExecutionIdentity
 ) => {
+  if (!hasUsableMintedIdentity(executionIdentity, topicId, assistantMessage.id)) {
+    logger.error(
+      '[fetchAndProcessAssistantResponseImpl] Missing usable Main-minted execution identity; failing closed, provider request skipped',
+      { topicId, messageId: assistantMessage.id }
+    )
+    return
+  }
+  const identity = executionIdentity
+  if (!claimAssistantExecutionForStart(identity)) {
+    return
+  }
+  // Stale means superseded by a different installed identity. A finished
+  // execution whose slot was cleared is not "superseded" (its own late
+  // terminal join still settles through the guards below harmlessly).
+  const isStaleExecution = () => {
+    const latest = getLatestAssistantExecution(topicId, assistantMsgId)
+    return latest !== undefined && latest !== identity
+  }
+  // Identity-scoped dispatch door shared by BlockManager and the stream
+  // callbacks: a stale execution drops every Redux action (progress mirrors,
+  // terminal commits, error commits) instead of projecting over the winner.
+  const guardedDispatch = ((action: unknown) => {
+    if (isStaleExecution()) return action
+    return dispatch(action as never)
+  }) as typeof dispatch
   // Re-read the assistant from the store: the caller may have captured a
   // snapshot that predates the first-establishment anchor dispatch in
   // `sendMessage`. Using the fresh settings guarantees the first request,
@@ -793,15 +1002,18 @@ const fetchAndProcessAssistantResponseImpl = async (
     execTopicId: string,
     messageUpdates: Partial<Message>,
     blocksToUpdate: MessageBlock[]
-  ): Promise<void> =>
-    saveUpdatesToDB(messageId, execTopicId, messageUpdates, blocksToUpdate, resendAttemptId, execRoute)
+  ): Promise<void> => {
+    if (isStaleExecution()) return Promise.resolve()
+    return saveUpdatesToDB(messageId, execTopicId, messageUpdates, blocksToUpdate, resendAttemptId, execRoute)
+  }
   const saveUpdatedBlockToDBForExec = (
     blockId: string | null,
     messageId: string,
     execTopicId: string,
     localBlock: MessageBlock
-  ): Promise<void> =>
-    saveUpdatedBlockToDB(
+  ): Promise<void> => {
+    if (isStaleExecution()) return Promise.resolve()
+    return saveUpdatedBlockToDB(
       blockId,
       messageId,
       execTopicId,
@@ -811,6 +1023,7 @@ const fetchAndProcessAssistantResponseImpl = async (
       // the active route at write time, so a branch switch cannot redirect it.
       execRoute
     )
+  }
   // F1/Fix B: execution-scoped final atomic persist binding the immutable
   // closure attempt. onComplete's success-final checkpoint carries exactly
   // this id; ordinary executions pass undefined (carrier omitted).
@@ -821,6 +1034,9 @@ const fetchAndProcessAssistantResponseImpl = async (
     blocksToUpdate: MessageBlock[],
     blockIdsToDelete?: readonly string[]
   ): Promise<UpdateMessageAndBlocksResponse> => {
+    if (isStaleExecution()) {
+      throw supersededExecutionError()
+    }
     const terminalStatus = messageUpdates.status
     return saveFinalMessageAndBlocksAtomically(
       execTopicId,
@@ -837,7 +1053,7 @@ const fetchAndProcessAssistantResponseImpl = async (
       // the data-source invalidation right after it is always post-token and
       // pre-projection dispatch (baseCallbacks dispatches below).
       () => {
-        if (typeof terminalStatus === 'string') {
+        if (typeof terminalStatus === 'string' && !isStaleExecution()) {
           execOverlay.recordTerminalPersisted(terminalStatus)
         }
       },
@@ -873,8 +1089,16 @@ const fetchAndProcessAssistantResponseImpl = async (
     // rides Main's effect-free path. Every other delta (tool arguments,
     // citations, attachments, terminal/structured patches) persists
     // ordinarily and publishes its Main effects.
-    performWrite: writeStreamBlockWrite,
+    performWrite: (
+      id: string,
+      blockUpdate: Partial<MessageBlock>,
+      target: Parameters<typeof writeStreamBlockWrite>[2]
+    ) => {
+      if (isStaleExecution()) return Promise.resolve()
+      return writeStreamBlockWrite(id, blockUpdate, target)
+    },
     mirrorToRedux: (id, blockUpdate, mirrorTopicId) => {
+      if (isStaleExecution()) return
       const mirrorAction = markClosureContentMirror(updateOneBlock({ id, changes: blockUpdate }))
       // Scoped ownership + trusted content-mirror marker: the centralized
       // middleware predicate exempts only provably content-only non-terminal
@@ -895,7 +1119,9 @@ const fetchAndProcessAssistantResponseImpl = async (
     dispatch(newMessagesActions.setTopicLoading({ topicId, loading: true }))
 
     const blockManager = new BlockManager({
-      dispatch,
+      // Identity-scoped dispatch door: a stale execution drops every Redux
+      // action (block transitions, mirrors, terminals) instead of projecting.
+      dispatch: guardedDispatch,
       getState,
       saveUpdatedBlockToDB: saveUpdatedBlockToDBForExec,
       saveUpdatesToDB: saveUpdatesToDBForExec,
@@ -910,7 +1136,9 @@ const fetchAndProcessAssistantResponseImpl = async (
       enqueueImmediateBlockWrite: (id: string, write: () => Promise<unknown> | unknown) =>
         writeScheduler.enqueueImmediateWrite(id, write),
       drainMirrors: () => writeScheduler.drainMirrors(),
-      notifyExecutionDelta: () => execOverlay.notifyDelta()
+      notifyExecutionDelta: () => {
+        if (!isStaleExecution()) execOverlay.notifyDelta()
+      }
     })
     execBlockManager = blockManager
 
@@ -960,10 +1188,11 @@ const fetchAndProcessAssistantResponseImpl = async (
       }
     }
 
-    callbacks = createCallbacks({
+    const rawCallbacks = createCallbacks({
       blockManager,
-      dispatch,
+      dispatch: guardedDispatch,
       getState,
+      isExecutionCurrent: () => !isStaleExecution(),
       topicId,
       assistantMsgId,
       requestRoute: execRoute,
@@ -971,12 +1200,32 @@ const fetchAndProcessAssistantResponseImpl = async (
       saveFinalUpdatesAtomically: saveFinalUpdatesAtomicallyForExec,
       assistant
     })
+    // Identity-scoped callback door: once superseded, every stream/terminal/
+    // error callback of this execution is a silent no-op (no toast, no
+    // notification, no terminal persist). getCitationBlockId stays callable
+    // synchronously so stream processing never stalls on a stale read.
+    const guardedCallbacks: StreamProcessorCallbacks = {}
+    for (const [key, value] of Object.entries(rawCallbacks)) {
+      if (typeof value !== 'function') continue
+      const member = value as (...args: never[]) => unknown
+      ;(guardedCallbacks as Record<string, unknown>)[key] =
+        key === 'getCitationBlockId'
+          ? member
+          : (...args: unknown[]) => {
+              if (isStaleExecution()) return undefined
+              return member(...(args as never[]))
+            }
+    }
+    callbacks = guardedCallbacks
     const streamProcessorCallbacks = createStreamProcessor(callbacks)
 
     const abortController = new AbortController()
     const abortExecution = () => abortController.abort()
     logger.silly('Add Abort Controller', { id: userMessageId })
     addAbortController(userMessageId!, abortExecution)
+    // Identity-scoped cancellation door (supersession cancels only this
+    // execution); the askId registration above remains the user-stop path.
+    attachAssistantExecutionAbort(identity, abortExecution)
     abortRegistration = { userMessageId: userMessageId!, abortFn: abortExecution }
 
     await transformMessagesAndFetch(
@@ -997,6 +1246,10 @@ const fetchAndProcessAssistantResponseImpl = async (
       streamProcessorCallbacks
     )
   } catch (error: any) {
+    if (isStaleExecution() || isSupersededError(error)) {
+      // Superseded execution exits normally: no error surfacing, no toast.
+      return
+    }
     logger.error('Error in fetchAndProcessAssistantResponseImpl:', error)
     endSpan({
       topicId,
@@ -1041,6 +1294,7 @@ const fetchAndProcessAssistantResponseImpl = async (
     // bodies are dropped when no consumer holds the route. Disposal never
     // terminates the execution itself (it already settled above).
     execOverlay.dispose()
+    clearAssistantExecutionIfLatest(identity)
   }
   // No execution-attempt cleanup needed: the attempt lives only in this
   // execution closure (F1) — later ordinary edits never see it, and a
@@ -1393,14 +1647,42 @@ export const sendMessage =
         // still executes: the owned row exists on the pinned route, the
         // projection filters the late publication, and the pinned request fills
         // the row (reload-recoverable) exactly as before.
-        const assistantAcknowledged = toValidAppendEntry(topicId, assistantMessage, assistantAck, sendRoute) !== null
+        const assistantEntry = toValidAppendEntry(topicId, assistantMessage, assistantAck, sendRoute)
+        const assistantAcknowledged = assistantEntry !== null
+        // Bind the Main-minted initial attempt from the append ack (`.attempt`)
+        // BEFORE projection/queueing. A genuinely inserted assistant message
+        // without a usable mapping fails closed: never executed, never
+        // bootstrapped with a client-invented carrier.
+        const assistantGenuinelyInserted = assistantEntry?.createdMessageIds.includes(assistantMessage.id) ?? false
+        const assistantInitialAttempt = initialAttemptFromAck(assistantAck, assistantMessage.id)
+        const assistantInitialIdentity = assistantInitialAttempt
+          ? identityFromAttemptMapping(topicId, assistantMessage.id, assistantInitialAttempt)
+          : undefined
+        if (assistantInitialIdentity) installInitialAssistantExecution(assistantInitialIdentity)
         publishAppendAck(dispatch, getState, topicId, assistantMessage, assistantAck, sendRoute, sendGeneration, true)
+        if (assistantGenuinelyInserted && !assistantInitialAttempt) {
+          logger.error(
+            'sendMessage: genuinely inserted assistant stub lacks a Main-minted attempt mapping; failing closed, provider request skipped',
+            { topicId, messageId: assistantMessage.id }
+          )
+          return { accepted: true }
+        }
         if (!assistantAcknowledged) {
           logger.warn('sendMessage: assistant response stub was not acknowledged; provider request skipped', {
             topicId,
             messageId: assistantMessage.id
           })
           // User row already accepted above; a phantom stub never revokes it.
+          return { accepted: true }
+        }
+        if (!assistantInitialIdentity) {
+          // Acknowledged (genuinely inserted or patched) without a usable
+          // Main-minted attempt: publish above stands, but no generation may
+          // start under a renderer-local identity a reset cannot supersede.
+          logger.error(
+            'sendMessage: acknowledged assistant stub lacks a Main-minted attempt mapping; failing closed, provider request skipped',
+            { topicId, messageId: assistantMessage.id }
+          )
           return { accepted: true }
         }
 
@@ -1416,9 +1698,10 @@ export const sendMessage =
             topicId,
             assistant,
             assistantMessage,
+            assistantInitialIdentity?.attemptId,
             undefined,
-            undefined,
-            sendRoute
+            sendRoute,
+            assistantInitialIdentity
           )
         })
       }
@@ -1989,11 +2272,21 @@ export const resendMessageThunk =
         throw dbError
       }
 
-      const attemptByMessage = new Map<string, string>()
-      for (const entry of response.attempts ?? []) {
-        if (typeof entry?.messageId === 'string' && typeof entry?.attemptId === 'string') {
-          attemptByMessage.set(entry.messageId, entry.attemptId)
-        }
+      const attemptByMessage = parseAttemptMappings(response.attempts)
+      // Fail closed on any missing mapping BEFORE projection/DB/overlay
+      // mutation or cancellation: a reset execution never runs with an
+      // unknown (undefined) carrier, and a failed/absent reset mapping
+      // preserves the previously accepted execution untouched.
+      const allExecutionMessages = response.executionMessages ?? []
+      const missingMapping = allExecutionMessages.find(
+        (e) => !attemptByMessage.has((e.message as unknown as { id: string }).id)
+      )
+      if (missingMapping) {
+        const missingId = (missingMapping.message as unknown as { id: string }).id
+        logger.error(
+          `[resendMessageThunk] Main reset acknowledgment lacks an attempt mapping for ${missingId}; failing closed without projection or queueing.`
+        )
+        throw new Error(`Missing attempt mapping for ${missingId}`)
       }
       // Main-authoritative resend delta: the normalized route echo and the
       // created/capability delta arrive from Main in the same transaction.
@@ -2008,11 +2301,21 @@ export const resendMessageThunk =
       )
       const loadedIds = new Set(getState().messages.messageIdsByTopic[topicId] ?? [])
       const userLoaded = loadedIds.has(response.askId)
-      const executionEntries = (response.executionMessages ?? []).map((e) => ({
-        message: e.message as unknown as Message,
-        attemptId: attemptByMessage.get((e.message as unknown as { id: string }).id)
-      }))
-      for (const { message } of executionEntries) {
+      const executionEntries = allExecutionMessages.map((e) => {
+        const message = e.message as unknown as Message
+        const mapping = attemptByMessage.get(message.id) as ParsedAttemptMapping
+        return {
+          message,
+          attemptId: mapping.attemptId,
+          identity: identityFromAttemptMapping(topicId, message.id, mapping)
+        }
+      })
+      // Install the Main-accepted mirror BEFORE any projection (below),
+      // block cancellation, file cleanup, or queueing derived from this
+      // ack. A reverse-revision ack (same epoch, not newer) installs
+      // nothing, cancels nothing, projects nothing, and queues nothing.
+      const acceptedEntries = executionEntries.filter((entry) => installAcceptedAssistantExecution(entry.identity))
+      for (const { message } of acceptedEntries) {
         if (loadedIds.has(message.id)) {
           // Same-ack projection: the resend ack's envelope effects were already
           // consumed, so the loaded row commit never infers another invalidation.
@@ -2043,14 +2346,17 @@ export const resendMessageThunk =
         }
       }
       const loadedBlockIds = new Set(Object.keys(getState().messageBlocks.entities ?? {}))
-      const blocksToRemove = (response.removedBlockIds ?? []).filter((id) => loadedBlockIds.has(id))
+      const blocksToRemove =
+        acceptedEntries.length > 0 ? (response.removedBlockIds ?? []).filter((id) => loadedBlockIds.has(id)) : []
       blocksToRemove.forEach((id) => cancelBlockEverywhere(id))
       if (blocksToRemove.length > 0) {
         // Same-ack projection of the resend ack (envelope effects already
         // consumed): remove the projection rows without a second closure bump.
         dispatch(withAuthorityHandled(withClosureTopics(removeManyBlocks(blocksToRemove), topicId)))
       }
-      await consumeFileCleanupResult(response)
+      if (acceptedEntries.length > 0) {
+        await consumeFileCleanupResult(response)
+      }
 
       const authorityUser = {
         message: response.userMessage as unknown as Message,
@@ -2059,7 +2365,7 @@ export const resendMessageThunk =
       // Fetched lazily on the first entry below: with no entries there is
       // no work to queue, and an eagerly created queue would never go idle.
       let queue: ReturnType<typeof getTopicQueue> | undefined
-      for (const { message, attemptId } of executionEntries) {
+      for (const { message, attemptId, identity } of acceptedEntries) {
         const assistantConfigForThisRegen = {
           ...assistant,
           ...(message.model ? { model: message.model } : {})
@@ -2074,7 +2380,8 @@ export const resendMessageThunk =
             message,
             attemptId,
             authorityUser,
-            resendRoute
+            resendRoute,
+            identity
           )
         })
       }
@@ -2192,11 +2499,7 @@ export const regenerateAssistantResponseThunk =
         window.toast.error(t('message.error.unknown'))
         return
       }
-      const matchedAttempt = (response.attempts ?? []).find(
-        (e) => e?.messageId === assistantMessageToRegenerate.id && typeof e?.attemptId === 'string'
-      )
-      const attemptForExec =
-        matchedAttempt && typeof matchedAttempt.attemptId === 'string' ? matchedAttempt.attemptId : undefined
+      const matchedAttempt = parseAttemptMappings(response.attempts).get(assistantMessageToRegenerate.id)
       const execEntry = (response.executionMessages ?? [])[0]
       if (!execEntry) {
         logger.error(
@@ -2205,6 +2508,23 @@ export const regenerateAssistantResponseThunk =
         return
       }
       const resetAssistantMsg = execEntry.message as unknown as Message
+      // Fail closed on a missing mapping BEFORE any projection/DB/overlay
+      // mutation: never execute with an unknown (undefined) carrier, and
+      // the previously accepted execution is preserved untouched.
+      if (!matchedAttempt) {
+        logger.error(
+          `[regenerateAssistantResponseThunk] Main reset acknowledgment lacks an attempt mapping for ${assistantMessageToRegenerate.id}; failing closed without projection or queueing.`
+        )
+        window.toast.error(t('message.error.unknown'))
+        return
+      }
+      const regenIdentity = identityFromAttemptMapping(topicId, resetAssistantMsg.id, matchedAttempt)
+      // Install the Main-accepted mirror BEFORE cleanup/projection/queueing.
+      // A reverse-revision ack (same epoch, not newer) is rejected silently:
+      // no install, no cancel, no projection, no queue.
+      if (!installAcceptedAssistantExecution(regenIdentity)) {
+        return
+      }
       await consumeFileCleanupResult(response)
       const loadedBlockIds = new Set(Object.keys(getState().messageBlocks.entities ?? {}))
       const blocksToRemove = (response.removedBlockIds ?? []).filter((id) => loadedBlockIds.has(id))
@@ -2237,9 +2557,10 @@ export const regenerateAssistantResponseThunk =
           topicId,
           assistantConfigForRegen,
           resetAssistantMsg,
-          attemptForExec,
+          matchedAttempt.attemptId,
           authorityUser,
-          regenRoute
+          regenRoute,
+          regenIdentity
         )
       })
     } catch (error) {
@@ -2481,6 +2802,27 @@ export const appendAssistantResponseThunk =
         return
       }
 
+      // Bind the Main-minted initial attempt (insert ack `.attempts[]`) for a
+      // genuinely inserted assistant BEFORE projection/queueing. Missing
+      // mapping fails closed: no publication, no queue, no bootstrapped carrier.
+      const appendGenuinelyInserted = (appendResult.insertedMessageIds ?? []).includes(newAssistantMessageStub.id)
+      const appendInitialAttempt = initialAttemptFromAck(appendResult, newAssistantMessageStub.id)
+      if (appendGenuinelyInserted && !appendInitialAttempt) {
+        logger.error(
+          '[appendAssistantResponseThunk] Genuinely inserted assistant lacks a Main-minted attempt mapping; failing closed without publication or queueing.'
+        )
+        return
+      }
+      const appendInitialIdentity = appendInitialAttempt
+        ? identityFromAttemptMapping(topicId, newAssistantMessageStub.id, appendInitialAttempt)
+        : undefined
+      if (!appendInitialIdentity) {
+        logger.error(
+          '[appendAssistantResponseThunk] Acknowledged assistant lacks a Main-minted attempt mapping; publication stands, provider request skipped.'
+        )
+      }
+      if (appendInitialIdentity) installInitialAssistantExecution(appendInitialIdentity)
+
       if (appendResult.insertedBlocks.length > 0) {
         dispatch(withClosureTopics(upsertManyBlocks(appendResult.insertedBlocks as unknown as MessageBlock[]), topicId))
       }
@@ -2511,20 +2853,23 @@ export const appendAssistantResponseThunk =
         ...assistant,
         model: newModel
       }
-      const queue = getTopicQueue(topicId)
-      const requestTask = queue.add(async () => {
-        await fetchAndProcessAssistantResponseImpl(
-          dispatch,
-          getState,
-          topicId,
-          assistantConfigForThisCall,
-          newAssistantMessageStub, // Pass the newly created stub
-          undefined,
-          undefined,
-          appendRoute
-        )
-      })
-      void requestTask
+      if (appendInitialIdentity) {
+        const queue = getTopicQueue(topicId)
+        const requestTask = queue.add(async () => {
+          await fetchAndProcessAssistantResponseImpl(
+            dispatch,
+            getState,
+            topicId,
+            assistantConfigForThisCall,
+            newAssistantMessageStub, // Pass the newly created stub
+            appendInitialIdentity.attemptId,
+            undefined,
+            appendRoute,
+            appendInitialIdentity
+          )
+        })
+        void requestTask
+      }
 
       try {
         await dispatch(

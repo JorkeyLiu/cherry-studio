@@ -1192,13 +1192,15 @@ describe('SqliteMessageDataSource', () => {
           successResult({
             affectedFileIds: [],
             remainingReferenceCounts: {},
-            attempts: [{ messageId: 'm1', attemptId: 'attempt-1' }]
+            attempts: [{ messageId: 'm1', attemptId: 'attempt-1', attemptRevision: 1, attemptEpoch: 'test-epoch' }]
           }),
           { closure: topicSet('t-1'), navigation: topicSet('t-1') }
         )
       )
       const result = await ds.resetMessagesForResend('t-1', [{ message: { id: 'm1' }, blocks: [] }], [])
-      expect(result.attempts).toEqual([{ messageId: 'm1', attemptId: 'attempt-1' }])
+      expect(result.attempts).toEqual([
+        { messageId: 'm1', attemptId: 'attempt-1', attemptRevision: 1, attemptEpoch: 'test-epoch' }
+      ])
     })
 
     it('write requests forward resendAttemptId only when supplied (ordinary path omits it)', async () => {

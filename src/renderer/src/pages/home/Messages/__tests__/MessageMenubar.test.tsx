@@ -720,3 +720,55 @@ describe('MessageMenubarShell role geometry parity', () => {
     expect(shell.container.querySelector('.menubar')).toBeNull()
   })
 })
+
+describe('MessageMenubar processing-only regenerate (real component)', () => {
+  beforeEach(() => {
+    mocks.selectLoadedMessagesForTopic.mockReset()
+    mocks.selectLoadedMessagesForTopic.mockReturnValue([] as Message[])
+    mocks.getStateAssistants = []
+  })
+
+  const renderProcessing = (onlyAssistantRegenerate: boolean) => {
+    const message = {
+      id: 'a-processing',
+      topicId: 'topic-1',
+      role: 'assistant',
+      assistantId: 'asst-1',
+      askId: 'u1',
+      blocks: [],
+      status: 'processing'
+    } as unknown as Message
+    return render(
+      <AnchorGroupProvider anchorGroupKey="u1">
+        <MessageMenubar
+          message={message}
+          assistant={makeAssistant()}
+          topic={topic}
+          isLastMessage={false}
+          isAssistantMessage={true}
+          messageContainerRef={emptyMessageContainerRef}
+          setModel={vi.fn()}
+          onlyAssistantRegenerate={onlyAssistantRegenerate}
+        />
+      </AnchorGroupProvider>
+    )
+  }
+
+  it('processing-only mode renders the regenerate action and no unrelated controls', () => {
+    renderProcessing(true)
+    expect(screen.getByTestId('msg-regenerate-btn')).toBeTruthy()
+    // Unrelated mutation/other affordances stay hidden while processing.
+    expect(screen.queryByTestId('msg-edit-btn')).toBeNull()
+    expect(screen.queryByTestId('msg-copy-btn')).toBeNull()
+    expect(screen.queryByTestId('msg-assistant-edit-btn')).toBeNull()
+    expect(screen.queryByTestId('message-delete-button')).toBeNull()
+    expect(screen.queryByTestId('message-more-menu-btn')).toBeNull()
+    expect(screen.queryByTestId('context-anchor-btn')).toBeNull()
+  })
+
+  it('settled mode renders the ordinary control set alongside regenerate', () => {
+    renderProcessing(false)
+    expect(screen.getByTestId('msg-regenerate-btn')).toBeTruthy()
+    expect(screen.getByTestId('msg-copy-btn')).toBeTruthy()
+  })
+})

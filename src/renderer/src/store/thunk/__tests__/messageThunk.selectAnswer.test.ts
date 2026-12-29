@@ -35,6 +35,8 @@ const { mocks } = vi.hoisted(() => ({
   }
 }))
 
+let appendAttemptRevision = 0
+
 function authoritativeAppendResult(newId = 'asst-new') {
   return {
     affectedFileIds: [],
@@ -48,7 +50,15 @@ function authoritativeAppendResult(newId = 'asst-new') {
     patchedMessageIds: [],
     beforeMessageId: 'asst-existing',
     nextMessageId: null,
-    mutableMessageIds: [newId]
+    mutableMessageIds: [newId],
+    attempts: [
+      {
+        messageId: newId,
+        attemptId: `attempt-append-${newId}`,
+        attemptRevision: ++appendAttemptRevision,
+        attemptEpoch: 'test-epoch'
+      }
+    ]
   }
 }
 
@@ -362,7 +372,10 @@ describe('appendAssistantResponseThunk — selection failure never blocks the ge
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.dbAppendMessage.mockResolvedValue(undefined)
-    mocks.dbInsertMessagesAfterAnchor.mockResolvedValue(authoritativeAppendResult())
+    mocks.dbInsertMessagesAfterAnchor.mockImplementation(
+      async (_topicId: string, _anchorId: string, entries: Array<{ message: { id: string } }>) =>
+        authoritativeAppendResult(entries[0].message.id)
+    )
     mocks.queueAdd.mockResolvedValue(undefined)
     mocks.waitForTopicQueue.mockResolvedValue(undefined)
     mocks.dbSelectAnswerMessage.mockImplementation(async (_t: string, selectedId: string) => ({

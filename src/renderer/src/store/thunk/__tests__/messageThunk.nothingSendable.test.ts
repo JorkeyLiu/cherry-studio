@@ -277,6 +277,8 @@ function freshState(): StoreState {
   }
 }
 
+let echoAttemptRevision = 0
+
 function echoAck(
   topicId: string,
   message: { id: string },
@@ -291,7 +293,17 @@ function echoAck(
     branchId: (branchId as string | null | undefined) ?? null,
     messageId: message.id,
     createdMessageIds: [message.id],
-    mutableMessageIds: [message.id]
+    mutableMessageIds: [message.id],
+    ...((message as { role?: string }).role === 'assistant'
+      ? {
+          attempt: {
+            messageId: message.id,
+            attemptId: `attempt-init-${message.id}`,
+            attemptRevision: ++echoAttemptRevision,
+            attemptEpoch: 'test-epoch'
+          }
+        }
+      : {})
   }
 }
 
