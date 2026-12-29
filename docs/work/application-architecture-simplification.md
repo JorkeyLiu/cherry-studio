@@ -1,6 +1,6 @@
 # 应用架构简化计划（Application Architecture Simplification）
 
-> **状态**：活跃计划（`docs/work/`）。本文不是 ADR，不构成已实现、已验证或迁移承诺；条目均为待核实候选，核实结果回填前一律按待验证处理。不预报任何条目的成功，不承诺任何迁移发生。
+> **状态**：活跃计划（`docs/work/`）。本文不是 ADR，不构成已实现、已验证或迁移承诺；未回填核实结果的条目一律按待验证处理，不预报任何条目的成功，不承诺任何迁移发生。组合记录：A1（StoreSync 退休，`ad1bf6abea`）与 A2（pluginEngine 生命周期收敛，`f962f9c778`）已分别普通签署 merge 入本分支；各条目的验证范围见 §3，组合态整体验证待后续，不以单分支结果外推。
 > **与 S 系列的关系**：本文与 [应用运行时演进蓝图](application-runtime-evolution-blueprint.md) 的 S0–S5 分开编号、分开证据。本文不继承、不关闭、不重开 S0–S5 的任何结论；S 系列残余项只作为本文核实问题的输入，不作为本文结论。
 > **治理边界**：持久语义由 ADR 唯一治理（见蓝图 §2 链接的投影完备性、上下文窗口、视口定位、分支治理）。本文与 ADR 冲突时以 ADR 为准；任一条目需要改动 ADR 语义时先停止，回治理决策流程。
 > **纪律**：先核实、后决定；每项写明可消除职责、保护边界与停止条件；不新增全局框架、不新增产品语义、不预设达标线。
@@ -15,10 +15,10 @@
 
 | 条目 | 性质 | 可消除职责（候选，以核实为准） | 保护边界 | 停止条件 |
 |---|---|---|---|---|
-| A0 | 前置核实 | 不消除任何职责；只产出生产接收窗口与发送方清单 | 不为核实而改动生产窗口结构；仅测试专用接收不计入生产清单 | 发现第二个生产接收窗口，或发送方/接收方无法完整枚举 → 停止，不进入 A1 |
-| A1 | 退休 Redux StoreSync | Renderer `StoreSyncService` 中间件广播与白名单（`syncList`）、Main `StoreSyncService` 转发、preload 中仅服务于 Redux 同步的通道部分 | 本地原子性与失效语义不变；Main `ReduxService`（`src/main/services/ReduxService.ts`）保留；非 Redux 同步的独立窗口通信保留 | A0 未证唯一生产接收窗口；或退休后出现本地失效丢失、跨窗状态不一致的可复现证据；或生产接收方依赖白名单广播的 action 类型 → 停止，不以新的轮询/重同步机制替代 |
-| A2 | 收敛 pluginEngine 重复生命周期 | aiCore `executor` 三路径（`executeStreamWithPlugins` / `executeWithPlugins` / `executeImageWithPlugins`）重复的插件注册与生命周期编排（`usePlugins`、`createResolveModelPlugin` / `createConfigureContextPlugin` 等重复装配） | 三条路径的执行语义差异保留：流式、非流式文本、图像生成各自的参数变换、中止与产出语义不合并；插件顺序与上下文配置不变 | 收敛须抹平任一路径的语义差异；或插件顺序、模型解析、上下文配置出现可观察差异；或相关测试变红且无法归因 → 停止 |
-| A3 | 核实 Main retry attempt 权威有效性边界 | 仅候选：若核实 Main 已权威强制 attempt 有效性，Renderer 侧仅做本地重复判定的部分才可列为可消除；核实前不主张可消除任何职责 | 核实前不新增、不删除任何 attempt fence；S3 残余结论不被本文改写；已 ack 行不撤销 | 无法定位 Main 权威判定点，或判定实际依赖 Renderer 状态 → 停止，记录边界缺口，不在本计划内设计新 fence |
+| A0 | 前置核实（已完成） | 不消除任何职责；结论：跨窗 action 同步生产链无生产接收方依赖（闲置链），A1 可在该结论范围内退休整链 | 不为核实而改动生产窗口结构；仅测试专用接收不计入生产清单 | 发现第二个生产接收窗口，或发送方/接收方无法完整枚举 → 停止，不进入 A1（未触发） |
+| A1 | 退休 Redux StoreSync（已合并 `ad1bf6abea`，组合态待整体验证） | 已消除：Renderer `StoreSyncService` 中间件广播与白名单、Main `StoreSyncService` 转发、preload/shared 中仅服务于 Redux 同步的通道（本地 joint 同 dispatch 原子安装取代二次跟发+广播） | 本地原子性与失效语义不变；Main `ReduxService` 保留；非 Redux 同步的独立窗口通信保留 | A0 未证唯一生产接收窗口；或退休后出现本地失效丢失、跨窗状态不一致的可复现证据；或生产接收方依赖白名单广播的 action 类型 → 停止，不以新的轮询/重同步机制替代（组合态验证时复核） |
+| A2 | 收敛 pluginEngine 重复生命周期（已合并 `f962f9c778`，组合态未验证） | 已消除：三路径重复的请求生命周期编排收敛为单一 `executeRequestLifecycle`（公共生命周期三变一），仅经执行 body closure 与递归重入 closure 表达路径差异 | 三路径差异保留：图像路径不应用 middlewares 的既有差异；流式路径的字符串模型解析后 `context.model` 更新与流式句柄直传 `transformResult`、`onRequestEnd` 时机（流式为流开始响应时触发）；插件顺序与上下文配置不变 | 收敛须抹平任一路径的语义差异；或插件顺序、模型解析、上下文配置出现可观察差异；或相关测试变红且无法归因 → 停止（独立分支未触发） |
+| A3 | 核实 Main retry attempt 权威有效性边界（基线已核实，策略已定、待实施） | 基线结论：无可消除职责——六个转发 `resendAttemptId` 的 ChatDb 写入口在基线可实际复现迟写触达持久层，Main 未做权威有效性判定（见 §3 A3）；Renderer 本地判定亦不在本条目消除范围内 | 不改变普通编辑/翻译、其他消息并行；已 ack 行不撤销；失败的新重试不作取代（见已定策略，待实施） | 无法定位 Main 权威判定点，或判定实际依赖 Renderer 状态 → 停止，记录边界缺口，不在本计划内设计新 fence（基线核实已记录该缺口；实施须另行立项） |
 | A4 | 配置反向依赖 | 配置模块反向依赖服务/运行时模块的倒置 import 边（以核实清单为准，如配置层依赖 `ReduxService` 一类） | 配置值、默认值与加载时机语义不变；依赖方向只能由“配置依赖服务”改为“服务依赖配置” | 消除倒置边须改变加载时机或默认值语义，或形成新循环依赖 → 停止 |
 | A5 | 知识库文件资源恢复 | 候选：与既有恢复机制重复的恢复扫描/手写恢复逻辑（以核实清单为准） | 文件与索引一致性；不删除用户文件；恢复失败 fail-closed，不静默跳过 | 恢复路径须删除或重建用户文件，或权威数据源不明确 → 停止 |
 | A6 | 知识库文件资源所有权 | 候选：多头所有权（多处可删除/清理同一文件资源）中多余的一方 | 单一所有者；删除须核对引用；所有权转移不得伴随未核实的机制替换 | 所有权收敛须数据迁移，或与 A5 恢复语义冲突 → 停止，先定所有权再谈恢复 |
@@ -30,17 +30,27 @@
 
 核实对象：Redux StoreSync 广播（`src/renderer/src/services/StoreSyncService.ts` 中间件 + 白名单、`src/main/services/StoreSyncService.ts` 转发、preload `storeSync` 通道）在生产构建中的全部接收窗口与全部发送方（白名单 action 的生产发送点）。产出清单后才允许进入 A1 的决定。
 
+**结论（已回填）**：核实未发现第二个生产接收窗口，跨窗 action 同步链无生产接收方依赖（闲置链）；A0 停止条件未触发，允许进入 A1。该核实结论已由 `ad1bf6abea` 的实现与记录（`docs/work/chat-lightweight-design.md` §79）承载：catalog 安装收敛为本地 joint 同 dispatch 原子安装，不再二次跟发与跨窗广播。
+
 ### A1 退休 Redux StoreSync
 
 候选消除范围以 A0 清单为限。明确保留：本地 store 更新的原子性与既有失效语义（驻留失效、删除失效等本地路径，不随跨窗同步退休）；Main `ReduxService` 及其非 StoreSync 的生产用途；独立窗口之间非 Redux 同步的专用通信通道。任何“退休后用新机制补齐同步”的替代设计不在本条目内，需另行决策。
+
+**结论（已合并，组合态待整体验证）**：`ad1bf6abea`（`refactor(store): retire unused cross-window action sync`）已删除跨窗口 action 同步生产链（Main 服务、preload 对象、shared 通道、renderer 服务/中间件；29 文件，生产代码仅保留注释中“无 StoreSync”类表述），并已普通签署 merge（`4c04adc7b7`）入本组合分支。该提交在独立分支完成验证；组合态整体验证待后续，结论范围内保留的本地原子性/失效、`ReduxService` 与独立窗口通信须在组合验证时复核（停止条件见 §2）。
 
 ### A2 收敛 pluginEngine 重复生命周期
 
 实现位置：`packages/aiCore/src/core/runtime/pluginEngine.ts` 与 `executor.ts` 的三条执行路径。收敛对象仅限三路重复的生命周期编排（插件装配、模型解析插件、上下文配置插件的重复注册与执行前后钩子）；三条路径的差异（流式增量与中止、文本一次返回、图像参数与产出）是保护对象，不在收敛范围内。
 
+**结论（已合并，组合态未验证）**：`f962f9c778`（`refactor(ai-core): share plugin request lifecycle`）已将三路径公共生命周期收敛为单一 `executeRequestLifecycle`（模型预检、context/manager 建立、递归绑定与深度恢复、configureContext、`onRequestStart`、模型解析、`onRequestEnd`/`onError` 尾部集中一处），每条路径仅经执行 body closure 与递归重入 closure 表达自身差异，公共入口三变一。保留的路径差异：图像路径不应用 middlewares（原有差异，明确保留）；流式路径字符串模型解析成功后更新 `context.model`、流式句柄不 await 直传 `transformResult`、`onRequestEnd` 在流开始响应时触发的既有时机。该提交在独立分支 aiCore 418 项通过；已普通签署 merge（`44b0f15945`）入本组合分支，组合态未验证，不外推。
+
 ### A3 核实 Main retry attempt 权威有效性边界
 
 核实问题：Main 侧对同消息 retry/resend 的迟写是否存在权威 attempt 有效性判定，该判定位于哪一层、由何种标识（attempt id / 代际）表达、Renderer 侧是否存在仅重复本地判定的部分。本条目只核实边界，不在本计划内新增或删除 fence；边界结论将回填本行再决定后续。
+
+**基线证据（已核实，非待实施）**：转发 `resendAttemptId` 至 Main 的六个 ChatDb 写入口——`AppendMessage`、`UpdateMessage`、`UpdateMessageAndBlocks`、`UpdateBlocks`、`UpdateSingleBlock`、`BulkAddBlocks`（`src/main/services/chatDb/ipc.ts` 转发，`ChatDbAggregateService` 对应方法签名接收该标识）——在基线可实际复现同一消息旧执行迟写触达持久层；核对三个聚合方法（`appendMessage` / `updateMessage` / `updateMessageAndBlocks`）`options.resendAttemptId` 仅出现在签名，方法体未读取该标识做任何有效性判定，shared 合同层 `validateResendAttemptId` 仅作形状校验。即基线 Main 未 fail-closed 强制 attempt 有效性，先前文档中“Main fail-closed（resendAttempt）已落地”的表述属错误假设（时间边界修正见 `chat-lightweight-design.md` §80）。
+
+**已定策略（已定、待实施，不在基线证据内）**：同消息连续重试以 Main 成功接受的最新一次为准——新一次经 Main 成功接受后，旧执行失去写入权与显示权并尽力取消，取代不报错；不改变普通编辑/翻译、其他消息并行；失败的新重试不作取代。实施（Main 权威有效性判定及 Renderer 联动）须另行立项后执行，本计划条目到核实与策略登记为止。
 
 ### A4 配置反向依赖
 
@@ -66,5 +76,5 @@
 
 ## 5. 不做事项与开放问题
 
-- 不做：在证据出现前退休任何机制、合并三条 plugin 路径、新增 attempt fence、改变配置加载时机、迁移知识库文件所有权或恢复路径。
-- 开放：A0 清单产出后决定 A1 是否进入决定阶段；A3 边界结论回填后决定 Renderer 本地判定是否列为可消除候选；A5/A6 顺序以所有权核实结果为准；A7 保持仅候选，直至有实际观测输入。
+- 不做：在证据出现前退休任何机制、合并三条 plugin 路径的语义差异、改变配置加载时机、迁移知识库文件所有权或恢复路径；A3 已定策略的实施不在本条目内，须另行立项，不在此新增 attempt fence。
+- 开放：组合态整体验证（A1/A2 在组合分支上的复核）待后续；A5/A6 顺序以所有权核实结果为准；A7 保持仅候选，直至有实际观测输入。

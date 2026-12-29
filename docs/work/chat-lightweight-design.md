@@ -832,3 +832,7 @@
 - 状态更新（不改写 §55/§56 历史原文）：§55 与 §56 记载的“joint 发布后二次 `replaceSegmentsForTopic` 跟发 / 广播到其它窗口”机制已删除。当前仅 joint 同 dispatch 本地安装：`loadTopicMessagesThunk` 的一次 `publishResidentComplete` 在本地窗口原子安装 messages/messageBlocks/topicSegments/residentRegistry（含 route capability），不再有第二次 segment dispatch、不再经 Main/preload 向其它窗口广播 Redux action；跨窗口 action 同步生产链（Main 服务、preload 对象、shared 通道、renderer 服务/中间件）整体删除。
 - 保留的本地语义不变：joint 单次 dispatch 原子安装、generation/route/deletion 整份拒绝、未配对 segment 结构变更使 resident 失效、metadata-only 豁免、segment-only preserving publication；删除后 paired catalog 安装仍为本地路径（`publishDeleteAuthorityCatalog`，在移除消息后安装权威 catalog 并保全 residency，签名无当前 generation/window 快照，不收敛到 segment-catalog publish）。
 - multi-device-sync（设备间同步）为未合并的独立工作，未随本节上线；基线中不存在的 `packages/shared/sync/*` 不在此声明为已交付能力。
+
+## 80. 时间边界修正：基线 Main 未 fail-closed 强制 resendAttempt（策略已定、待实施）
+- 状态更新（不改写 §5 等历史原文）：§5「Main fail-closed（resendAttempt）」的表述须按下述时间边界读：截至 application-simplification 组合基线（`bf13bc3ba5` 起）核实，Main 并未落地 attempt 有效性强制——转发 `resendAttemptId` 的六个 ChatDb 写入口（AppendMessage / UpdateMessage / UpdateMessageAndBlocks / UpdateBlocks / UpdateSingleBlock / BulkAddBlocks）在基线可实际复现同一消息旧执行迟写触达持久层；`ChatDbAggregateService` 对应方法仅在签名接收该标识、方法体未读取做有效性判定，shared 合同层仅形状校验。先前版本若把该 fail-closed 读作已落地不变量，属错误假设，本节为修正记录。
+- 已定策略（待实施，非基线证据）：同消息连续重试以 Main 成功接受的最新一次为准，旧执行失去写入/显示权并尽力取消、取代不报错，不改变普通编辑/翻译与其他消息并行，失败的新重试不作取代；实施须另行立项，见 `application-architecture-simplification.md` A3。
