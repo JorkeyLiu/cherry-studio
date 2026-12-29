@@ -259,7 +259,9 @@ test.describe('S64 semantic resend/regenerate — authored not run', () => {
       async ({ topicId, assistantId, name, entries }: any) => {
         try {
           const api = (window as any).api.chatDb as any
-          const e = await api.ensureTopic({ topicId, assistantId, name })
+          // Seed-only: pre-named historical topic, not awaiting auto-naming;
+          // ineligibility keeps the exact product-request counts unfiltered.
+          const e = await api.ensureTopic({ topicId, assistantId, name, isAutoNamingEligible: false })
           if (!e?.ok) return { ok: false, err: `ensure ${JSON.stringify(e)}` }
           const p = await api.pasteMessagesToTopic({ topicId, entries })
           if (!p?.ok) return { ok: false, err: `paste ${JSON.stringify(p)}` }
@@ -515,7 +517,9 @@ test.describe('S64 semantic resend/regenerate — authored not run', () => {
     const persist = await page.evaluate(
       async ({ topicId, assistantId, name, entries }: any) => {
         const api = (window as any).api.chatDb as any
-        const e = await api.ensureTopic({ topicId, assistantId, name })
+        // Seed-only: pre-named historical topic, not awaiting auto-naming;
+        // ineligibility keeps the exact product-request count unfiltered.
+        const e = await api.ensureTopic({ topicId, assistantId, name, isAutoNamingEligible: false })
         if (!e?.ok) return { ok: false }
         const p = await api.pasteMessagesToTopic({ topicId, entries })
         if (!p?.ok) return { ok: false }
@@ -698,7 +702,9 @@ test.describe('S64 semantic resend/regenerate — authored not run', () => {
     const persist = await page.evaluate(
       async ({ topicId, assistantId, name, entries }: any) => {
         const api = (window as any).api.chatDb as any
-        const e = await api.ensureTopic({ topicId, assistantId, name })
+        // Seed-only: pre-named historical topic, not awaiting auto-naming;
+        // ineligibility keeps the scripted request sequence unfiltered.
+        const e = await api.ensureTopic({ topicId, assistantId, name, isAutoNamingEligible: false })
         if (!e?.ok) return { ok: false }
         const p = await api.pasteMessagesToTopic({ topicId, entries })
         if (!p?.ok) return { ok: false }
