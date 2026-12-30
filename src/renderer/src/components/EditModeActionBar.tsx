@@ -1,13 +1,15 @@
 import { frostedGlassRim, frostedPopoverShadow, frostedPopoverSurface } from '@renderer/assets/styles/glassSurface'
 import { useEditMode } from '@renderer/context/EditModeContext'
+import type { PreparedEditSelection, ResolvedPreparedEditSelection } from '@renderer/utils/editSelectionPreparation'
 import { Button, Tooltip } from 'antd'
 import { Clipboard, Copy, Redo2, Scissors, Trash2, Undo2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { styled } from 'styled-components'
-
 const EditModeActionBar = () => {
   const { t } = useTranslation()
+  const editMode = useEditMode()
   const {
+    selectedGroupIds,
     selectedGroups,
     hasClipboard,
     canUndo,
@@ -22,8 +24,12 @@ const EditModeActionBar = () => {
     handleRedo,
     handleClearSelection,
     toggleEditMode
-  } = useEditMode()
-
+  } = editMode
+  // Shared prepared result when the hook supplies it. The hook return type
+  // is extended by its owner in a sibling change; reading the optional
+  // field here keeps legacy callers/tests (field omitted) on the resident
+  // count below without inventing a second selection source.
+  const preparedSelection = (editMode as { preparedSelection?: PreparedEditSelection }).preparedSelection
   // Toolbar stays visible at zero selection while edit mode is enabled
   // (mode state is the single source of truth; the parent mounts this bar
   // only when enabled). Closing exits edit mode, which clears the selection
@@ -36,7 +42,23 @@ const EditModeActionBar = () => {
     }
   }
 
-  const totalSelectedMessages = selectedGroups.reduce((sum, g) => sum + g.messages.length, 0)
+  // Shared prepared result is the count source when the hook supplies it:
+  // a resolved (ready/read-only) selection counts its complete Main-derived
+  // members regardless of what is resident; a supplied-but-unresolved proof
+  // counts zero (fail closed, never a partial resident count). Legacy
+  // callers that omit the field keep the resident-groups count.
+  const preparedCandidate: ResolvedPreparedEditSelection | null =
+    preparedSelection?.status === 'ready' || preparedSelection?.status === 'read-only' ? preparedSelection : null
+  const preparedResolved: ResolvedPreparedEditSelection | null =
+    preparedCandidate !== null &&
+    preparedCandidate.selectedGroupIds.length === selectedGroupIds.length &&
+    preparedCandidate.selectedGroupIds.every((id, index) => id === selectedGroupIds[index])
+      ? preparedCandidate
+      : null
+  const totalSelectedMessages =
+    typeof preparedSelection !== 'undefined'
+      ? (preparedResolved?.selectedMessageIds?.length ?? 0)
+      : selectedGroups.reduce((sum, g) => sum + g.messages.length, 0)
 
   return (
     <Container data-testid="edit-mode-action-bar">

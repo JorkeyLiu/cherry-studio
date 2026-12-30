@@ -93,6 +93,7 @@ import {
 import type { TopicSegment } from '@renderer/types/topicSegment'
 import { uuid } from '@renderer/utils'
 import { addAbortController, removeAbortController } from '@renderer/utils/abortController'
+import type { PreparedEditSelection } from '@renderer/utils/editSelectionPreparation'
 import { createAssistantMessage, createTranslationBlock } from '@renderer/utils/messageUtils/create'
 import { NO_MODEL_ERROR_NAME } from '@renderer/utils/noModelError'
 import { getTopicQueue, hasTopicPendingRequests, waitForTopicQueue } from '@renderer/utils/queue'
@@ -2052,7 +2053,8 @@ export const executeDeleteMessagesWithDependents = async (
   dispatch: AppDispatch,
   getState: () => RootState,
   topicId: string,
-  rootIds: string[]
+  rootIds: string[],
+  preparedSelection?: PreparedEditSelection | null
 ): Promise<{
   response: DeleteMessagesWithDependentsResponse
   undoParts: DeleteDependentsUndoParts
@@ -2061,8 +2063,23 @@ export const executeDeleteMessagesWithDependents = async (
   // Renderer precheck against Main-authoritative capability; Main guard stays
   // final. Fail-closed before any Main call so shared/inherited targets never
   // issue a mutation (existing toast path on throw).
-  const preState = getState()
-  for (const rootId of rootIds) requireMutableForActiveRoute(preState, topicId, rootId)
+  if (typeof preparedSelection !== 'undefined') {
+    // Prepared path: a supplied proof (including `null`) is validated by the
+    // core gate against fresh state, the exact topic and the full exact root
+    // group ids — with NO per-root resident fallback. The dynamic import is
+    // an await boundary, so the gate reads `getState()` after it resolves.
+    if (preparedSelection === null || preparedSelection.topicId !== topicId) {
+      throw new Error(`Prepared edit selection does not bind topic ${topicId}`)
+    }
+    const editSel = await import('../editSelection')
+    if (typeof editSel.requirePreparedEditSelectionMutable !== 'function') {
+      throw new Error(`Prepared edit selection gate is unavailable for topic ${topicId}`)
+    }
+    editSel.requirePreparedEditSelectionMutable(getState(), preparedSelection, rootIds)
+  } else {
+    const preState = getState()
+    for (const rootId of rootIds) requireMutableForActiveRoute(preState, topicId, rootId)
+  }
   return executeDeleteCore(dispatch, getState, topicId, rootIds, activeRouteOf(getState, topicId))
 }
 
@@ -3512,7 +3529,13 @@ function persistRouteContextAnchors(
  * governed create/route rule.
  */
 export const moveSelectedTurnsToNewBranchThunk =
-  (topicId: string, sourceBranchId: string | null, selectedGroupIds: string[], name: string) =>
+  (
+    topicId: string,
+    sourceBranchId: string | null,
+    selectedGroupIds: string[],
+    name: string,
+    preparedSelection?: PreparedEditSelection | null
+  ) =>
   async (
     dispatch: AppDispatch,
     getState: () => RootState
@@ -3563,75 +3586,120 @@ export const moveSelectedTurnsToNewBranchThunk =
           return null
         }
       }
-      const resolved = editSel.resolveEditSelectionMessageIds(state, topicId, selectedGroupIds)
-      if (!resolved || resolved.length === 0) {
-        logger.error(`[moveSelectedTurnsToNewBranchThunk] Unresolved selection; failing closed without IPC.`)
-        return null
-      }
-      if (!editSel.selectIsEditSelectionMutable(state, topicId, selectedGroupIds)) {
-        logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection not owned; failing closed without IPC.`)
-        return null
-      }
-      const loaded = (state as unknown as { messages?: { messageIdsByTopic?: Record<string, string[]> } }).messages
-        ?.messageIdsByTopic?.[topicId]
-      if (!Array.isArray(loaded) || loaded.length === 0) {
-        logger.error(`[moveSelectedTurnsToNewBranchThunk] Unknown loaded projection; failing closed.`)
-        return null
-      }
-      // Known-incomplete/orphan guard (renderer-visible part): every selected
-      // group root must itself be loaded. An assistant-only orphan group (user
-      // root outside the loaded window) disables here; Main's exact expected
-      // match remains the final authority for window-outside members the
-      // renderer cannot see. No new projection completeness subsystem.
-      try {
-        const entities = (
-          state as unknown as { messages?: { entities?: Record<string, { id: string; role: string } | undefined> } }
-        ).messages?.entities
-        const loadedSet = new Set(loaded)
-        for (const gid of selectedGroupIds) {
-          if (!loadedSet.has(gid)) {
-            logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection group root not resident; failing closed.`)
-            return null
-          }
-          const root = entities?.[gid]
-          if (!root) {
-            logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection group root unknown; failing closed.`)
-            return null
-          }
-        }
-      } catch {
-        logger.error(`[moveSelectedTurnsToNewBranchThunk] Orphan check failed; failing closed.`)
-        return null
-      }
-      const loadedSet = new Set(loaded)
-      for (const id of resolved) {
-        if (!loadedSet.has(id)) {
-          logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection not resident; failing closed.`)
+      let expectedDisplayOrdered: string[]
+      let precedingId: string
+      if (typeof preparedSelection !== 'undefined') {
+        // Prepared path: a supplied proof (including `null`) is validated by
+        // the core gate against this fresh state and the exact requested
+        // group ids — no resident fallback. Contiguity and the mutable
+        // predecessor ride the proof facts; Main's exact expected-match
+        // remains the final authority below/inside the transaction.
+        if (
+          preparedSelection === null ||
+          preparedSelection.status !== 'ready' ||
+          preparedSelection.topicId !== topicId
+        ) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] Prepared selection not ready; failing closed without IPC.`)
           return null
         }
-      }
-      // Display-order normalization: Main compares exact display order, so the
-      // renderer request carries the loaded-order sort (any input order ok).
-      const expectedDisplayOrdered = [...resolved].sort((a, b) => loaded.indexOf(a) - loaded.indexOf(b))
-      const firstIdx = loaded.indexOf(expectedDisplayOrdered[0])
-      if (firstIdx === -1) {
-        logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection unknown; failing closed.`)
-        return null
-      }
-      for (let i = 1; i < expectedDisplayOrdered.length; i++) {
-        if (loaded.indexOf(expectedDisplayOrdered[i]) - loaded.indexOf(expectedDisplayOrdered[i - 1]) !== 1) {
+        let resolvedPrepared: string[]
+        try {
+          if (typeof editSel.requirePreparedEditSelectionMutable !== 'function') {
+            throw new Error('Prepared edit selection gate is unavailable')
+          }
+          // Core gate signature: (state, prepared, selectedGroupIds?).
+          resolvedPrepared = editSel.requirePreparedEditSelectionMutable(state, preparedSelection, selectedGroupIds)
+        } catch {
+          logger.error(
+            `[moveSelectedTurnsToNewBranchThunk] Prepared selection invalid or stale; failing closed without IPC.`
+          )
+          return null
+        }
+        if (!Array.isArray(resolvedPrepared) || resolvedPrepared.length === 0) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] Prepared selection unresolved; failing closed without IPC.`)
+          return null
+        }
+        if (preparedSelection.isContiguous !== true) {
           logger.error(`[moveSelectedTurnsToNewBranchThunk] Noncontiguous selection; failing closed.`)
           return null
         }
-      }
-      if (firstIdx === 0) {
-        logger.error(`[moveSelectedTurnsToNewBranchThunk] No preceding anchor; failing closed.`)
-        return null
-      }
-      const precedingId = loaded[firstIdx - 1]
-      if (!isMutableForActiveRoute(state, topicId, precedingId)) {
-        logger.error(`[moveSelectedTurnsToNewBranchThunk] Preceding anchor not owned; failing closed.`)
-        return null
+        if (!preparedSelection.predecessorMessageId || preparedSelection.predecessorMutable !== true) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] No mutable preceding anchor; failing closed.`)
+          return null
+        }
+        expectedDisplayOrdered = [...resolvedPrepared]
+        precedingId = preparedSelection.predecessorMessageId
+      } else {
+        const resolved = editSel.resolveEditSelectionMessageIds(state, topicId, selectedGroupIds)
+        if (!resolved || resolved.length === 0) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] Unresolved selection; failing closed without IPC.`)
+          return null
+        }
+        if (!editSel.selectIsEditSelectionMutable(state, topicId, selectedGroupIds)) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection not owned; failing closed without IPC.`)
+          return null
+        }
+        const loaded = (state as unknown as { messages?: { messageIdsByTopic?: Record<string, string[]> } }).messages
+          ?.messageIdsByTopic?.[topicId]
+        if (!Array.isArray(loaded) || loaded.length === 0) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] Unknown loaded projection; failing closed.`)
+          return null
+        }
+        // Known-incomplete/orphan guard (renderer-visible part): every selected
+        // group root must itself be loaded. An assistant-only orphan group (user
+        // root outside the loaded window) disables here; Main's exact expected
+        // match remains the final authority for window-outside members the
+        // renderer cannot see. No new projection completeness subsystem.
+        try {
+          const entities = (
+            state as unknown as { messages?: { entities?: Record<string, { id: string; role: string } | undefined> } }
+          ).messages?.entities
+          const loadedSet = new Set(loaded)
+          for (const gid of selectedGroupIds) {
+            if (!loadedSet.has(gid)) {
+              logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection group root not resident; failing closed.`)
+              return null
+            }
+            const root = entities?.[gid]
+            if (!root) {
+              logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection group root unknown; failing closed.`)
+              return null
+            }
+          }
+        } catch {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] Orphan check failed; failing closed.`)
+          return null
+        }
+        const loadedSet = new Set(loaded)
+        for (const id of resolved) {
+          if (!loadedSet.has(id)) {
+            logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection not resident; failing closed.`)
+            return null
+          }
+        }
+        // Display-order normalization: Main compares exact display order, so the
+        // renderer request carries the loaded-order sort (any input order ok).
+        expectedDisplayOrdered = [...resolved].sort((a, b) => loaded.indexOf(a) - loaded.indexOf(b))
+        const firstIdx = loaded.indexOf(expectedDisplayOrdered[0])
+        if (firstIdx === -1) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] Selection unknown; failing closed.`)
+          return null
+        }
+        for (let i = 1; i < expectedDisplayOrdered.length; i++) {
+          if (loaded.indexOf(expectedDisplayOrdered[i]) - loaded.indexOf(expectedDisplayOrdered[i - 1]) !== 1) {
+            logger.error(`[moveSelectedTurnsToNewBranchThunk] Noncontiguous selection; failing closed.`)
+            return null
+          }
+        }
+        if (firstIdx === 0) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] No preceding anchor; failing closed.`)
+          return null
+        }
+        precedingId = loaded[firstIdx - 1]
+        if (!isMutableForActiveRoute(state, topicId, precedingId)) {
+          logger.error(`[moveSelectedTurnsToNewBranchThunk] Preceding anchor not owned; failing closed.`)
+          return null
+        }
       }
       try {
         const segState = (

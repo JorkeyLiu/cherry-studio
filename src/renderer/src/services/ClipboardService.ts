@@ -33,6 +33,7 @@ import type {
 import type { FileMessageBlock, ImageMessageBlock, Message, MessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockType } from '@renderer/types/newMessage'
 import type { TopicSegment } from '@renderer/types/topicSegment'
+import type { PreparedEditSelection } from '@renderer/utils/editSelectionPreparation'
 import { convergeTopicSegmentCatalog, mapSegmentWireToTopicSegment } from '@renderer/utils/topicSegmentCatalog'
 import { getSegmentColor } from '@renderer/utils/topicSegmentColor'
 import type {
@@ -213,6 +214,35 @@ function normalizeRouteId(branchId?: string | null): string | null {
 }
 
 /**
+ * Operation selection gate shared by cut/delete: an omitted proof
+ * (`undefined`) keeps the legacy resident gate unchanged; a supplied proof —
+ * including `null` — is validated by the core prepared-selection gate against
+ * fresh state and the exact requested group ids, with NO fallback to the
+ * resident derivation. Returns the validated complete member ids.
+ */
+async function requireOperationSelectionMutable(
+  getState: () => RootState,
+  topicId: string,
+  rootIds: string[],
+  preparedSelection?: PreparedEditSelection | null
+): Promise<string[]> {
+  const editSel = await import('@renderer/store/editSelection')
+  if (typeof preparedSelection !== 'undefined') {
+    if (typeof editSel.requirePreparedEditSelectionMutable !== 'function') {
+      throw new Error(`Prepared edit selection gate is unavailable for topic ${topicId}`)
+    }
+    if (preparedSelection === null || preparedSelection.topicId !== topicId) {
+      throw new Error(`Prepared edit selection does not bind topic ${topicId}`)
+    }
+    // Core gate signature: (state, prepared, selectedGroupIds?) — it
+    // re-validates freshness/route/exact ids against fresh state and
+    // throws unless the proof is `ready`; there is no resident fallback.
+    return editSel.requirePreparedEditSelectionMutable(getState(), preparedSelection, rootIds)
+  }
+  return editSel.requireEditSelectionMutable(getState(), topicId, rootIds)
+}
+
+/**
  * Capture ONE Main authority clipboard closure for the selected stable group
  * IDs: the selected complete groups of the captured route (the roots) plus, for
  * every direct child branch anchored at a selected root, that branch's subtree
@@ -279,7 +309,8 @@ async function publishAuthorityClipboardTree(
   selectedGroupIds: string[],
   branchId: string | null | undefined,
   mode: ClipboardTreeMode,
-  getState?: () => RootState
+  getState?: () => RootState,
+  preparedSelection?: PreparedEditSelection | null
 ): Promise<number> {
   const stagedBranchId = normalizeRouteId(branchId)
 
@@ -312,6 +343,21 @@ async function publishAuthorityClipboardTree(
       `[publishAuthorityClipboardTree] Selection includes ${capture.meta.inheritedRootMessageIds.length} inherited (copy-only) root(s); cut refused`
     )
     return 0
+  }
+
+  if (mode === 'cut') {
+    // Final fresh precheck immediately before publication: the authority
+    // capture above is an await boundary where a supplied proof may have
+    // gone stale; a failed recheck publishes nothing.
+    try {
+      await requireOperationSelectionMutable(getState as () => RootState, topicId, selectedGroupIds, preparedSelection)
+    } catch (error) {
+      logger.warn(
+        '[publishAuthorityClipboardTree] Selection is immutable through this route; cut refused',
+        error as Error
+      )
+      return 0
+    }
   }
 
   dispatch(
@@ -465,7 +511,8 @@ export async function cutMessages(
   topicId: string,
   selectedGroupIds: string[],
   branchId?: string | null,
-  options?: ClipboardTreeOptions
+  options?: ClipboardTreeOptions,
+  preparedSelection?: PreparedEditSelection | null
 ): Promise<number> {
   // Opt-in tree cut: same selection, same permission gate order — the
   // edit-selection mutability gate below runs first for both modes.
@@ -477,15 +524,16 @@ export async function cutMessages(
   }
 
   // Depth gate binds to the exact requested set (never a stale store copy).
+  // A supplied prepared proof is validated with no resident fallback; an
+  // omitted proof keeps the legacy resident gate.
   try {
-    const { requireEditSelectionMutable } = await import('@renderer/store/editSelection')
-    requireEditSelectionMutable(getState(), topicId, rootIds)
+    await requireOperationSelectionMutable(getState, topicId, rootIds, preparedSelection)
   } catch (error) {
     logger.warn('[cutMessages] Selection is immutable through this route; cut refused', error as Error)
     return 0
   }
   if (includeChildBranches) {
-    return publishAuthorityClipboardTree(dispatch, topicId, rootIds, branchId, 'cut', getState)
+    return publishAuthorityClipboardTree(dispatch, topicId, rootIds, branchId, 'cut', getState, preparedSelection)
   }
 
   const payload = await buildAuthorityClipboardPayload(topicId, rootIds, branchId)
@@ -513,7 +561,27 @@ export async function cutMessages(
     logger.warn('[cutMessages] Staged source route differs from the active loaded route; cut refused')
     return 0
   }
-  const sourceLoadedIds = [...(getState().messages.messageIdsByTopic?.[topicId] ?? [])]
+  // Final fresh precheck immediately before publication: a supplied proof is
+  // revalidated against the latest state and the exact requested group ids
+  // (the payload reads above are await boundaries where it may have gone
+  // stale); a failed recheck publishes nothing.
+  let validatedSelectionIds: string[] = []
+  try {
+    validatedSelectionIds = await requireOperationSelectionMutable(getState, topicId, rootIds, preparedSelection)
+  } catch (error) {
+    logger.warn('[cutMessages] Selection is immutable through this route; cut refused', error as Error)
+    return 0
+  }
+  // Staged eligibility is the resident list plus, for a validated prepared
+  // proof ONLY, its exact Main-derived selected member ids. The staged list
+  // bounds undo visibility at paste time (intersected with Main's restore
+  // groups); the delete targets remain the clipboard's stable roots, so this
+  // union never widens any delete target to an unselected row.
+  const residentLoadedIds = [...(getState().messages.messageIdsByTopic?.[topicId] ?? [])]
+  const sourceLoadedIds =
+    typeof preparedSelection !== 'undefined'
+      ? [...new Set([...residentLoadedIds, ...validatedSelectionIds])]
+      : residentLoadedIds
   dispatch(
     setClipboard({
       mode: 'cut',
@@ -1171,7 +1239,8 @@ export async function deleteTreeSelectedMessages(
   getState: () => RootState,
   topicId: string,
   selectedGroupIds: string[],
-  branchId?: string | null
+  branchId?: string | null,
+  preparedSelection?: PreparedEditSelection | null
 ): Promise<number> {
   // Stable root IDs only (dedupe defense-in-depth; Main rejects duplicates).
   const rootIds = [...new Set(selectedGroupIds.filter((id) => typeof id === 'string' && id.length > 0))]
@@ -1183,8 +1252,7 @@ export async function deleteTreeSelectedMessages(
   // through the active route — one non-owned member blocks the entire batch
   // with zero IPC calls. Main stays final for expansion.
   try {
-    const { requireEditSelectionMutable } = await import('@renderer/store/editSelection')
-    requireEditSelectionMutable(getState(), topicId, rootIds)
+    await requireOperationSelectionMutable(getState, topicId, rootIds, preparedSelection)
   } catch (error) {
     logger.warn(
       '[deleteTreeSelectedMessages] Selection is immutable through this route; delete refused',
@@ -1204,6 +1272,19 @@ export async function deleteTreeSelectedMessages(
   }
   if (stagedBranchId !== activeSourceRoute) {
     logger.warn('[deleteTreeSelectedMessages] Staged source route differs from the active loaded route; delete refused')
+    return 0
+  }
+
+  // Final fresh pre-IPC recheck: a supplied proof is revalidated against the
+  // latest state and the exact requested group ids immediately before the
+  // Main mutation; a failed recheck issues no IPC.
+  try {
+    await requireOperationSelectionMutable(getState, topicId, rootIds, preparedSelection)
+  } catch (error) {
+    logger.warn(
+      '[deleteTreeSelectedMessages] Selection is immutable through this route; delete refused',
+      error as Error
+    )
     return 0
   }
 
@@ -1262,7 +1343,8 @@ export async function deleteSelectedMessages(
   dispatch: AppDispatch,
   getState: () => RootState,
   topicId: string,
-  selectedGroupIds: string[]
+  selectedGroupIds: string[],
+  preparedSelection?: PreparedEditSelection | null
 ): Promise<number> {
   // Stable root IDs only (dedupe defense-in-depth; Main rejects duplicates).
   const rootIds = [...new Set(selectedGroupIds.filter((id) => typeof id === 'string' && id.length > 0))]
@@ -1275,8 +1357,7 @@ export async function deleteSelectedMessages(
   // calls (no skip-and-partial-write). Main stays final for expansion.
   // The gate binds to the requested root IDs (never a stale store copy).
   try {
-    const { requireEditSelectionMutable } = await import('@renderer/store/editSelection')
-    requireEditSelectionMutable(getState(), topicId, rootIds)
+    await requireOperationSelectionMutable(getState, topicId, rootIds, preparedSelection)
   } catch (error) {
     logger.warn('[deleteSelectedMessages] Selection is immutable through this route; delete refused', error as Error)
     return 0
@@ -1287,7 +1368,11 @@ export async function deleteSelectedMessages(
   // authority-key anchor transfer) inside the helper.
   let result: Awaited<ReturnType<typeof executeDeleteMessagesWithDependents>>
   try {
-    result = await executeDeleteMessagesWithDependents(dispatch, getState, topicId, rootIds)
+    // Pass the proof only when supplied, preserving the legacy call shape
+    // (exact argument list) for omitted-proof callers/mocks.
+    result = await (typeof preparedSelection !== 'undefined'
+      ? executeDeleteMessagesWithDependents(dispatch, getState, topicId, rootIds, preparedSelection)
+      : executeDeleteMessagesWithDependents(dispatch, getState, topicId, rootIds))
   } catch (error) {
     logger.error('[deleteSelectedMessages] Failed to delete from DB', error as Error)
     return 0

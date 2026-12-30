@@ -344,14 +344,23 @@ async function messageCoverPoint(page: Page, messageId: string): Promise<{ x: nu
   return { x: settled.x, y: settled.y }
 }
 
-async function clickGroup(page: Page, messageId: string, modifiers?: { shift?: boolean }): Promise<void> {
+async function clickGroup(
+  page: Page,
+  messageId: string,
+  modifiers?: { shift?: boolean; toggle?: boolean }
+): Promise<void> {
   const point = await messageCoverPoint(page, messageId)
-  if (modifiers?.shift) {
-    await page.keyboard.down('Shift')
+  // Toggle clicks carry Ctrl/Meta (the cover accepts either modifier); this
+  // lane is macOS-only, so Meta is the toggle key exercised here.
+  const toggleKey = modifiers?.toggle ? 'Meta' : null
+  if (modifiers?.shift || toggleKey) {
+    if (toggleKey) await page.keyboard.down(toggleKey)
+    if (modifiers?.shift) await page.keyboard.down('Shift')
     try {
       await page.mouse.click(point.x, point.y)
     } finally {
-      await page.keyboard.up('Shift')
+      if (modifiers?.shift) await page.keyboard.up('Shift')
+      if (toggleKey) await page.keyboard.up(toggleKey)
     }
   } else {
     await page.mouse.click(point.x, point.y)
@@ -372,6 +381,69 @@ async function openEditMenu(page: Page, messageId: string): Promise<void> {
 
 function moveMenuItem(page: Page) {
   return page.getByRole('menuitem', { name: /移至新建分支|Move to New Branch/ })
+}
+
+function cutMenuItem(page: Page) {
+  return page.getByRole('menuitem', { name: /^剪切$|^Cut$/ })
+}
+
+function deleteMenuItem(page: Page) {
+  return page.getByRole('menuitem', { name: /^删除$|^Delete$/ })
+}
+
+/**
+ * Jump to a far turn through the right-side conversation navigation panel:
+ * enter through the rail's own hover surface, click the expanded panel row
+ * once it reports interactive, then leave the rail so the panel collapses
+ * clear of the message column. The jump replaces the loaded window; callers
+ * prove eviction/residency from the loaded projection afterwards.
+ */
+async function jumpViaConversationNavigation(page: Page, targetGroupId: string): Promise<void> {
+  const rail = page.locator('[data-testid="conversation-navigation"]').first()
+  await expect(rail, 'message navigation rail must be available').toHaveCount(1, { timeout: 20000 })
+  const halo = page.locator('[data-testid="conversation-nav-hitzone"]').first()
+  await halo.hover({ position: { x: 4, y: 24 }, timeout: 10000 })
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-testid="conversation-nav-panel"]')?.getAttribute('data-outline-interactive') ===
+      'ready',
+    undefined,
+    { timeout: 10000 }
+  )
+  await page.waitForFunction(
+    () => {
+      const landmark = document.querySelector('[data-testid="conversation-navigation"]')
+      const body = landmark?.querySelector('[data-testid="conversation-nav-panel"]')
+        ?.parentElement as HTMLElement | null
+      if (!landmark || !body) return false
+      const text = body.querySelector('[data-testid^="conversation-nav-item-"] > div:last-child') as HTMLElement | null
+      if (!text) return false
+      const style = getComputedStyle(text)
+      return style.display !== 'none' && Number.parseFloat(style.opacity) > 0.5
+    },
+    undefined,
+    { timeout: 10000 }
+  )
+  const navItem = page.locator(`[data-testid="conversation-nav-item-${targetGroupId}"]`).first()
+  await expect(navItem, 'far turn must be listed in the message navigation').toHaveCount(1, { timeout: 20000 })
+  await navItem.click({ timeout: 10000 })
+  await page.waitForFunction((id: string) => !!document.getElementById(`message-${id}`), targetGroupId, {
+    timeout: 20000
+  })
+  const messagesBox = await page.locator('#messages').first().boundingBox()
+  if (messagesBox) {
+    await page.mouse.move(messagesBox.x + messagesBox.width - 24, messagesBox.y + messagesBox.height / 2)
+  }
+  await page
+    .waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="conversation-nav-panel"]')
+          ?.parentElement?.getAttribute('data-expanded') === 'false',
+      undefined,
+      { timeout: 15000 }
+    )
+    .catch(() => {})
 }
 
 function requireRows(
@@ -1853,6 +1925,155 @@ test.describe('Move selected turns to new branch (focused)', () => {
     await electronApp.close()
     await new Promise((resolve) => setTimeout(resolve, 3000))
     await expectOwnership(page, topicId, expectedOwnership)
+    expect(assistantId).toBeTruthy()
+  })
+
+  /**
+   * Discontinuous toggle selection across a navigation eviction.
+   *
+   * A turn near the tail is selected, then the conversation-navigation jump
+   * far back replaces the loaded window and evicts that turn from the loaded
+   * projection (the selection itself is retained). A Ctrl/Meta toggle click
+   * on a far turn there appends it, yielding a deliberately noncontiguous
+   * selection: set-oriented operations (toolbar/menu cut and delete) must be
+   * available for the whole selection, while Move to New Branch stays
+   * continuity-gated. Executing the toolbar delete must remove exactly the
+   * selected turns in Main and leave every unselected turn untouched.
+   */
+  test('toggle-click after navigation eviction builds a discontinuous selection that cut/delete can act on while move stays continuity-gated', async ({
+    mainWindow
+  }) => {
+    test.setTimeout(420000)
+    const page = mainWindow
+    await waitForAppReady(page)
+    const assistantId = await prepareAssistant(page, 20)
+    await page.evaluate(() =>
+      (window as unknown as { store: { dispatch: (a: unknown) => void } }).store.dispatch({
+        type: 'settings/setMessageNavigation',
+        payload: true
+      })
+    )
+    const topicId = `move-toggle-e2e-${Date.now()}`
+    const TURNS = 60
+    const ORIGINAL_TURN = 57
+    const JUMP_TURN = 8
+    const TOGGLED_TURN = 10
+    const ids = await seedSourceTopic(page, {
+      assistantId,
+      topicId,
+      name: 'Move Toggle E2E',
+      total: TURNS * 2,
+      contentPrefix: 'movetoggle-',
+      messageIdForIndex: (i: number) => `${topicId}-msg-${pad(i, 5)}`
+    })
+    const turnUser = (k: number): string => ids[2 * k]
+    const turnAssistant = (k: number): string => ids[2 * k + 1]
+    const deletedIds = [
+      turnUser(TOGGLED_TURN),
+      turnAssistant(TOGGLED_TURN),
+      turnUser(ORIGINAL_TURN),
+      turnAssistant(ORIGINAL_TURN)
+    ]
+    const survivingIds = ids.filter((id) => !deletedIds.includes(id))
+    await activateTopic(page, topicId, 20)
+    await enableEditMode(page)
+
+    // Select a tail turn, then jump far back so the jump window evicts it
+    // from the loaded projection while the selection is retained.
+    await clickGroup(page, turnUser(ORIGINAL_TURN))
+    await page.waitForFunction(
+      (gid: string) => {
+        const sel = (window as unknown as { store: { getState: () => any } }).store.getState().editMode
+          ?.selectedGroupIds as string[]
+        return Array.isArray(sel) && sel.length === 1 && sel[0] === gid
+      },
+      turnUser(ORIGINAL_TURN),
+      { timeout: 15000 }
+    )
+    await jumpViaConversationNavigation(page, turnUser(JUMP_TURN))
+    await page.waitForFunction(
+      ({
+        tid,
+        jump,
+        originalUser,
+        originalAssistant
+      }: {
+        tid: string
+        jump: string
+        originalUser: string
+        originalAssistant: string
+      }) => {
+        const loaded = ((window as unknown as { store: { getState: () => any } }).store.getState().messages
+          ?.messageIdsByTopic?.[tid] ?? []) as string[]
+        return loaded.includes(jump) && !loaded.includes(originalUser) && !loaded.includes(originalAssistant)
+      },
+      {
+        tid: topicId,
+        jump: turnUser(JUMP_TURN),
+        originalUser: turnUser(ORIGINAL_TURN),
+        originalAssistant: turnAssistant(ORIGINAL_TURN)
+      },
+      { timeout: 15000 }
+    )
+    expect(await selectedGroups(page), 'the evicted selection must be retained across the jump').toEqual([
+      turnUser(ORIGINAL_TURN)
+    ])
+
+    // Ctrl/Meta toggle-click a far resident turn: discontinuous append.
+    await clickGroup(page, turnUser(TOGGLED_TURN), { toggle: true })
+    const expectedSelected = [turnUser(ORIGINAL_TURN), turnUser(TOGGLED_TURN)]
+    await page.waitForFunction(
+      (want: string[]) => {
+        const sel = ((window as unknown as { store: { getState: () => any } }).store.getState().editMode
+          ?.selectedGroupIds ?? []) as string[]
+        return sel.length === want.length && want.every((id) => sel.includes(id))
+      },
+      expectedSelected,
+      { timeout: 15000 }
+    )
+    expect([...(await selectedGroups(page))].sort(), 'toggle must append without filling the gap').toEqual(
+      [...expectedSelected].sort()
+    )
+
+    // Toolbar cut/delete are available for the whole discontinuous selection.
+    await expect(page.locator('[data-testid="edit-cut-btn"]').first()).toBeEnabled({ timeout: 15000 })
+    await expect(page.locator('[data-testid="edit-delete-btn"]').first()).toBeEnabled({ timeout: 15000 })
+
+    // Context menu: cut/delete available, move-to-branch continuity-gated.
+    await openEditMenu(page, turnUser(TOGGLED_TURN))
+    await expect(cutMenuItem(page)).toBeVisible({ timeout: 15000 })
+    await expect(cutMenuItem(page)).toBeEnabled({ timeout: 15000 })
+    await expect(deleteMenuItem(page)).toBeVisible({ timeout: 15000 })
+    await expect(deleteMenuItem(page)).toBeEnabled({ timeout: 15000 })
+    await expect(moveMenuItem(page)).toBeVisible({ timeout: 15000 })
+    await expect(moveMenuItem(page), 'a noncontiguous selection cannot move to a new branch').toBeDisabled({
+      timeout: 15000
+    })
+    // Execute through the already-open menu: delete the full selection.
+    // Escape is not a menu-close shortcut here — with a non-empty selection
+    // it clears the selection (edit mode stays), which would disarm both the
+    // toolbar and this menu item before any operation could run.
+    await deleteMenuItem(page).click()
+    await expect
+      .poll(
+        async () => {
+          const ownership = await ownershipByMessageId(page, topicId)
+          return deletedIds.filter((id) => id in ownership).length
+        },
+        { timeout: 60000 }
+      )
+      .toBe(0)
+    // Main oracle: exactly the survivors remain, in route order, with the
+    // neighbouring turns' contents intact.
+    const expectedOwnership: Record<string, string | null> = {}
+    for (const id of survivingIds) expectedOwnership[id] = null
+    await expectOwnership(page, topicId, expectedOwnership)
+    expect(Object.keys(await ownershipByMessageId(page, topicId)).sort()).toEqual([...survivingIds].sort())
+    expect(await allMessageIdsOnRoute(page, topicId, null)).toEqual(survivingIds)
+    expect(await blockContents(page, topicId, [turnUser(TOGGLED_TURN + 1), turnAssistant(ORIGINAL_TURN - 1)])).toEqual([
+      `movetoggle-${pad(2 * (TOGGLED_TURN + 1), 5)}`,
+      `movetoggle-${pad(2 * (ORIGINAL_TURN - 1) + 1, 5)}`
+    ])
     expect(assistantId).toBeTruthy()
   })
 })

@@ -84,6 +84,32 @@ const editModeSlice = createSlice({
       state.focusedIndex = action.payload.focusedIndex
       state.anchorGroupId = action.payload.anchorGroupId
       state.focusedGroupId = action.payload.focusedGroupId
+    },
+    /**
+     * The one atomic selection-intent publication every gesture (click,
+     * block, Shift/Ctrl ranges, keyboard, select-all retention) lands on:
+     * member ids (exact input order), stable anchor/focus ids and their
+     * visible-window indexes change in a single reducer pass, so no
+     * subscriber ever observes a new member list paired with a stale anchor
+     * or endpoint. Indexes are compatibility derivations only — the stable
+     * ids are the selection's identity; an endpoint outside the rendered
+     * window carries a null index rather than a stale numeric position.
+     */
+    publishSelection(
+      state,
+      action: PayloadAction<{
+        selectedGroupIds: string[]
+        anchorGroupId: string | null
+        focusedGroupId: string | null
+        anchorIndex: number | null
+        focusedIndex: number | null
+      }>
+    ) {
+      state.selectedGroupIds = action.payload.selectedGroupIds
+      state.anchorGroupId = action.payload.anchorGroupId
+      state.focusedGroupId = action.payload.focusedGroupId
+      state.lastSelectedIndex = action.payload.anchorIndex
+      state.focusedIndex = action.payload.focusedIndex
     }
   }
 })
@@ -99,7 +125,8 @@ export const {
   startProcessing,
   finishProcessing,
   moveFocusSelection,
-  extendSelectionRange
+  extendSelectionRange,
+  publishSelection
 } = editModeSlice.actions
 
 export default editModeSlice.reducer

@@ -83,10 +83,6 @@ import {
   type MessageWindow
 } from '@renderer/pages/home/Messages/messageWindow'
 import SelectionBox from '@renderer/pages/home/Messages/SelectionBox'
-import {
-  hydrateSelectionRangeResident,
-  isSameResidentBase
-} from '@renderer/pages/home/Messages/selectionRangeHydration'
 import { anchorKeyForRoute, ensureTopicAnchorEstablished } from '@renderer/services/anchorService'
 import { getAssistantSettings, getDefaultTopic } from '@renderer/services/AssistantService'
 import type { computeContextInfo } from '@renderer/services/contextInfoService'
@@ -151,7 +147,7 @@ import {
   selectDeletionFallbackIntent
 } from '@renderer/store/topicBranch'
 import type { Assistant, Topic } from '@renderer/types'
-import type { EditSelectionBoundaryDirection, EditSelectionRangeHydrationRequestInput } from '@renderer/types/editMode'
+import type { EditSelectionBoundaryDirection, EditSelectionWindowRead } from '@renderer/types/editMode'
 import type { MessageBlock } from '@renderer/types/newMessage'
 import { type Message, MessageBlockType } from '@renderer/types/newMessage'
 import { captureScrollableAsBlob, removeSpecialCharactersForFileName } from '@renderer/utils'
@@ -6797,78 +6793,14 @@ const Messages = ({
     [controller, startWindowPageLoad, topic.id]
   )
 
-  // Cross-window edit-selection range hydration. The hook resolved the closed
-  // span (plus predecessor/following neighbours) from a caller-local snapshot;
-  // this viewport owner is the only surface that may publish it as resident,
-  // through the same FIFO-serialized Main around-window reads and the same
-  // atomic blocks+messagesWindowMerged commit the navigation/pagination paths
-  // use. Publication happens only for a COMPLETE hydration while the request
-  // is still current — stale/disjoint failures publish nothing. The bounded
-  // display window is deliberately NOT re-derived here: resident growth is
-  // reconciled by the ordinary same-route reconcile, which retains the
-  // clicked reading row within capacity.
-  const hydrateEditSelectionRange = useCallback(
-    async (input: EditSelectionRangeHydrationRequestInput) => {
-      const deletionGenAtStart = captureDeletionGeneration(input.topicId)
-      // Resident-base snapshot, captured synchronously before any await: the
-      // chained FIFO reads below take time, and a same-route publication
-      // (paging, streaming, navigation) may land meanwhile. The loader
-      // merges against THIS base, so base divergence is folded into
-      // `isStale` — checked before/after every read and again synchronously
-      // at the commit below — and aborts the hydration fail-closed instead
-      // of publishing a stale-base merge that would drop newer rows or
-      // resurrect replaced entities.
-      const baseMessages = readLoadedProjectionMessages(store.getState(), input.topicId)
-      const isStale = (): boolean =>
-        input.isStale() ||
-        topic.id !== input.topicId ||
-        routeRef.current !== (input.branchId ?? null) ||
-        isDeletionStale(input.topicId, deletionGenAtStart) ||
-        !isSameResidentBase(baseMessages, readLoadedProjectionMessages(store.getState(), input.topicId))
-      if (isStale()) return 'unavailable' as const
-      const state = store.getState()
-      const predecessorAlreadyMutable =
-        input.predecessorMessageId !== null &&
-        (state.messages.mutableRouteByTopic?.[input.topicId] ?? null) === (input.branchId ?? null) &&
-        (state.messages.mutableMessageIdsByTopic?.[input.topicId] ?? []).includes(input.predecessorMessageId)
-      const { dbService } = await import('@renderer/services/db')
-      const result = await hydrateSelectionRangeResident({
-        topicId: input.topicId,
-        branchId: input.branchId,
-        coverageMessageIds: input.coverageMessageIds,
-        predecessorMessageId: input.predecessorMessageId,
-        firstSelectedMessageId: input.firstSelectedMessageId,
-        predecessorAlreadyMutable,
-        deps: {
-          existingMessages: () => baseMessages,
-          readAroundWindow: (request) =>
-            runTopicWindowRead(input.topicId, 'around', () => dbService.fetchMessagesWindow(request)),
-          isStale
-        }
-      })
-      if (result.status !== 'hydrated') return 'unavailable' as const
-      // Final synchronous re-check immediately before publication: no await
-      // between this gate and the commits below, so a route/topic/intent move
-      // — or a same-route resident-base divergence — that landed during the
-      // reads can never publish a stale range over a newer projection.
-      if (isStale()) return 'unavailable' as const
-      if (result.changed) {
-        // Read-only window hydration: must not invalidate the semantic closure.
-        if (result.blocks.length > 0) {
-          dispatch(markClosureReadOnly(withClosureTopics(upsertManyBlocks(result.blocks), input.topicId)))
-        }
-        dispatch(
-          newMessagesActions.messagesWindowMerged({
-            topicId: input.topicId,
-            messages: result.messages,
-            route: input.branchId ?? null,
-            mutableMessageIds: result.mutableMessageIds
-          })
-        )
-      }
-      return 'hydrated' as const
-    },
-    [topic.id]
+  // Caller-local edit-selection preparation read: one bounded Main
+  // `around`-window read, FIFO-serialized with ordinary window reads
+  // through the same per-topic queue. The result is consumed only by the
+  // preparation core in the edit-mode hook — never published into the
+  // resident projection.
+  const readEditSelectionAroundWindow: EditSelectionWindowRead = useCallback(
+    (request) => runTopicWindowRead(request.topicId, 'around', () => dbService.fetchMessagesWindow(request)),
+    []
   )
 
   // Capture-phase declaration (interaction token/session): genuine user
@@ -10778,7 +10710,7 @@ const Messages = ({
       scrollToGroup={scrollToGroup}
       visibleGroupIds={visibleGroupIds}
       requestBoundaryPage={requestSelectionBoundaryPage}
-      hydrateSelectionRange={hydrateEditSelectionRange}>
+      readAroundWindow={readEditSelectionAroundWindow}>
       <AnchorGroupProvider anchorGroupKey={anchorGroupKey}>
         <MessagesContent
           topic={topic}

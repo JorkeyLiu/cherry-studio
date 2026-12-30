@@ -10,6 +10,10 @@
  */
 import { configureStore } from '@reduxjs/toolkit'
 import { rootReducer } from '@renderer/store'
+import {
+  capturePreparedEditSelectionFreshness,
+  type ResolvedPreparedEditSelection
+} from '@renderer/store/editSelection'
 import { bumpGeneration, publishResidentComplete } from '@renderer/store/residentRegistry'
 import type { FetchMessagesWindowResponse } from '@shared/chatDb'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -87,6 +91,46 @@ function makeSegment(id: string, topicId: string, mids: string[]): any {
     lastMessageId: mids[mids.length - 1] ?? null,
     messageCount: mids.length
   }
+}
+
+/** Fully-formed ready proof for a group (x1/x2) that is NOT in the resident
+ * window, with freshness captured from the live store state. */
+function nonresidentPrepared(state: unknown, topicId: string): ResolvedPreparedEditSelection {
+  const x1 = { id: 'x1', topicId, role: 'user' } as any
+  const x2 = { id: 'x2', topicId, role: 'assistant', askId: 'x1' } as any
+  const group = { askId: 'x1', messages: [x1, x2], startIndex: 0 }
+  return {
+    topicId,
+    branchId: null,
+    selectedGroupIds: ['x1'],
+    freshness: capturePreparedEditSelectionFreshness(state as never, topicId),
+    provenance: { kind: 'main-window', anchorMessageIds: ['x1'] },
+    status: 'ready',
+    groups: [group],
+    messages: group.messages,
+    selectedMessageIds: ['x1', 'x2'],
+    selectedGroupIndexes: [0],
+    isContiguous: true,
+    blocks: [],
+    predecessorGroup: null,
+    predecessorMessageId: null,
+    predecessorMutable: false,
+    predecessorBoundary: 'unknown',
+    followingGroup: null,
+    followingMessageId: null,
+    followingMutable: false,
+    followingBoundary: 'unknown',
+    mutableMessageIds: ['x1', 'x2']
+  } as unknown as ResolvedPreparedEditSelection
+}
+
+function residentStore(topicId: string, segBefore: any) {
+  const store = configureStore({ reducer: rootReducer })
+  store.dispatch(bumpGeneration(topicId))
+  const gen = (store.getState() as any).residentRegistry.entries[topicId].applicabilityGeneration
+  const wr = makeWindowResponse(topicId, [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] as any)
+  store.dispatch(publishResidentComplete({ topicId, generation: gen, windowResponse: wr, segments: [segBefore] }))
+  return store
 }
 describe('delete thunk — narrow paired follow-up retains residency', () => {
   beforeEach(() => {
@@ -185,5 +229,70 @@ describe('delete thunk — narrow paired follow-up retains residency', () => {
     const after = store.getState() as any
     expect(after.residentRegistry.entries[topicId].residentTopic).toBe(false)
     expect(after.residentRegistry.entries[topicId].applicabilityGeneration).toBe(gen + 1)
+  })
+
+  it('valid nonresident prepared proof reaches delete IPC exactly once', async () => {
+    const topicId = 't-thunk-nonresident-delete'
+    const segBefore = makeSegment('seg-1', topicId, ['m1', 'm2', 'm3'])
+    const store = residentStore(topicId, segBefore)
+    // The proven group is outside the resident window: legacy resident gate would fail.
+    expect((store.getState() as any).messages.messageIdsByTopic[topicId]).not.toContain('x1')
+    const prepared = nonresidentPrepared(store.getState(), topicId)
+    mocks.deleteMessagesWithDependents.mockResolvedValue({
+      affectedFileIds: [],
+      remainingReferenceCounts: {},
+      deletedMessageIds: ['x1', 'x2'],
+      deletedBlockIds: [],
+      previousUserMessageIds: ['m1'],
+      remainingUserMessageIds: ['m1', 'm2', 'm3'],
+      segments: [segBefore],
+      restoreGroups: [],
+      segmentSnapshots: []
+    })
+    const { executeDeleteMessagesWithDependents } = await import('../messageThunk')
+    const result = await executeDeleteMessagesWithDependents(
+      store.dispatch,
+      store.getState as any,
+      topicId,
+      ['x1'],
+      prepared
+    )
+    expect(result.response.deletedMessageIds).toEqual(['x1', 'x2'])
+    expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledOnce()
+    expect(mocks.deleteMessagesWithDependents).toHaveBeenCalledWith(topicId, ['x1'], null)
+  })
+
+  it('stale prepared proof makes zero delete IPC', async () => {
+    const topicId = 't-thunk-stale-delete'
+    const segBefore = makeSegment('seg-1', topicId, ['m1', 'm2', 'm3'])
+    const store = residentStore(topicId, segBefore)
+    const prepared = nonresidentPrepared(store.getState(), topicId)
+    // Republish the resident window: this replaces the captured loaded-array
+    // and entity references, so the captured proof is stale.
+    const gen = (store.getState() as any).residentRegistry.entries[topicId].applicabilityGeneration
+    store.dispatch(
+      publishResidentComplete({
+        topicId,
+        generation: gen,
+        windowResponse: makeWindowResponse(topicId, [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] as any),
+        segments: [segBefore]
+      })
+    )
+    mocks.deleteMessagesWithDependents.mockResolvedValue({
+      affectedFileIds: [],
+      remainingReferenceCounts: {},
+      deletedMessageIds: ['x1', 'x2'],
+      deletedBlockIds: [],
+      previousUserMessageIds: ['m1'],
+      remainingUserMessageIds: ['m1', 'm2', 'm3'],
+      segments: [segBefore],
+      restoreGroups: [],
+      segmentSnapshots: []
+    })
+    const { executeDeleteMessagesWithDependents } = await import('../messageThunk')
+    await expect(
+      executeDeleteMessagesWithDependents(store.dispatch, store.getState as any, topicId, ['x1'], prepared)
+    ).rejects.toThrow(/Prepared edit selection is (stale|unavailable)/)
+    expect(mocks.deleteMessagesWithDependents).not.toHaveBeenCalled()
   })
 })

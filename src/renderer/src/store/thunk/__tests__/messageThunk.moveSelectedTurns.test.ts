@@ -115,6 +115,42 @@ function moveState(opts: {
 
 const LOADED = ['uA', 'aA', 'uB', 'aB', 'uC', 'aC', 'uD', 'aD']
 
+/** Fully-formed ready proof for non-resident groups uX/uY, preceded by the
+ * resident uA/aA turn. Freshness is captured by the caller from live state. */
+function nonresidentMovePrepared(state: any, freshness: unknown): any {
+  const entities = state.messages.entities
+  const uX = { id: 'uX', topicId: 't-1', role: 'user', askId: null }
+  const aX = { id: 'aX', topicId: 't-1', role: 'assistant', askId: 'uX' }
+  const uY = { id: 'uY', topicId: 't-1', role: 'user', askId: null }
+  const aY = { id: 'aY', topicId: 't-1', role: 'assistant', askId: 'uY' }
+  return {
+    topicId: 't-1',
+    branchId: null,
+    selectedGroupIds: ['uX', 'uY'],
+    freshness,
+    provenance: { kind: 'main-window', anchorMessageIds: ['uX'] },
+    status: 'ready',
+    groups: [
+      { askId: 'uX', messages: [uX, aX], startIndex: 2 },
+      { askId: 'uY', messages: [uY, aY], startIndex: 4 }
+    ],
+    messages: [uX, aX, uY, aY],
+    selectedMessageIds: ['uX', 'aX', 'uY', 'aY'],
+    selectedGroupIndexes: [2, 3],
+    isContiguous: true,
+    blocks: [],
+    predecessorGroup: { askId: 'uA', messages: [entities.uA, entities.aA], startIndex: 0 },
+    predecessorMessageId: 'aA',
+    predecessorMutable: true,
+    predecessorBoundary: 'known',
+    followingGroup: null,
+    followingMessageId: null,
+    followingMutable: false,
+    followingBoundary: 'unknown',
+    mutableMessageIds: ['aA', 'uX', 'aX', 'uY', 'aY']
+  }
+}
+
 describe('moveSelectedTurnsToNewBranchThunk gating', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -284,6 +320,44 @@ describe('moveSelectedTurnsToNewBranchThunk gating', () => {
       null,
       ['uZ'],
       'Moved'
+    )(mocks.dispatch as any, (() => state) as any)
+    expect(res).toBeNull()
+    expect(mocks.moveSelectedTurnsToNewBranch).not.toHaveBeenCalled()
+  })
+
+  it('valid nonresident prepared proof reaches move IPC exactly once with proof ids', async () => {
+    const { moveSelectedTurnsToNewBranchThunk } = await import('../messageThunk')
+    const { capturePreparedEditSelectionFreshness } = await import('@renderer/store/editSelection')
+    const state: any = moveState({ active: null, loaded: LOADED, mutable: LOADED, selected: ['uX', 'uY'], catalog: [] })
+    expect(state.messages.messageIdsByTopic['t-1']).not.toContain('uX')
+    const prepared = nonresidentMovePrepared(state, capturePreparedEditSelectionFreshness(state, 't-1'))
+    const res = await moveSelectedTurnsToNewBranchThunk(
+      't-1',
+      null,
+      ['uX', 'uY'],
+      'Moved',
+      prepared
+    )(mocks.dispatch as any, (() => state) as any)
+    expect(res).not.toBeNull()
+    expect(mocks.moveSelectedTurnsToNewBranch).toHaveBeenCalledOnce()
+    const args = mocks.moveSelectedTurnsToNewBranch.mock.calls[0] as unknown[]
+    expect(args[2]).toEqual(['uX', 'uY'])
+    expect(args[4]).toEqual(['uX', 'aX', 'uY', 'aY'])
+  })
+
+  it('stale prepared proof makes zero move IPC (precondition rejection)', async () => {
+    const { moveSelectedTurnsToNewBranchThunk } = await import('../messageThunk')
+    const { capturePreparedEditSelectionFreshness } = await import('@renderer/store/editSelection')
+    const state: any = moveState({ active: null, loaded: LOADED, mutable: LOADED, selected: ['uX', 'uY'], catalog: [] })
+    const prepared = nonresidentMovePrepared(state, capturePreparedEditSelectionFreshness(state, 't-1'))
+    // Route generation moves after capture: the proof is now stale.
+    state.topicBranch.routeGenerationByTopic['t-1'] = 2
+    const res = await moveSelectedTurnsToNewBranchThunk(
+      't-1',
+      null,
+      ['uX', 'uY'],
+      'Moved',
+      prepared
     )(mocks.dispatch as any, (() => state) as any)
     expect(res).toBeNull()
     expect(mocks.moveSelectedTurnsToNewBranch).not.toHaveBeenCalled()

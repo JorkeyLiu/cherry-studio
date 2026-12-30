@@ -1,8 +1,37 @@
 import { getMessageGroups } from '@renderer/hooks/useMessageGroup'
 import type { Message } from '@renderer/types/newMessage'
+import {
+  type PreparedEditSelection,
+  requirePreparedEditSelectionMutable,
+  resolvePreparedEditSelectionMessageIds,
+  validatePreparedEditSelection
+} from '@renderer/utils/editSelectionPreparation'
 
 import type { RootState } from './index'
 import { selectActiveBranchId } from './topicBranch'
+
+export {
+  capturePreparedEditSelectionFreshness,
+  createPendingPreparedEditSelection,
+  isPreparedEditSelectionFresh,
+  isPreparedEditSelectionFreshnessCurrent,
+  isSamePreparedEditSelectionFreshness,
+  type PreparedEditSelection,
+  type PreparedEditSelectionFreshness,
+  type PreparedEditSelectionProvenance,
+  type PreparedEditSelectionStaleReason,
+  type PreparedEditSelectionStatus,
+  type PreparedEditSelectionUnavailableReason,
+  type PreparedEditSelectionValidation,
+  type PreparedNeighborBoundary,
+  prepareEditSelection,
+  type PrepareEditSelectionDeps,
+  type PrepareEditSelectionInput,
+  requirePreparedEditSelectionMutable,
+  type ResolvedPreparedEditSelection,
+  resolvePreparedEditSelectionMessageIds,
+  validatePreparedEditSelection
+} from '@renderer/utils/editSelectionPreparation'
 
 /**
  * BRANCH-12: edit-selection mutability.
@@ -52,8 +81,13 @@ function loadedMessagesOf(state: RootState, topicId: string): Message[] | null {
 export function resolveEditSelectionMessageIds(
   state: RootState,
   topicId: string,
-  selectedGroupIds: string[]
+  selectedGroupIds: string[],
+  prepared?: PreparedEditSelection | null
 ): string[] | null {
+  if (prepared !== undefined) {
+    if (prepared === null) return null
+    return resolvePreparedEditSelectionMessageIds(state, prepared, selectedGroupIds)
+  }
   if (!Array.isArray(selectedGroupIds) || selectedGroupIds.length === 0) return null
   const loaded = loadedMessagesOf(state, topicId)
   if (!loaded) return null
@@ -86,8 +120,18 @@ export function readEditSelectionGroupIds(state: RootState): string[] | null {
  * already hold the selection (delete/clipboard paths) pass it explicitly so
  * the gate binds to the exact requested set, never a stale store copy.
  */
-export function selectIsEditSelectionMutable(state: RootState, topicId: string, selectedGroupIds?: string[]): boolean {
+export function selectIsEditSelectionMutable(
+  state: RootState,
+  topicId: string,
+  selectedGroupIds?: string[],
+  prepared?: PreparedEditSelection | null
+): boolean {
   try {
+    if (prepared !== undefined) {
+      if (prepared === null) return false
+      const ids = selectedGroupIds ?? [...prepared.selectedGroupIds]
+      return validatePreparedEditSelection(state, prepared, { topicId, selectedGroupIds: ids }).status === 'ready'
+    }
     const ids = selectedGroupIds ?? readEditSelectionGroupIds(state)
     if (!ids || ids.length === 0) return false
     const resolved = resolveEditSelectionMessageIds(state, topicId, ids)
@@ -114,7 +158,17 @@ export function selectIsEditSelectionMutable(state: RootState, topicId: string, 
 }
 
 /** Throw fail-closed unless the edit selection is fully writable. */
-export function requireEditSelectionMutable(state: RootState, topicId: string, selectedGroupIds?: string[]): string[] {
+export function requireEditSelectionMutable(
+  state: RootState,
+  topicId: string,
+  selectedGroupIds?: string[],
+  prepared?: PreparedEditSelection | null
+): string[] {
+  if (prepared !== undefined) {
+    if (prepared === null) throw new Error(`Edit selection in topic ${topicId} is immutable through this route`)
+    const ids = selectedGroupIds ?? [...prepared.selectedGroupIds]
+    return requirePreparedEditSelectionMutable(state, prepared, ids)
+  }
   const ids = selectedGroupIds ?? readEditSelectionGroupIds(state) ?? []
   const resolved = resolveEditSelectionMessageIds(state, topicId, ids)
   if (!resolved || !selectIsEditSelectionMutable(state, topicId, ids)) {

@@ -12,30 +12,29 @@ const logger = loggerService.withContext('useEditMode')
 import store, { useAppDispatch, useAppSelector, useAppStore } from '@renderer/store'
 import {
   clearSelection,
-  extendSelectionRange,
   finishProcessing,
-  moveFocusSelection,
-  setAnchorGroupId,
-  setFocusedGroupId,
-  setFocusedIndex,
-  setLastSelectedIndex,
-  setSelectedGroupIds,
+  publishSelection,
   startProcessing,
   toggleEditMode as toggleEditModeAction
 } from '@renderer/store/editMode'
 import { requireEditSelectionMutable, selectIsEditSelectionMutable } from '@renderer/store/editSelection'
 import { selectLoadedMessagesForTopic } from '@renderer/store/newMessage'
 import { selectActiveBranchId } from '@renderer/store/topicBranch'
-import type { EditSelectionBoundaryPageRequest, EditSelectionRangeHydrationRequest } from '@renderer/types/editMode'
+import type { EditSelectionBoundaryPageRequest, EditSelectionWindowRead } from '@renderer/types/editMode'
+import type { PreparedEditSelection } from '@renderer/types/editMode'
 import type { Message } from '@renderer/types/newMessage'
+import {
+  capturePreparedEditSelectionFreshness,
+  createPendingPreparedEditSelection,
+  isPreparedEditSelectionFresh,
+  isSamePreparedEditSelectionFreshness,
+  prepareEditSelection
+} from '@renderer/utils/editSelectionPreparation'
 import { loadWholeTopicSnapshot, type WholeTopicSnapshot } from '@renderer/utils/topicSnapshot'
 import i18n from 'i18next'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { getGroupIndex, getMessageGroups, type MessageGroup, useMessageGroups } from './useMessageGroup'
-
-/** Stable empty overlay map (keeps memo identities while no range view is held). */
-const EMPTY_GROUP_MAP: ReadonlyMap<string, MessageGroup> = new Map()
 
 function sameGroupIds(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false
@@ -45,12 +44,38 @@ function sameGroupIds(a: readonly string[], b: readonly string[]): boolean {
   return true
 }
 
+function pendingPreparedSelection(
+  state: Parameters<typeof createPendingPreparedEditSelection>[0],
+  input: Parameters<typeof createPendingPreparedEditSelection>[1]
+): ReturnType<typeof createPendingPreparedEditSelection> {
+  try {
+    return createPendingPreparedEditSelection(state, input)
+  } catch {
+    return {
+      status: 'pending',
+      topicId: input.topicId,
+      branchId: input.branchId ?? null,
+      selectedGroupIds: [...(input.selectedGroupIds ?? [])],
+      provenance: null,
+      freshness: {
+        routeGeneration: 0,
+        residentLoadedIds: null,
+        residentEntityRefs: {},
+        residentBlockRefs: {},
+        residentMutableIds: null,
+        residentMutableRoute: null,
+        residentMutableRouteKnown: false
+      }
+    }
+  }
+}
+
 export function useCreateEditMode(
   topicId: string,
   scrollToGroup?: (askId: string) => void,
   visibleGroupIds?: Set<string>,
   requestBoundaryPage?: EditSelectionBoundaryPageRequest,
-  hydrateSelectionRange?: EditSelectionRangeHydrationRequest
+  readAroundWindow?: EditSelectionWindowRead
 ) {
   const dispatch = useAppDispatch()
 
@@ -58,10 +83,8 @@ export function useCreateEditMode(
   const isEnabled = useAppSelector((state) => state.editMode.enabled)
   const isProcessing = useAppSelector((state) => state.editMode.isProcessing)
   const selectedGroupIds = useAppSelector((state) => state.editMode.selectedGroupIds)
-  const lastSelectedIndex = useAppSelector((state) => state.editMode.lastSelectedIndex)
   const anchorGroupId = useAppSelector((state) => state.editMode.anchorGroupId)
   const focusedGroupId = useAppSelector((state) => state.editMode.focusedGroupId)
-  const focusedIndex = useAppSelector((state) => state.editMode.focusedIndex)
   const clipboard = useAppSelector((state) => state.clipboard)
   const undoStack = useAppSelector((state) => state.undoStack)
   // Explicit clipboard content kinds (stable scalars for the memo deps).
@@ -85,21 +108,224 @@ export function useCreateEditMode(
   }, [allGroups, visibleGroupIds])
 
   const appStore = useAppStore()
-  // 当前 route 标识 — 跨窗口范围读取绑定到发起请求时的那一条 route。
-  const routeKey = `${topicId}::${activeBranchId ?? 'main'}`
-  // 跨窗口 Shift 范围的渲染层视图：只为让选区展示/工具栏计数覆盖窗口外
-  // 的组成员，永不写回普通 Redux 消息/块投影（投影完备性不因此改变）。
-  const [rangeOverlay, setRangeOverlay] = useState<{ routeKey: string; byAskId: Map<string, MessageGroup> }>({
-    routeKey: '',
-    byAskId: new Map()
-  })
-  const rangeOverlayByAskId = rangeOverlay.routeKey === routeKey ? rangeOverlay.byAskId : EMPTY_GROUP_MAP
+  // Caller-local prepared selection: the single shared result every gesture
+  // (click/block/Shift/Ctrl-Meta/Ctrl+Shift/keyboard/select-all retention)
+  // converges on. Preparation never publishes into Redux — the resident
+  // projection stays bounded whether or not the selection is still resident,
+  // and mutability is Main's window capability carried by the proof, never
+  // renderer owner inference. Status stays explicit: pending while a read is
+  // in flight, unavailable when it cannot resolve, read-only when Main proves
+  // members non-mutable through this route, ready when fully writable.
+  const [preparedSelection, setPreparedSelection] = useState<PreparedEditSelection>(() =>
+    pendingPreparedSelection(appStore.getState(), {
+      topicId,
+      branchId: activeBranchId ?? null,
+      selectedGroupIds: []
+    })
+  )
+  const [sourceGeneration, setSourceGeneration] = useState(0)
+  const prepareTokenRef = useRef(0)
+  const readAroundRef = useRef(readAroundWindow)
+  readAroundRef.current = readAroundWindow
+  // Single-flight preparation coalescing (see the preparation lifecycle
+  // effect): at most one bounded preparation per final member list is in
+  // flight; freshness-only bumps flag one follow-up on it.
+  const prepFlightRef = useRef<{ key: string; followUp: boolean } | null>(null)
+  const sourceGenerationRef = useRef(0)
+  // One caller-local whole-route snapshot per route, shared by range
+  // resolution and the preparation that follows it (no duplicate read).
+  // Evicted whenever the route-relevant resident source changes (deletion,
+  // streaming, paging, capability refresh) so a later gesture re-reads once
+  // instead of reusing a stale order proof; a rejected read is evicted too.
+  const snapshotCacheRef = useRef<{ key: string; promise: Promise<WholeTopicSnapshot> } | null>(null)
+  // Gesture-local snapshot reads stay separate from preparation reads above:
+  // a background preparation must never satisfy (and thereby swallow) a new
+  // range gesture. Concurrent gestures on one route share the single
+  // in-flight gesture read; it is evicted as soon as it settles, so the
+  // next gesture always issues its own read.
+  const gestureSnapshotRef = useRef<{ key: string; promise: Promise<WholeTopicSnapshot> } | null>(null)
+  // Last whole-route range resolution (caller-local): the exact selection it
+  // produced plus its groups. Display projection only - preparation/mutability
+  // never read this; it keeps a just-published cross-window range visible while
+  // its proof is still pending or unavailable.
+  const rangeGroupsRef = useRef<{
+    topicId: string
+    branchId: string | null
+    selectedGroupIds: string[]
+    groups: MessageGroup[]
+  } | null>(null)
+  const loadSnapshotCached = useCallback((snapshotTopicId: string, branchId: string | null) => {
+    const key = `${snapshotTopicId}::${branchId ?? 'main'}`
+    const cached = snapshotCacheRef.current
+    if (cached && cached.key === key) return cached.promise
+    const promise: Promise<WholeTopicSnapshot> = Promise.resolve(
+      loadWholeTopicSnapshot(snapshotTopicId, branchId)
+    ).then((snapshot) => {
+      if (!snapshot || !Array.isArray(snapshot.messages)) throw new Error('Whole-topic snapshot unavailable')
+      return snapshot
+    })
+    promise.catch(() => {
+      if (snapshotCacheRef.current?.promise === promise) snapshotCacheRef.current = null
+    })
+    snapshotCacheRef.current = { key, promise }
+    return promise
+  }, [])
+  // Range gestures read through their own gesture-local flight, never the
+  // preparation cache: a settled (or still pending) preparation read must
+  // not swallow a new gesture, and a preparation rejection predating the
+  // gesture must not fail it. Concurrent gestures on one route share the
+  // single in-flight gesture read (issued synchronously on the first
+  // gesture); the entry is evicted on settle so the range token alone
+  // decides which intent commits and the next gesture re-reads.
+  const loadSnapshotForRange = useCallback((snapshotTopicId: string, branchId: string | null) => {
+    const key = `${snapshotTopicId}::${branchId ?? 'main'}`
+    const cached = gestureSnapshotRef.current
+    if (cached && cached.key === key) return cached.promise
+    const promise: Promise<WholeTopicSnapshot> = Promise.resolve(
+      loadWholeTopicSnapshot(snapshotTopicId, branchId)
+    ).then((snapshot) => {
+      if (!snapshot || !Array.isArray(snapshot.messages)) throw new Error('Whole-topic snapshot unavailable')
+      return snapshot
+    })
+    gestureSnapshotRef.current = { key, promise }
+    const evict = () => {
+      if (gestureSnapshotRef.current?.promise === promise) gestureSnapshotRef.current = null
+    }
+    void promise.then(evict, evict)
+    return promise
+  }, [])
+  // Route-relevant source watcher: compares the core freshness snapshot
+  // (loaded ids/array identity, loaded entity references, capability
+  // array/route, route generation) — never whole-store identity — so only
+  // resident delete/stream/page/capability changes force re-preparation.
+  // Own editMode-only changes (selection publish, startProcessing) do not
+  // move this snapshot and therefore never invalidate a proof.
+  useEffect(() => {
+    let last: ReturnType<typeof capturePreparedEditSelectionFreshness> | null = null
+    try {
+      last = capturePreparedEditSelectionFreshness(appStore.getState(), topicId)
+    } catch {
+      last = null
+    }
+    return appStore.subscribe(() => {
+      let next: ReturnType<typeof capturePreparedEditSelectionFreshness>
+      try {
+        next = capturePreparedEditSelectionFreshness(appStore.getState(), topicId)
+      } catch {
+        return
+      }
+      if (last === null || !isSamePreparedEditSelectionFreshness(last, next)) {
+        snapshotCacheRef.current = null
+        gestureSnapshotRef.current = null
+        setSourceGeneration((generation) => generation + 1)
+      }
+      last = next
+    })
+  }, [appStore, topicId])
+  // Preparation lifecycle: one bounded preparation per final member list.
+  // A stale async result (route/selection/source moved, unmounted) is
+  // discarded; source bumps during flight coalesce into exactly one
+  // follow-up re-preparation (below), never a parallel read.
+  useEffect(() => {
+    if (!isEnabled || selectedGroupIds.length === 0) {
+      setPreparedSelection((previous) =>
+        previous.status === 'pending' && previous.topicId === topicId && previous.selectedGroupIds.length === 0
+          ? previous
+          : pendingPreparedSelection(appStore.getState(), {
+              topicId,
+              branchId: activeBranchId ?? null,
+              selectedGroupIds: []
+            })
+      )
+      return
+    }
+    const requestedTopicId = topicId
+    const requestedBranchId = activeBranchId ?? null
+    const requestedSelection = [...selectedGroupIds]
+    sourceGenerationRef.current = sourceGeneration
+    const flightKey = `${requestedTopicId}::${requestedBranchId ?? 'main'}::${requestedSelection.join('\u0001')}`
+    setPreparedSelection((previous) =>
+      previous.topicId === requestedTopicId &&
+      (previous.branchId ?? null) === requestedBranchId &&
+      sameGroupIds(previous.selectedGroupIds, requestedSelection) &&
+      previous.status === 'pending'
+        ? previous
+        : pendingPreparedSelection(appStore.getState(), {
+            topicId: requestedTopicId,
+            branchId: requestedBranchId,
+            selectedGroupIds: requestedSelection
+          })
+    )
+    // Coalesce re-preparation: while a bounded preparation for this exact
+    // selection is in flight, freshness-only bumps (streaming chunks)
+    // flag a single follow-up instead of enqueueing superseded reads; the
+    // in-flight loop re-prepares once with the newest freshness. Requests
+    // are merged here, before they ever reach the Main window queue.
+    const activeFlight = prepFlightRef.current
+    if (activeFlight && activeFlight.key === flightKey) {
+      activeFlight.followUp = true
+      return
+    }
+    const flight = { key: flightKey, followUp: false }
+    prepFlightRef.current = flight
+    void (async () => {
+      try {
+        for (;;) {
+          flight.followUp = false
+          const token = ++prepareTokenRef.current
+          const generationAtStart = sourceGenerationRef.current
+          const prepared = await prepareEditSelection(
+            { topicId: requestedTopicId, branchId: requestedBranchId, selectedGroupIds: requestedSelection },
+            {
+              getState: appStore.getState,
+              // Only a genuinely wired reader counts: an unconditional wrapper
+              // would force the bounded Main path (and its snapshot fallback)
+              // even where no reader exists, defeating the utility's
+              // no-reader resident path. Production always wires a reader.
+              readAroundWindow: readAroundRef.current
+                ? async (request) => {
+                    const read = readAroundRef.current
+                    if (!read) throw new Error('Edit selection around-window read unavailable')
+                    return read(request)
+                  }
+                : undefined,
+              loadWholeTopicSnapshot: (snapshotTopicId, branchId) => loadSnapshotCached(snapshotTopicId, branchId)
+            }
+          )
+          if (
+            prepFlightRef.current === flight &&
+            token === prepareTokenRef.current &&
+            generationAtStart === sourceGenerationRef.current
+          ) {
+            const liveState = appStore.getState()
+            if (
+              liveState.editMode.enabled &&
+              liveRef.current.topicId === requestedTopicId &&
+              liveRef.current.branchId === requestedBranchId &&
+              sameGroupIds(liveState.editMode.selectedGroupIds ?? [], requestedSelection) &&
+              !(prepared.status === 'unavailable' && prepared.reason === 'stale')
+            ) {
+              setPreparedSelection(prepared)
+            }
+          }
+          if (!flight.followUp || prepFlightRef.current !== flight) break
+        }
+      } finally {
+        if (prepFlightRef.current === flight) prepFlightRef.current = null
+      }
+    })()
+  }, [appStore, activeBranchId, isEnabled, loadSnapshotCached, selectedGroupIds, sourceGeneration, topicId])
+  // Unmount-only invalidation for the preparation flight: clearing the
+  // flight identity discards any in-flight result (the loop's apply guard
+  // requires identity). Effect re-runs for coalesced freshness bumps
+  // intentionally return no cleanup (see above).
+  useEffect(() => {
+    return () => {
+      prepFlightRef.current = null
+    }
+  }, [])
   // 发起时状态快照 + 单飞令牌：迟到结果只允许落到发起请求时的那一份意图上。
   const rangeRequestTokenRef = useRef(0)
-  // 选择意图令牌：范围请求之间的先后由 rangeRequestTokenRef 表达，但"范围请求
-  // 之后发生的其它选择交互"无法靠比较状态区分 —— 用户清空后又选回同一 anchor
-  // 时，旧请求的基线快照与新意图的状态恰好相等，迟到的完整快照会把旧范围重新
-  // 盖上去。因此每个会真正改变选区的同步入口都推进本令牌，让在途范围请求失效。
   const selectionIntentTokenRef = useRef(0)
   const liveRef = useRef({ topicId, branchId: activeBranchId })
   liveRef.current = { topicId, branchId: activeBranchId }
@@ -107,39 +333,62 @@ export function useCreateEditMode(
   // W3: 切换 topic 时清空选择
   useEffect(() => {
     dispatch(clearSelection())
-    setRangeOverlay({ routeKey: '', byAskId: new Map() })
+    snapshotCacheRef.current = null
+    gestureSnapshotRef.current = null
   }, [topicId, dispatch])
 
-  // BRANCH-12: route 切换清空选择 — 避免残留计数误导写门禁；
-  // 能力 route 不匹配本身也会使写 fail-closed（双保险）。
+  // BRANCH-12: route 切换清空选择 — 避免残留计数误导写门禁；prepared 校验
+  // 的 route 不匹配本身也会使写 fail-closed（双保险）。
   useEffect(() => {
     dispatch(clearSelection())
-    setRangeOverlay({ routeKey: '', byAskId: new Map() })
+    snapshotCacheRef.current = null
+    gestureSnapshotRef.current = null
   }, [activeBranchId, dispatch])
 
-  // BRANCH-12: 当前选集是否可写 — 每个选中组的全部 loaded 消息都
-  // 在当前 route mutableMessageIds 中；未知/残留/不完整 fail-closed。
-  // Copy 保持允许（authority 读取），不经此门禁。
-  const isSelectionMutable = useAppSelector((state) => selectIsEditSelectionMutable(state, topicId))
+  // Shared mutability gate: the prepared proof validated against fresh state
+  // and the exact current member list. Pending/unavailable/read-only/stale
+  // all fail closed; Copy stays ungated (authority read).
+  const isSelectionMutable = useAppSelector((state) =>
+    selectIsEditSelectionMutable(state, topicId, selectedGroupIds, preparedSelection)
+  )
 
-  // 选中的消息组 — 从 loaded projection 解析，与写能力（editSelection 的
-  // 解析投影）保持一致。滚动/跳转导航（例如“回到底部”）只会改变渲染窗口，
-  // 不会改变选择本身：若用 visibleGroupIds 过滤，已选组一旦移出渲染窗口就
-  // 会被展示成“0 selected”，而 authority 层的选择仍然存在 —— 选择看起来
-  // 被清除但写操作仍指向它。
-  // 跨窗口 Shift 范围的组不在已加载投影里，若只按 loaded 投影解析，工具栏
-  // 会把它们显示成“未选中”。顺序跟随选择自身（范围本身即权威顺序）；已加载
-  // 组优先，窗口外的组由本次范围读取的渲染层视图补齐。
+  // Selected groups for display: a fresh resolved preparation (ready or
+  // read-only) is authoritative for membership/order — including groups a
+  // navigation evicted from the resident window. While pending/unavailable
+  // or stale this is a stable VISUAL fallback over the loaded projection
+  // only; it never grants write capability (the gate above stays closed).
+  // Freshness is re-checked against live state on every recompute; a
+  // source-generation bump always replaces the prepared proof (or the
+  // loaded groups), so those two identities — not the generation counter
+  // itself — drive this memo.
   const selectedGroups = useMemo(() => {
     if (selectedGroupIds.length === 0) return []
+    if (
+      (preparedSelection.status === 'ready' || preparedSelection.status === 'read-only') &&
+      preparedSelection.topicId === topicId &&
+      (preparedSelection.branchId ?? null) === (activeBranchId ?? null) &&
+      sameGroupIds(preparedSelection.selectedGroupIds, selectedGroupIds) &&
+      isPreparedEditSelectionFresh(appStore.getState(), preparedSelection, selectedGroupIds)
+    ) {
+      return preparedSelection.groups
+    }
+    const range = rangeGroupsRef.current
+    if (
+      range &&
+      range.topicId === topicId &&
+      (range.branchId ?? null) === (activeBranchId ?? null) &&
+      sameGroupIds(range.selectedGroupIds, selectedGroupIds)
+    ) {
+      return range.groups
+    }
     const loadedByAskId = new Map(allGroups.map((group) => [group.askId, group]))
     const resolved: MessageGroup[] = []
     for (const askId of selectedGroupIds) {
-      const group = loadedByAskId.get(askId) ?? rangeOverlayByAskId.get(askId)
+      const group = loadedByAskId.get(askId)
       if (group) resolved.push(group)
     }
     return resolved
-  }, [allGroups, selectedGroupIds, rangeOverlayByAskId])
+  }, [allGroups, appStore, activeBranchId, preparedSelection, selectedGroupIds, topicId])
 
   // Toggle 编辑模式
   const toggleEditMode = useCallback(
@@ -158,20 +407,47 @@ export function useCreateEditMode(
   }, [])
 
   /**
-   * Shift 范围的跨窗口解析。
-   *
-   * 锚点与目标都是稳定组 ID；已渲染窗口只能给它们提供一个不相交的落点视图，
-   * 一旦锚点已被导航移出渲染窗口，同步 slice 就只能看到窗口内的组，中间未
-   * 加载的组会被静默丢掉。这里按需读一次调用者本地完整 route 快照（含当前
-   * route 的完整顺序），用两端稳定 ID 解析真实闭区间，绝不按显示
-   * 索引或 ID 字符串排序猜测范围。
-   *
-   * 快照是短生命周期读取：结果只用于选择组 ID 列表与渲染层计数视图，不写回
-   * 普通 Redux 消息/块投影。迟到结果只允许落到发起请求时的那一份意图上 ——
-   * 退出编辑模式、切换 topic/route、或期间发生任何普通选择/清空，都必须保持
-   * 现状；端点缺失或读取失败则保持旧选择，不发布任何部分范围。
+   * The common selection-intent publication: every gesture computes its FINAL
+   * member list (exact order) and lands here. One atomic reducer pass
+   * publishes members + stable anchor/focus ids (+ visible indexes as
+   * derivations, null when an endpoint is outside the rendered window).
+   * The preparation effect then re-prepares exactly this final list —
+   * preparation is never a per-gesture special case.
    */
-  const requestCompleteRange = useCallback(
+  const publishSelectionIntent = useCallback(
+    (next: { selectedGroupIds: readonly string[]; anchorGroupId: string | null; focusedGroupId: string | null }) => {
+      const visibleIndex = (groupId: string | null): number | null => {
+        if (!groupId) return null
+        const index = getGroupIndex(groups, groupId)
+        return index >= 0 ? index : null
+      }
+      dispatch(
+        publishSelection({
+          selectedGroupIds: [...new Set(next.selectedGroupIds.filter((id) => typeof id === 'string' && id.length > 0))],
+          anchorGroupId: next.anchorGroupId,
+          focusedGroupId: next.focusedGroupId,
+          anchorIndex: visibleIndex(next.anchorGroupId),
+          focusedIndex: visibleIndex(next.focusedGroupId)
+        })
+      )
+    },
+    [dispatch, groups]
+  )
+
+  /**
+   * Cross-window Shift range resolution. Anchor and targets are stable group
+   * ids; when either endpoint is outside the rendered window the visible
+   * slice cannot see the interval, so the caller-local complete-route
+   * snapshot (shared with the preparation that follows — one read) resolves
+   * the real closed interval by stable id, never by display index or string
+   * order. The result publishes through the SAME common intent as every
+   * other gesture; capability is then judged by preparation on the final
+   * member list (including any retained Ctrl baseline), never by ingesting
+   * the snapshot span into Redux. Late results fail closed: exit, topic/
+   * route move, anchor/baseline/intent change, or deletion-source change
+   * discards the whole intent and publishes nothing partial.
+   */
+  const requestRangeFromSnapshot = useCallback(
     (targetAskIds: readonly string[], anchorId: string, isCtrl: boolean) => {
       const token = rangeRequestTokenRef.current + 1
       rangeRequestTokenRef.current = token
@@ -179,43 +455,33 @@ export function useCreateEditMode(
       const requestedBranchId = liveRef.current.branchId
       const requestedRouteKey = `${requestedTopicId}::${requestedBranchId ?? 'main'}`
       const baselineSelection = [...(appStore.getState().editMode.selectedGroupIds ?? [])]
-      // 发起时的选择意图代际：之后任何选择交互都会推进它，本请求随即作废。
+      // A cross-window Shift click never moves the keyboard focus endpoint:
+      // the stable focus id captured here is republished unchanged (its
+      // numeric index is re-derived, null while offscreen).
+      const baselineFocusedId = appStore.getState().editMode.focusedGroupId ?? null
       const intentToken = selectionIntentTokenRef.current
-
+      const isStale = (): boolean => {
+        if (token !== rangeRequestTokenRef.current) return true
+        if (intentToken !== selectionIntentTokenRef.current) return true
+        const editState = appStore.getState().editMode
+        if (!editState.enabled) return true
+        if (liveRef.current.topicId !== requestedTopicId || liveRef.current.branchId !== requestedBranchId) return true
+        if (editState.anchorGroupId !== anchorId) return true
+        if (!sameGroupIds(editState.selectedGroupIds ?? [], baselineSelection)) return true
+        return false
+      }
       void (async () => {
         let snapshot: WholeTopicSnapshot
         try {
-          snapshot = await loadWholeTopicSnapshot(requestedTopicId, requestedBranchId)
+          snapshot = await loadSnapshotForRange(requestedTopicId, requestedBranchId)
         } catch (error) {
-          if (token !== rangeRequestTokenRef.current) return
-          if (intentToken !== selectionIntentTokenRef.current) return
+          if (isStale()) return
           logger.warn('[handleGroupClick] Complete route snapshot unavailable; shift range not applied', error as Error)
           return
         }
-
-        // One staleness predicate for every await boundary of this request:
-        // superseded by a newer range request, superseded by a later selection
-        // interaction (even when its state equals this baseline), edit mode
-        // left, topic/route moved, anchor moved, or baseline changed.
-        const isStale = (): boolean => {
-          if (token !== rangeRequestTokenRef.current) return true
-          if (intentToken !== selectionIntentTokenRef.current) return true
-          const editState = appStore.getState().editMode
-          if (!editState.enabled) return true
-          if (liveRef.current.topicId !== requestedTopicId || liveRef.current.branchId !== requestedBranchId)
-            return true
-          if (editState.anchorGroupId !== anchorId) return true
-          if (!sameGroupIds(editState.selectedGroupIds ?? [], baselineSelection)) return true
-          return false
-        }
         if (isStale()) return
-
         const completeGroups = getMessageGroups(snapshot.messages)
         const anchorIndex = getGroupIndex(completeGroups, anchorId)
-        // A batch target (a folded block spanning several whole turns) resolves
-        // its range against the endpoint NEAREST the anchor, then carries the
-        // whole batch: a range that only reached the far end of the block would
-        // silently drop the block's other turns from the selection.
         const targetIndices = targetAskIds
           .map((askId) => getGroupIndex(completeGroups, askId))
           .filter((index) => index >= 0)
@@ -225,141 +491,80 @@ export function useCreateEditMode(
           )
           return
         }
-        const targetIndex = targetIndices.reduce((nearest, index) =>
+        const nearestTargetIndex = targetIndices.reduce((nearest, index) =>
           Math.abs(index - anchorIndex) < Math.abs(nearest - anchorIndex) ? index : nearest
         )
-
-        const start = Math.min(anchorIndex, targetIndex)
-        const end = Math.max(anchorIndex, targetIndex)
+        const start = Math.min(anchorIndex, nearestTargetIndex)
+        const end = Math.max(anchorIndex, nearestTargetIndex)
         const rangeAskIds = [
           ...new Set([...completeGroups.slice(start, end + 1).map((group) => group.askId), ...targetAskIds])
         ]
-        const rangeGroups = completeGroups.filter((group) => rangeAskIds.includes(group.askId))
         const nextSelection = isCtrl ? [...new Set([...baselineSelection, ...rangeAskIds])] : rangeAskIds
-
-        // Resident hydration (viewport-owned): the snapshot above is only a
-        // caller-local ORDER proof and must never become the projection. The
-        // viewport instead re-reads the exact span through ordinary Main
-        // around-window reads — predecessor group, selected span (extended
-        // over any resolved baseline groups a Ctrl+ range carries), and the
-        // following group — and publishes it as resident, matching the state
-        // manual scrolling the interval would have produced. Only then can
-        // the loaded-only write gates (BRANCH-9) open for this selection.
-        // Hydration failure publishes nothing and leaves the range applied
-        // with the write gate fail-closed; staleness at any boundary still
-        // discards the whole range intent.
-        if (hydrateSelectionRange) {
-          const baselineIndices = baselineSelection
-            .map((askId) => getGroupIndex(completeGroups, askId))
-            .filter((index) => index >= 0)
-          const spanStart = Math.min(start, ...baselineIndices)
-          const spanEnd = Math.max(end, ...baselineIndices)
-          const coverageStart = Math.max(0, spanStart - 1)
-          const coverageEnd = Math.min(completeGroups.length - 1, spanEnd + 1)
-          const coverageGroups = completeGroups.slice(coverageStart, coverageEnd + 1)
-          const predecessorGroup = spanStart > 0 ? completeGroups[spanStart - 1] : undefined
-          const firstSelectedGroup = completeGroups[spanStart]
-          const outcome = await hydrateSelectionRange({
-            topicId: requestedTopicId,
-            branchId: requestedBranchId ?? null,
-            coverageMessageIds: coverageGroups.flatMap((group) => group.messages.map((m) => m.id)),
-            predecessorMessageId: predecessorGroup?.messages[predecessorGroup.messages.length - 1]?.id ?? null,
-            firstSelectedMessageId: firstSelectedGroup?.messages[0]?.id ?? '',
-            isStale
-          })
-          if (isStale()) return
-          if (outcome !== 'hydrated') {
-            logger.warn(
-              '[handleGroupClick] Selection range hydration unavailable; range applied with write gate closed'
-            )
-          }
+        if (isStale()) return
+        rangeGroupsRef.current = {
+          topicId: requestedTopicId,
+          branchId: requestedBranchId,
+          selectedGroupIds: [...nextSelection],
+          groups: completeGroups.slice(start, end + 1)
         }
-
-        setRangeOverlay((previous) => {
-          const byAskId =
-            previous.routeKey === requestedRouteKey ? new Map(previous.byAskId) : new Map<string, MessageGroup>()
-          for (const group of rangeGroups) byAskId.set(group.askId, group)
-          return { routeKey: requestedRouteKey, byAskId }
+        publishSelectionIntent({
+          selectedGroupIds: nextSelection,
+          anchorGroupId: anchorId,
+          focusedGroupId: baselineFocusedId ?? anchorId
         })
-        dispatch(setSelectedGroupIds(nextSelection))
       })()
     },
-    [appStore, dispatch, hydrateSelectionRange]
+    [appStore, loadSnapshotForRange, publishSelectionIntent]
   )
 
-  // 点击选择消息组
+  // Click selection: plain / Ctrl-Meta toggle / Shift range / Ctrl+Shift
+  // union all compute a final member list and publish through the common
+  // intent; preparation then judges that exact list. A retained baseline
+  // (selected before a navigation evicted it) is part of the final list for
+  // Ctrl and Ctrl+Shift alike, so it is re-prepared from Main reads.
   const handleGroupClick = useCallback(
     (askId: string, isCtrl: boolean, isShift: boolean) => {
       if (!isEnabled) return
-      // Every click is a fresh selection intent: a click invalidates any range
-      // request still in flight, including one whose baseline looks identical.
       noteSelectionIntent()
-
       if (isShift) {
-        // Shift 区域选。两端都在渲染窗口内时保持既有同步 slice 语义；任何
-        // 一端在窗口外，就由完整 route 快照解析闭区间（见 requestCompleteRange）。
         if (!anchorGroupId) return
         const anchorGroupIndex = getGroupIndex(groups, anchorGroupId)
         const targetGroupIndex = getGroupIndex(groups, askId)
         if (anchorGroupIndex < 0 || targetGroupIndex < 0) {
-          requestCompleteRange([askId], anchorGroupId, isCtrl)
+          requestRangeFromSnapshot([askId], anchorGroupId, isCtrl)
           return
         }
-
         const start = Math.min(anchorGroupIndex, targetGroupIndex)
         const end = Math.max(anchorGroupIndex, targetGroupIndex)
         const rangeAskIds = groups.slice(start, end + 1).map((g) => g.askId)
-
-        if (isCtrl) {
-          // Ctrl+Shift: 并集
-          const newSelection = [...new Set([...selectedGroupIds, ...rangeAskIds])]
-          dispatch(setSelectedGroupIds(newSelection))
-        } else {
-          // Shift only: 替换
-          dispatch(setSelectedGroupIds(rangeAskIds))
-        }
+        publishSelectionIntent({
+          selectedGroupIds: isCtrl ? [...selectedGroupIds, ...rangeAskIds] : rangeAskIds,
+          anchorGroupId,
+          focusedGroupId: askId
+        })
         return
       }
-
-      const groupIndex = getGroupIndex(groups, askId)
-      if (groupIndex === -1) return
-
+      if (getGroupIndex(groups, askId) === -1) return
+      let nextSelection: string[]
       if (isCtrl) {
-        // Ctrl 点选：切换
-        const index = selectedGroupIds.indexOf(askId)
-        if (index >= 0) {
-          dispatch(setSelectedGroupIds(selectedGroupIds.filter((id) => id !== askId)))
-          if (anchorGroupId === askId) dispatch(setAnchorGroupId(null))
-          if (focusedGroupId === askId) dispatch(setFocusedGroupId(null))
-        } else {
-          dispatch(setSelectedGroupIds([...selectedGroupIds, askId]))
-        }
+        nextSelection = selectedGroupIds.includes(askId)
+          ? selectedGroupIds.filter((id) => id !== askId)
+          : [...selectedGroupIds, askId]
+      } else if (selectedGroupIds.includes(askId) && selectedGroupIds.length === 1) {
+        nextSelection = []
       } else {
-        // 普通点击
-        const isSelected = selectedGroupIds.includes(askId)
-        if (isSelected && selectedGroupIds.length === 1) {
-          // 点击唯一选中的 → 取消选中
-          dispatch(clearSelection())
-        } else {
-          // 单选
-          dispatch(setSelectedGroupIds([askId]))
-        }
+        nextSelection = [askId]
       }
-
-      dispatch(setLastSelectedIndex(groupIndex))
-      dispatch(setFocusedIndex(groupIndex))
-      dispatch(setAnchorGroupId(askId))
-      dispatch(setFocusedGroupId(askId))
+      publishSelectionIntent({ selectedGroupIds: nextSelection, anchorGroupId: askId, focusedGroupId: askId })
     },
     [
-      dispatch,
       groups,
       selectedGroupIds,
       anchorGroupId,
-      focusedGroupId,
       isEnabled,
-      requestCompleteRange,
-      noteSelectionIntent
+      requestRangeFromSnapshot,
+      noteSelectionIntent,
+      publishSelectionIntent
     ]
   )
 
@@ -402,7 +607,7 @@ export function useCreateEditMode(
         const anchorGroupIndex = getGroupIndex(groups, anchorGroupId)
         const blockIndices = blockIds.map((askId) => getGroupIndex(groups, askId)).filter((index) => index >= 0)
         if (anchorGroupIndex < 0 || blockIndices.length === 0) {
-          requestCompleteRange(blockIds, anchorGroupId, isCtrl)
+          requestRangeFromSnapshot(blockIds, anchorGroupId, isCtrl)
           return
         }
         // Range to the endpoint nearest the anchor, then carry the whole block:
@@ -413,54 +618,63 @@ export function useCreateEditMode(
         const start = Math.min(anchorGroupIndex, nearestIndex)
         const end = Math.max(anchorGroupIndex, nearestIndex)
         const rangeAskIds = [...new Set([...groups.slice(start, end + 1).map((g) => g.askId), ...blockIds])]
-        dispatch(setSelectedGroupIds(isCtrl ? [...new Set([...selectedGroupIds, ...rangeAskIds])] : rangeAskIds))
+        publishSelectionIntent({
+          selectedGroupIds: isCtrl ? [...selectedGroupIds, ...rangeAskIds] : rangeAskIds,
+          anchorGroupId,
+          focusedGroupId: groups[nearestIndex]?.askId ?? blockIds[0]
+        })
         return
       }
-
-      const blockIndex = getGroupIndex(groups, blockIds[0])
+      let nextSelection: string[]
       if (isCtrl) {
-        // Toggle the whole block: selected in full → remove it in full, so a
-        // partially selected block becomes fully selected, never inverted into a
-        // half state by a single click.
         const allSelected = blockIds.every((id) => selectedGroupIds.includes(id))
-        if (allSelected) {
-          const next = selectedGroupIds.filter((id) => !blockIds.includes(id))
-          dispatch(setSelectedGroupIds(next))
-          // The anchor/focus ids are re-armed below exactly like the single-turn
-          // Ctrl toggle does, so no explicit clearing is dispatched here.
-        } else {
-          dispatch(setSelectedGroupIds([...new Set([...selectedGroupIds, ...blockIds])]))
-        }
+        nextSelection = allSelected
+          ? selectedGroupIds.filter((id) => !blockIds.includes(id))
+          : [...selectedGroupIds, ...blockIds]
       } else {
-        // Plain click: replace with the block. Clicking the block when it is
-        // already the WHOLE selection clears it, mirroring the single-turn rule.
         const isExactlyTheSelection =
           selectedGroupIds.length === blockIds.length && blockIds.every((id) => selectedGroupIds.includes(id))
-        if (isExactlyTheSelection) {
-          dispatch(clearSelection())
-        } else {
-          dispatch(setSelectedGroupIds(blockIds))
-        }
+        nextSelection = isExactlyTheSelection ? [] : blockIds
       }
-
-      if (blockIndex >= 0) {
-        dispatch(setLastSelectedIndex(blockIndex))
-        dispatch(setFocusedIndex(blockIndex))
-      }
-      dispatch(setAnchorGroupId(blockIds[0]))
-      dispatch(setFocusedGroupId(blockIds[0]))
+      publishSelectionIntent({
+        selectedGroupIds: nextSelection,
+        anchorGroupId: blockIds[0],
+        focusedGroupId: blockIds[0]
+      })
     },
     [
-      dispatch,
       groups,
       selectedGroupIds,
       anchorGroupId,
-      focusedGroupId,
       isEnabled,
-      requestCompleteRange,
-      noteSelectionIntent
+      requestRangeFromSnapshot,
+      noteSelectionIntent,
+      publishSelectionIntent
     ]
   )
+
+  /**
+   * Select-all over the DISPLAYED window only (the context menu's Select All):
+   * publishes every rendered group id through the same common intent as every
+   * other gesture, with the first rendered group as the stable anchor/focus
+   * endpoint. The old bare setSelectedGroupIds left a stale anchor/focus
+   * (possibly outside the new selection) for the next Shift/keyboard step and
+   * never advanced the selection-intent token, so a late cross-window range
+   * could land on top of it. Empty window publishes an empty selection with
+   * null endpoints rather than inventing an anchor.
+   */
+  const handleSelectVisibleGroups = useCallback(() => {
+    if (!isEnabled) return
+    noteSelectionIntent()
+    rangeRequestTokenRef.current += 1
+    const visibleIds = groups.map((group) => group.askId)
+    const firstVisibleId = visibleIds[0] ?? null
+    publishSelectionIntent({
+      selectedGroupIds: visibleIds,
+      anchorGroupId: firstVisibleId,
+      focusedGroupId: firstVisibleId
+    })
+  }, [groups, isEnabled, noteSelectionIntent, publishSelectionIntent])
 
   // 复制
   const handleCopy = useCallback(() => {
@@ -494,7 +708,7 @@ export function useCreateEditMode(
     // BRANCH-12: 选集不可变时零 clipboard cut、零 Main mutation、零 Redux
     // 变化。Copy 保持允许；cut 的 clipboard 发布本身即写意图，故同样阻断。
     try {
-      requireEditSelectionMutable(store.getState(), topicId, selectedGroupIds)
+      requireEditSelectionMutable(store.getState(), topicId, selectedGroupIds, preparedSelection)
     } catch (error) {
       logger.warn('[handleCut] Selection is immutable through this route; cut refused', error as Error)
       return
@@ -504,7 +718,15 @@ export function useCreateEditMode(
     // deletion itself happens at paste time. Failure semantics as handleCopy.
     void (async () => {
       try {
-        const count = await cutMessages(dispatch, store.getState, topicId, selectedGroupIds, activeBranchId)
+        const count = await cutMessages(
+          dispatch,
+          store.getState,
+          topicId,
+          selectedGroupIds,
+          activeBranchId,
+          undefined,
+          preparedSelection
+        )
         if (count > 0) {
           window.toast.success(i18n.t('chat.edit.cut', { count }))
         }
@@ -514,7 +736,7 @@ export function useCreateEditMode(
         dispatch(finishProcessing())
       }
     })()
-  }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds, activeBranchId])
+  }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds, activeBranchId, preparedSelection])
 
   // 复制（连带子分支）— opt-in tree closure. Same selection and same authority
   // read discipline as the ordinary copy; only the capture kind differs, which
@@ -546,7 +768,7 @@ export function useCreateEditMode(
     if (isProcessing) return
     if (!isEnabled || selectedGroupIds.length === 0) return
     try {
-      requireEditSelectionMutable(store.getState(), topicId, selectedGroupIds)
+      requireEditSelectionMutable(store.getState(), topicId, selectedGroupIds, preparedSelection)
     } catch (error) {
       logger.warn('[handleCutWithChildren] Selection is immutable through this route; cut refused', error as Error)
       return
@@ -554,9 +776,17 @@ export function useCreateEditMode(
     dispatch(startProcessing())
     void (async () => {
       try {
-        const count = await cutMessages(dispatch, store.getState, topicId, selectedGroupIds, activeBranchId, {
-          includeChildBranches: true
-        })
+        const count = await cutMessages(
+          dispatch,
+          store.getState,
+          topicId,
+          selectedGroupIds,
+          activeBranchId,
+          {
+            includeChildBranches: true
+          },
+          preparedSelection
+        )
         if (count > 0) {
           window.toast.success(i18n.t('chat.edit.cut', { count }))
         } else {
@@ -571,7 +801,7 @@ export function useCreateEditMode(
         dispatch(finishProcessing())
       }
     })()
-  }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds, activeBranchId])
+  }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds, activeBranchId, preparedSelection])
 
   // 粘贴
   const handlePaste = useCallback(async () => {
@@ -617,14 +847,14 @@ export function useCreateEditMode(
     // BRANCH-12: 选集不可变时零 Main mutation、零 Redux 变化。
     // 含一个 non-owned 即整体阻断（require 内逐成员验证，不跳过）。
     try {
-      requireEditSelectionMutable(store.getState(), topicId, selectedGroupIds)
+      requireEditSelectionMutable(store.getState(), topicId, selectedGroupIds, preparedSelection)
     } catch (error) {
       logger.warn('[handleDelete] Selection is immutable through this route; delete refused', error as Error)
       return
     }
     dispatch(startProcessing())
     try {
-      const count = await deleteSelectedMessages(dispatch, store.getState, topicId, selectedGroupIds)
+      const count = await deleteSelectedMessages(dispatch, store.getState, topicId, selectedGroupIds, preparedSelection)
       if (count > 0) {
         window.toast.success(i18n.t('chat.edit.deleted', { count }))
       }
@@ -632,7 +862,7 @@ export function useCreateEditMode(
     } finally {
       dispatch(finishProcessing())
     }
-  }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds])
+  }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds, preparedSelection])
 
   // 删除（连带子分支）— same delete permissions as the ordinary delete; the
   // whole closure is Main-evaluated in ONE delete transaction (no clipboard
@@ -641,7 +871,7 @@ export function useCreateEditMode(
     if (isProcessing) return
     if (!isEnabled || selectedGroupIds.length === 0) return
     try {
-      requireEditSelectionMutable(store.getState(), topicId, selectedGroupIds)
+      requireEditSelectionMutable(store.getState(), topicId, selectedGroupIds, preparedSelection)
     } catch (error) {
       logger.warn(
         '[handleDeleteWithChildren] Selection is immutable through this route; delete refused',
@@ -657,7 +887,8 @@ export function useCreateEditMode(
           store.getState,
           topicId,
           selectedGroupIds,
-          activeBranchId
+          activeBranchId,
+          preparedSelection
         )
         if (count > 0) {
           window.toast.success(i18n.t('chat.edit.deleted', { count }))
@@ -674,7 +905,7 @@ export function useCreateEditMode(
         dispatch(finishProcessing())
       }
     })()
-  }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds, activeBranchId])
+  }, [dispatch, isEnabled, isProcessing, topicId, selectedGroupIds, activeBranchId, preparedSelection])
 
   // 撤销 — the hook's own topic is the displayed one: its route converges in
   // place while any other affected topic is evicted, never reloaded.
@@ -711,103 +942,191 @@ export function useCreateEditMode(
     }
   }, [dispatch, isProcessing, topicId])
 
-  // 移动焦点（单选光标）
-  const handleMoveFocus = useCallback(
-    (direction: 'up' | 'down') => {
-      if (groups.length === 0) return
-      const resolvedFocusIndex = focusedGroupId ? getGroupIndex(groups, focusedGroupId) : -1
-      const currentIndex = resolvedFocusIndex >= 0 ? resolvedFocusIndex : (focusedIndex ?? lastSelectedIndex ?? -1)
-      const maxIndex = groups.length - 1
-
-      let newIndex: number
-      if (direction === 'up') {
-        // groups 按时间正序：索引越小越旧（视觉越靠上），Up 键向更早消息移动
-        newIndex = Math.max(currentIndex - 1, 0)
-      } else {
-        // Down 键向更新消息移动（索引增大）
-        newIndex = Math.min(currentIndex + 1, maxIndex)
+  /**
+   * Offscreen keyboard step: the stable anchor/focused ids captured at the
+   * gesture are resolved in the caller-local complete-route snapshot (the
+   * same cached read range resolution and preparation share), stepped one
+   * group in the pressed direction, and published through the common
+   * intent. There is deliberately NO numeric-index fallback: an evicted id
+   * that the snapshot cannot resolve — or a step past the route edge —
+   * changes nothing. Route/selection/intent movement during the read
+   * discards the whole step.
+   */
+  const stepKeyboardSelectionFromSnapshot = useCallback(
+    (direction: 'up' | 'down', extend: boolean) => {
+      const editStateAtStart = appStore.getState().editMode
+      const anchorId = editStateAtStart.anchorGroupId ?? null
+      const focusedId = editStateAtStart.focusedGroupId ?? null
+      if (!focusedId || (extend && !anchorId)) return
+      const requestedTopicId = liveRef.current.topicId
+      const requestedBranchId = liveRef.current.branchId
+      const baselineSelection = [...(editStateAtStart.selectedGroupIds ?? [])]
+      const intentToken = selectionIntentTokenRef.current
+      const isStale = (): boolean => {
+        if (intentToken !== selectionIntentTokenRef.current) return true
+        const editState = appStore.getState().editMode
+        if (!editState.enabled) return true
+        if (liveRef.current.topicId !== requestedTopicId || liveRef.current.branchId !== requestedBranchId) return true
+        if (editState.focusedGroupId !== focusedId) return true
+        if (extend && editState.anchorGroupId !== anchorId) return true
+        if (!sameGroupIds(editState.selectedGroupIds ?? [], baselineSelection)) return true
+        return false
       }
-
-      if (newIndex === currentIndex) return
-
-      const targetGroup = groups[newIndex]
-      if (targetGroup) {
-        // Keyboard single-selection is a selection intent of its own.
-        noteSelectionIntent()
-        dispatch(moveFocusSelection({ groupId: targetGroup.askId, index: newIndex }))
-        scrollToGroup?.(targetGroup.askId)
-      }
+      void (async () => {
+        let snapshot: WholeTopicSnapshot
+        try {
+          snapshot = await loadSnapshotCached(requestedTopicId, requestedBranchId)
+        } catch (error) {
+          if (isStale()) return
+          logger.warn('[handleKeyboardSelection] Complete route snapshot unavailable; step not applied', error as Error)
+          return
+        }
+        if (isStale()) return
+        const completeGroups = getMessageGroups(snapshot.messages)
+        const focusedIndex = getGroupIndex(completeGroups, focusedId)
+        const anchorIndex = extend && anchorId ? getGroupIndex(completeGroups, anchorId) : focusedIndex
+        if (focusedIndex < 0 || anchorIndex < 0) return
+        const newFocusIndex = focusedIndex + (direction === 'up' ? -1 : 1)
+        if (newFocusIndex < 0 || newFocusIndex >= completeGroups.length) return
+        const newFocusedGroupId = completeGroups[newFocusIndex]?.askId
+        if (!newFocusedGroupId) return
+        if (extend) {
+          const start = Math.min(anchorIndex, newFocusIndex)
+          const end = Math.max(anchorIndex, newFocusIndex)
+          publishSelectionIntent({
+            selectedGroupIds: completeGroups.slice(start, end + 1).map((g) => g.askId),
+            anchorGroupId: anchorId,
+            focusedGroupId: newFocusedGroupId
+          })
+        } else {
+          publishSelectionIntent({
+            selectedGroupIds: [newFocusedGroupId],
+            anchorGroupId: newFocusedGroupId,
+            focusedGroupId: newFocusedGroupId
+          })
+        }
+        scrollToGroup?.(newFocusedGroupId)
+      })()
     },
-    [dispatch, groups, lastSelectedIndex, focusedIndex, focusedGroupId, scrollToGroup, noteSelectionIntent]
+    [appStore, loadSnapshotCached, publishSelectionIntent, scrollToGroup]
   )
 
-  // 扩展选区（Shift+箭头）
+  // Bare-arrow single-selection cursor: steps from the stable focused id
+  // only. Visible endpoint steps synchronously; an endpoint evicted from
+  // the rendered window resolves through the whole-route snapshot above.
+  // No endpoints at all seeds the cursor at the first visible group; a
+  // clamped visible edge changes nothing.
+  const handleMoveFocus = useCallback(
+    (direction: 'up' | 'down') => {
+      const resolvedFocusIndex = focusedGroupId
+        ? getGroupIndex(groups, focusedGroupId)
+        : anchorGroupId
+          ? getGroupIndex(groups, anchorGroupId)
+          : -1
+      if (resolvedFocusIndex < 0) {
+        // No endpoints at all: seed the cursor at the first visible group.
+        // An existing offscreen endpoint still resolves via the snapshot.
+        if (!focusedGroupId && !anchorGroupId) {
+          const firstGroup = groups[0]
+          if (!firstGroup) return
+          noteSelectionIntent()
+          publishSelectionIntent({
+            selectedGroupIds: [firstGroup.askId],
+            anchorGroupId: firstGroup.askId,
+            focusedGroupId: firstGroup.askId
+          })
+          scrollToGroup?.(firstGroup.askId)
+          return
+        }
+        noteSelectionIntent()
+        stepKeyboardSelectionFromSnapshot(direction, false)
+        return
+      }
+      const newIndex =
+        direction === 'up' ? Math.max(resolvedFocusIndex - 1, 0) : Math.min(resolvedFocusIndex + 1, groups.length - 1)
+      if (newIndex === resolvedFocusIndex) return
+      const targetGroup = groups[newIndex]
+      if (!targetGroup) return
+      noteSelectionIntent()
+      publishSelectionIntent({
+        selectedGroupIds: [targetGroup.askId],
+        anchorGroupId: targetGroup.askId,
+        focusedGroupId: targetGroup.askId
+      })
+      scrollToGroup?.(targetGroup.askId)
+    },
+    [
+      groups,
+      anchorGroupId,
+      focusedGroupId,
+      scrollToGroup,
+      noteSelectionIntent,
+      publishSelectionIntent,
+      stepKeyboardSelectionFromSnapshot
+    ]
+  )
+
+  // Shift+arrow range step from the ORIGINAL stable anchor id. Both
+  // endpoints visible: step synchronously, and at the visible edge retain
+  // the bounded boundary-page request with no selection change (the next
+  // repeat continues once the page lands). Either endpoint evicted: the
+  // snapshot step above resolves by stable id. No numeric fallback.
   const handleExtendSelection = useCallback(
     (direction: 'up' | 'down') => {
       if (groups.length === 0) return
       const resolvedAnchorIndex = anchorGroupId ? getGroupIndex(groups, anchorGroupId) : -1
       const resolvedFocusIndex = focusedGroupId ? getGroupIndex(groups, focusedGroupId) : -1
-      if ((anchorGroupId && resolvedAnchorIndex < 0) || (focusedGroupId && resolvedFocusIndex < 0)) return
-      const anchorIndex = resolvedAnchorIndex >= 0 ? resolvedAnchorIndex : (lastSelectedIndex ?? 0)
-      const currentFocus = resolvedFocusIndex >= 0 ? resolvedFocusIndex : (focusedIndex ?? anchorIndex)
-
-      let newFocus: number
-      if (direction === 'up') {
-        newFocus = Math.max(currentFocus - 1, 0)
-      } else {
-        newFocus = Math.min(currentFocus + 1, groups.length - 1)
+      // Empty endpoints (no selection yet) seed the anchor/focus from the
+      // first visible group's stable id. An existing endpoint that is
+      // merely offscreen keeps resolving by stable id via the snapshot
+      // step below — never a numeric fallback.
+      const anchorIndex =
+        resolvedAnchorIndex >= 0
+          ? resolvedAnchorIndex
+          : resolvedFocusIndex >= 0
+            ? resolvedFocusIndex
+            : !anchorGroupId && !focusedGroupId
+              ? 0
+              : -1
+      const currentFocus = resolvedFocusIndex >= 0 ? resolvedFocusIndex : anchorIndex
+      if (anchorIndex < 0 || currentFocus < 0) {
+        noteSelectionIntent()
+        stepKeyboardSelectionFromSnapshot(direction, true)
+        return
       }
-
+      const newFocus =
+        direction === 'up' ? Math.max(currentFocus - 1, 0) : Math.min(currentFocus + 1, groups.length - 1)
       if (newFocus === currentFocus) {
-        // 端点已到已显示窗口边界：无法继续推进。把选择自身的编辑方向表达为
-        // 一次有界窗口分页请求（方向本身即意图，不合成 scroll、不伪造用户
-        // 手势），下一次真实按键重复再推进。分页结果不驱动任何后续选区写入，
-        // 因此松开按键 / 反向 / 焦点转入输入框都不会事后篡改选区；按键自动
-        // 重复期间的在途请求由分页通道的 single-flight 认领合并。
         if (!requestBoundaryPage) return
         try {
           void requestBoundaryPage(direction === 'up' ? 'older' : 'newer').catch(() => {})
         } catch {
-          // fail-closed：分页是选区边界的增强能力，请求失败不得中断按键处理
+          // fail-closed: paging failure must not interrupt key handling
         }
         return
       }
-
-      // 从 anchor 到新焦点的范围
       const start = Math.min(anchorIndex, newFocus)
       const end = Math.max(anchorIndex, newFocus)
-      const rangeAskIds = groups.slice(start, end + 1).map((g) => g.askId)
-
-      // One atomic range step: a repeat key must not publish an intermediate
-      // selection (old endpoint id with the new range) to context consumers —
-      // the arrangement reads only ever observe one consistent step.
       noteSelectionIntent()
-      dispatch(
-        extendSelectionRange({
-          rangeGroupIds: rangeAskIds,
-          anchorGroupId: groups[anchorIndex]?.askId ?? null,
-          focusedGroupId: groups[newFocus]?.askId ?? null,
-          anchorIndex,
-          focusedIndex: newFocus
-        })
-      )
-
-      // 滚动到新扩展的边界
+      publishSelectionIntent({
+        selectedGroupIds: groups.slice(start, end + 1).map((g) => g.askId),
+        anchorGroupId: groups[anchorIndex]?.askId ?? anchorGroupId,
+        focusedGroupId: groups[newFocus]?.askId ?? null
+      })
       const boundaryGroup = groups[newFocus]
       if (boundaryGroup) {
         scrollToGroup?.(boundaryGroup.askId)
       }
     },
     [
-      dispatch,
       groups,
       anchorGroupId,
-      lastSelectedIndex,
-      focusedIndex,
       focusedGroupId,
       scrollToGroup,
       requestBoundaryPage,
-      noteSelectionIntent
+      noteSelectionIntent,
+      publishSelectionIntent,
+      stepKeyboardSelectionFromSnapshot
     ]
   )
 
@@ -838,14 +1157,19 @@ export function useCreateEditMode(
       // In-flight history replay: undo/redo controls stay disabled until the
       // authority command and its projection convergence settled.
       isProcessing,
-      // BRANCH-12: 选集写能力 — Cut/Delete/segment 写操作 disabled 门禁；
-      // Copy/Paste 意图不受此门禁限制（paste 源删除由 Main 最终校验）。
+      // BRANCH-12: selection writability — Cut/Delete/segment write gate;
+      // Copy/Paste intent is not gated here (paste source delete is
+      // finally validated by Main).
       isSelectionMutable,
+      // Caller-local prepared proof (never published into Redux): consumers
+      // re-validate it against fresh state before any write.
+      preparedSelection,
 
       // Actions
       toggleEditMode,
       handleGroupClick,
       handleBlockSelect,
+      handleSelectVisibleGroups,
       handleCopy,
       handleCut,
       handleCopyWithChildren,
@@ -870,9 +1194,11 @@ export function useCreateEditMode(
       undoStack.redoStack.length,
       isProcessing,
       isSelectionMutable,
+      preparedSelection,
       toggleEditMode,
       handleGroupClick,
       handleBlockSelect,
+      handleSelectVisibleGroups,
       handleCopy,
       handleCut,
       handleCopyWithChildren,

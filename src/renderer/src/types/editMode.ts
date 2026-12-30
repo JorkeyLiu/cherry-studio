@@ -5,10 +5,20 @@ import type {
   ClipboardTreePayload,
   ClipboardTreeSnapshot,
   FetchClipboardTreeMeta,
+  FetchMessagesWindowRequest,
+  FetchMessagesWindowResponse,
   InheritanceBoundarySnapshot,
   InsertMessageGroupIntent
 } from '@shared/chatDb'
 
+import type {
+  PreparedEditSelection,
+  PreparedEditSelectionStatus,
+  PreparedEditSelectionValidation,
+  PrepareEditSelectionDeps,
+  PrepareEditSelectionInput,
+  ResolvedPreparedEditSelection
+} from './editSelectionPreparation'
 import type { Message, MessageBlock } from './newMessage'
 import type { TopicSegment } from './topicSegment'
 
@@ -141,39 +151,42 @@ export type EditSelectionBoundaryDirection = 'older' | 'newer'
 export type EditSelectionBoundaryPageRequest = (direction: EditSelectionBoundaryDirection) => Promise<boolean>
 
 /**
- * Ordered resident hydration for a cross-window Shift selection range,
- * provided by the chat viewport owner (the only surface that may publish
- * window merges into the resident projection).
- *
- * The hook resolves the closed range from a caller-local route snapshot and
- * asks the viewport to make exactly that span resident through ordinary Main
- * around-window reads: `coverageMessageIds` is the span plus its predecessor
- * and following neighbouring groups where they exist. Hydration grows only
- * the RESIDENT projection — the bounded display window and the clicked
- * reading position are preserved by the viewport reconcile.
- *
- * Resolves `hydrated` once the complete span is resident (or already was),
- * `unavailable` when no complete publication happened (stale, disjoint,
- * read failure). The hook re-checks its own intent guards after the await
- * either way; an `unavailable` range still applies the selection with the
- * write gate fail-closed, exactly as a never-hydrated range does today.
+ * Caller-local prepared selection shared by every edit-selection gesture and
+ * operation. The proof value itself (statuses, resolved members, neighbors,
+ * operation. The proof value itself (statuses, resolved members, neighbors,
+ * freshness) is owned by the types-layer contract
+ * (`types/editSelectionPreparation`); this module only re-exports its type so
+ * context/hook consumers share one name. A prepared value is NEVER published
+ * into Redux: it is a short-lived caller-local read result whose mutability
+ * comes from Main-published window capability, and consumers re-validate it
+ * against fresh state before any write.
  */
-export interface EditSelectionRangeHydrationRequestInput {
-  topicId: string
-  branchId: string | null
-  /** Ordered ids: [predecessor?, ...selected span, following?]. */
-  coverageMessageIds: readonly string[]
-  predecessorMessageId: string | null
-  firstSelectedMessageId: string
-  /** Caller-owned staleness for this exact range intent. */
-  isStale: () => boolean
+
+export type {
+  PreparedEditSelection,
+  PreparedEditSelectionStatus,
+  PreparedEditSelectionValidation,
+  PrepareEditSelectionDeps,
+  PrepareEditSelectionInput,
+  ResolvedPreparedEditSelection
 }
 
-export type EditSelectionRangeHydrationOutcome = 'hydrated' | 'unavailable'
+/**
+ * Narrow pending member of the prepared-selection union. Call sites that
+ * construct the explicit pending proof (e.g. the disabled/light context)
+ * satisfy this member instead of the whole union, so every base/freshness
+ * field is checked against the pending shape itself.
+ */
+export type PendingPreparedEditSelection = Extract<PreparedEditSelection, { status: 'pending' }>
 
-export type EditSelectionRangeHydrationRequest = (
-  input: EditSelectionRangeHydrationRequestInput
-) => Promise<EditSelectionRangeHydrationOutcome>
+/**
+ * One bounded Main `around`-window read used by selection preparation,
+ * provided by the chat viewport owner (FIFO-serialized with ordinary window
+ * reads). Preparation is caller-local: results are never ingested into the
+ * resident Redux projection, so a selection retained after navigation
+ * eviction is re-prepared from Main reads instead of re-hydrating Redux.
+ */
+export type EditSelectionWindowRead = (request: FetchMessagesWindowRequest) => Promise<FetchMessagesWindowResponse>
 
 /**
  * Snapshot of a TopicSegment before message deletion.

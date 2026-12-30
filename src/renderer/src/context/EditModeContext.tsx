@@ -1,4 +1,8 @@
-import type { EditSelectionBoundaryPageRequest, EditSelectionRangeHydrationRequest } from '@renderer/types/editMode'
+import type {
+  EditSelectionBoundaryPageRequest,
+  EditSelectionWindowRead,
+  PendingPreparedEditSelection
+} from '@renderer/types/editMode'
 import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 
 import { useCreateEditMode } from '../hooks/useEditMode'
@@ -21,12 +25,12 @@ interface EditModeProviderProps {
    */
   requestBoundaryPage?: EditSelectionBoundaryPageRequest
   /**
-   * Selection-range resident hydration owned by the chat viewport: makes the
-   * exact cross-window Shift span (+ predecessor/following neighbours)
-   * resident through ordinary Main window reads, without touching the
-   * bounded display window.
+   * One bounded Main `around`-window read owned by the chat viewport
+   * (FIFO-serialized with ordinary window reads). Selection preparation is
+   * caller-local: results are never published as resident, so a selection
+   * retained after navigation eviction is re-prepared from these reads.
    */
-  hydrateSelectionRange?: EditSelectionRangeHydrationRequest
+  readAroundWindow?: EditSelectionWindowRead
 }
 
 type EditModeHeavyBridgeProps = Omit<EditModeProviderProps, 'children'> & {
@@ -38,16 +42,10 @@ function EditModeHeavyBridge({
   scrollToGroup,
   visibleGroupIds,
   requestBoundaryPage,
-  hydrateSelectionRange,
+  readAroundWindow,
   onValue
 }: EditModeHeavyBridgeProps) {
-  const heavyValue = useCreateEditMode(
-    topicId,
-    scrollToGroup,
-    visibleGroupIds,
-    requestBoundaryPage,
-    hydrateSelectionRange
-  )
+  const heavyValue = useCreateEditMode(topicId, scrollToGroup, visibleGroupIds, requestBoundaryPage, readAroundWindow)
   useLayoutEffect(() => {
     onValue(heavyValue)
   }, [heavyValue, onValue])
@@ -63,7 +61,7 @@ export function EditModeProvider({
   scrollToGroup,
   visibleGroupIds,
   requestBoundaryPage,
-  hydrateSelectionRange
+  readAroundWindow
 }: EditModeProviderProps) {
   const isEnabled = useAppSelector((state) => state.editMode.enabled)
   const dispatch = useAppDispatch()
@@ -87,9 +85,28 @@ export function EditModeProvider({
       canRedo: false,
       isProcessing: false,
       isSelectionMutable: false,
+      // Disabled/light: an explicit pending empty proof (never ready), so
+      // consumers fail closed exactly as with no prepared result.
+      preparedSelection: {
+        status: 'pending',
+        topicId,
+        branchId: null,
+        selectedGroupIds: [],
+        provenance: null,
+        freshness: {
+          routeGeneration: 0,
+          residentLoadedIds: null,
+          residentEntityRefs: {},
+          residentBlockRefs: {},
+          residentMutableIds: null,
+          residentMutableRoute: null,
+          residentMutableRouteKnown: false
+        }
+      } satisfies PendingPreparedEditSelection,
       toggleEditMode,
       handleGroupClick: () => {},
       handleBlockSelect: () => {},
+      handleSelectVisibleGroups: () => {},
       handleCopy: () => {},
       handleCut: () => {},
       handleCopyWithChildren: () => {},
@@ -104,7 +121,7 @@ export function EditModeProvider({
       handleRedo: async () => {},
       clearSelection: handleClearSelection
     }),
-    [toggleEditMode, handleClearSelection]
+    [toggleEditMode, handleClearSelection, topicId]
   )
 
   const [heavyValue, setHeavyValue] = useState<EditModeContextType | null>(null)
@@ -127,7 +144,7 @@ export function EditModeProvider({
           scrollToGroup={scrollToGroup}
           visibleGroupIds={visibleGroupIds}
           requestBoundaryPage={requestBoundaryPage}
-          hydrateSelectionRange={hydrateSelectionRange}
+          readAroundWindow={readAroundWindow}
           onValue={handleHeavyValue}
         />
       )}

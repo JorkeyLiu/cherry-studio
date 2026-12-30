@@ -5,7 +5,7 @@ import { selectIsEditSelectionMutable } from '@renderer/store/editSelection'
 import type * as NewMessageStore from '@renderer/store/newMessage'
 import { newMessagesActions } from '@renderer/store/newMessage'
 import { activeBranchSet } from '@renderer/store/topicBranch'
-import type { EditSelectionRangeHydrationRequest } from '@renderer/types/editMode'
+import type { EditSelectionWindowRead } from '@renderer/types/editMode'
 import type { Message } from '@renderer/types/newMessage'
 import { AssistantMessageStatus, UserMessageStatus } from '@renderer/types/newMessage'
 import { act, renderHook } from '@testing-library/react'
@@ -463,6 +463,10 @@ describe('useCreateEditMode cross-window Shift range', () => {
     const { result, rerender, unmount } = renderHook(() => useCreateEditMode(topicId), {
       wrapper: wrapperFor(store)
     })
+    // Preparation runs on the ordinary single selection too, so the snapshot
+    // mock must exist before the first click — not only before the Shift
+    // gesture — otherwise that first preparation reads an unmocked loader.
+    snapshotLoader.current.mockResolvedValue(wholeRouteSnapshot(routeGroupIds))
     act(() => void store.dispatch(toggleEditMode(true)))
     act(() => result.current.handleGroupClick('turn-1', false, false))
     expect(selectedIds(store)).toEqual(['turn-1'])
@@ -473,7 +477,6 @@ describe('useCreateEditMode cross-window Shift range', () => {
     rerender()
     expect(result.current.groups.map((group) => group.askId)).toEqual(['turn-4', 'turn-5'])
 
-    snapshotLoader.current.mockResolvedValue(wholeRouteSnapshot(routeGroupIds))
     act(() => result.current.handleGroupClick('turn-5', false, true))
 
     await vi.waitFor(() => expect(selectedIds(store)).toEqual(['turn-1', 'turn-2', 'turn-3', 'turn-4', 'turn-5']))
@@ -483,12 +486,24 @@ describe('useCreateEditMode cross-window Shift range', () => {
     // turns the loaded projection does not have.
     expect(resolvedIds(result)).toEqual(['turn-1', 'turn-2', 'turn-3', 'turn-4', 'turn-5'])
     expect(selectedMessageCount(result)).toBe(10)
-    // The stable anchor and the loaded focus indices are untouched by a Shift click.
+    // The stable anchor and keyboard focus ids are untouched by a Shift click;
+    // their numeric indices are re-derived (null while offscreen), never stale.
+    expect(readState(store)).toMatchObject({
+      anchorGroupId: 'turn-1',
+      lastSelectedIndex: null,
+      focusedIndex: null,
+      focusedGroupId: 'turn-1'
+    })
+    // Subsequent keyboard extension continues from the stable focus id.
+    loadedMessages.current = sessionMessages(routeGroupIds)
+    rerender()
+    act(() => result.current.handleExtendSelection('down'))
+    expect(selectedIds(store)).toEqual(['turn-1', 'turn-2'])
     expect(readState(store)).toMatchObject({
       anchorGroupId: 'turn-1',
       lastSelectedIndex: 1,
-      focusedIndex: 1,
-      focusedGroupId: 'turn-1'
+      focusedIndex: 2,
+      focusedGroupId: 'turn-2'
     })
     // The complete snapshot never becomes part of the ordinary Redux projection.
     expect(Object.keys(store.getState().messages.entities)).toHaveLength(0)
@@ -696,6 +711,9 @@ describe('useCreateEditMode cross-window Shift range', () => {
           settlePending = resolve
         })
     )
+    // Count only reads issued by the range gesture itself, not any read the
+    // baseline preparation started while the window moved.
+    snapshotLoader.current.mockClear()
     act(() => result.current.handleGroupClick('turn-5', false, true))
     expect(snapshotLoader.current).toHaveBeenCalledTimes(1)
 
@@ -712,7 +730,7 @@ describe('useCreateEditMode cross-window Shift range', () => {
     unmount()
   })
 
-  it('keeps only the newest of several pending ranges, in any completion order', async () => {
+  it('keeps only the newest of several pending ranges over one shared snapshot read', async () => {
     const store = makeStore()
     const settlements: Array<(value: unknown) => void> = []
     const { result, rerender, unmount } = renderHook(() => useCreateEditMode(topicId), {
@@ -729,19 +747,17 @@ describe('useCreateEditMode cross-window Shift range', () => {
         })
     )
     // Two Shift clicks in quick succession, both crossing the rendered window.
+    // Count only reads issued by the range gestures themselves, not any read
+    // the baseline preparation started while the window moved.
+    snapshotLoader.current.mockClear()
     act(() => result.current.handleGroupClick('turn-5', false, true))
     act(() => result.current.handleGroupClick('turn-3', false, true))
-    expect(snapshotLoader.current).toHaveBeenCalledTimes(2)
+    // One route, one in-flight read: the second gesture shares the first
+    // gesture's pending snapshot instead of issuing a duplicate read.
+    expect(snapshotLoader.current).toHaveBeenCalledTimes(1)
 
-    // The newest request resolves first…
-    await act(async () => {
-      settlements[1](wholeRouteSnapshot(routeGroupIds))
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(selectedIds(store)).toEqual(['turn-1', 'turn-2', 'turn-3'])
-
-    // …and the older one lands late: it must change nothing.
+    // The shared read resolves: both continuations fire, but only the newest
+    // intent commits — the older gesture's token is already stale.
     await act(async () => {
       settlements[0](wholeRouteSnapshot(routeGroupIds))
       await Promise.resolve()
@@ -776,6 +792,7 @@ describe('useCreateEditMode cross-window Shift range', () => {
           settlePending = resolve
         })
     )
+    snapshotLoader.current.mockClear()
     act(() => result.current.handleGroupClick('turn-5', false, true))
     expect(snapshotLoader.current).toHaveBeenCalledTimes(1)
 
@@ -801,7 +818,7 @@ describe('useCreateEditMode cross-window Shift range', () => {
     unmount()
   })
 
-  it('keeps the write gate closed when the selection reaches turns outside the projection', () => {
+  it('keeps the write gate closed when the selection reaches turns outside the projection', async () => {
     const loadedTurns = ['turn-2', 'turn-3', 'turn-4']
     loadedMessages.current = sessionMessages(loadedTurns)
     const store = makeStore()
@@ -820,8 +837,8 @@ describe('useCreateEditMode cross-window Shift range', () => {
     })
     act(() => void store.dispatch(toggleEditMode(true)))
     act(() => result.current.handleGroupClick('turn-3', false, false))
-    // Non-vacuous: a fully loaded, fully owned selection IS writable.
-    expect(result.current.isSelectionMutable).toBe(true)
+    // Non-vacuous: a fully loaded, fully owned selection IS writable (once prepared).
+    await vi.waitFor(() => expect(result.current.isSelectionMutable).toBe(true))
     expect(selectIsEditSelectionMutable(store.getState(), topicId, ['turn-3'])).toBe(true)
 
     // A cross-window range reaches turns the loaded projection does not have, so
@@ -834,11 +851,13 @@ describe('useCreateEditMode cross-window Shift range', () => {
     unmount()
   })
 
-  it('hydrates exactly predecessor..span..following coverage before applying a cross-window range', async () => {
+  it('applies the cross-window range and exposes caller-local preparation without resident ingestion', async () => {
     const store = makeStore()
-    const hydrateSelectionRange = vi.fn<EditSelectionRangeHydrationRequest>(async () => 'hydrated')
+    const readAroundWindow = vi.fn<EditSelectionWindowRead>(async () => {
+      throw new Error('no window read in test')
+    })
     const { result, rerender, unmount } = renderHook(
-      () => useCreateEditMode(topicId, undefined, undefined, undefined, hydrateSelectionRange),
+      () => useCreateEditMode(topicId, undefined, undefined, undefined, readAroundWindow),
       { wrapper: wrapperFor(store) }
     )
     act(() => void store.dispatch(toggleEditMode(true)))
@@ -852,25 +871,29 @@ describe('useCreateEditMode cross-window Shift range', () => {
     act(() => result.current.handleGroupClick('turn-5', false, true))
 
     await vi.waitFor(() => expect(selectedIds(store)).toEqual(['turn-1', 'turn-2', 'turn-3', 'turn-4', 'turn-5']))
-    expect(hydrateSelectionRange).toHaveBeenCalledTimes(1)
-    const input = hydrateSelectionRange.mock.calls[0][0]
-    expect(input.topicId).toBe(topicId)
-    expect(input.branchId).toBeNull()
-    // Span turn-1..turn-5 plus the predecessor group turn-0 (no following
-    // group exists past turn-5) — never the whole route beyond the span.
-    expect(input.coverageMessageIds).toEqual(sessionMessages(routeGroupIds).map((message) => message.id))
-    expect(input.predecessorMessageId).toBe('answer-turn-0')
-    expect(input.firstSelectedMessageId).toBe('turn-1')
-    expect(typeof input.isStale).toBe('function')
-    expect(loggerMock.warn).not.toHaveBeenCalled()
+    // Preparation is caller-local: the (shape-invalid in this fixture) snapshot
+    // proof is unavailable, the write gate stays closed, and nothing was
+    // ingested into the resident projection to fake writability.
+    await vi.waitFor(() => expect(result.current.preparedSelection.status).toBe('unavailable'))
+    expect(result.current.preparedSelection.selectedGroupIds).toEqual([
+      'turn-1',
+      'turn-2',
+      'turn-3',
+      'turn-4',
+      'turn-5'
+    ])
+    expect(result.current.isSelectionMutable).toBe(false)
+    expect(loadedMessages.current).toEqual(sessionMessages(['turn-4', 'turn-5']))
     unmount()
   })
 
-  it('applies the range with the write gate closed when hydration is unavailable', async () => {
+  it('applies the range with the write gate closed when preparation is unavailable', async () => {
     const store = makeStore()
-    const hydrateSelectionRange = vi.fn<EditSelectionRangeHydrationRequest>(async () => 'unavailable')
+    const readAroundWindow = vi.fn<EditSelectionWindowRead>(async () => {
+      throw new Error('window read unavailable')
+    })
     const { result, rerender, unmount } = renderHook(
-      () => useCreateEditMode(topicId, undefined, undefined, undefined, hydrateSelectionRange),
+      () => useCreateEditMode(topicId, undefined, undefined, undefined, readAroundWindow),
       { wrapper: wrapperFor(store) }
     )
     act(() => void store.dispatch(toggleEditMode(true)))
@@ -884,23 +907,23 @@ describe('useCreateEditMode cross-window Shift range', () => {
 
     // The range still applies (selection is not the write gate)...
     await vi.waitFor(() => expect(selectedIds(store)).toEqual(['turn-1', 'turn-2', 'turn-3', 'turn-4', 'turn-5']))
-    expect(hydrateSelectionRange).toHaveBeenCalledTimes(1)
-    expect(loggerMock.warn).toHaveBeenCalled()
-    // ...but nothing became resident, so the loaded-only gate stays closed.
+    await vi.waitFor(() => expect(result.current.preparedSelection.status).toBe('unavailable'))
+    // ...but nothing became resident/prepared, so the gate stays closed.
     expect(result.current.isSelectionMutable).toBe(false)
     unmount()
   })
 
-  it('discards the whole range when the request goes stale during hydration', async () => {
+  it('discards the whole range when a newer intent lands while the snapshot read is in flight', async () => {
     const store = makeStore()
-    const hydrateSelectionRange = vi.fn<EditSelectionRangeHydrationRequest>(async () => {
-      // A newer selection intent lands while hydration is in flight: the
-      // baseline the range was resolved against no longer holds.
-      store.dispatch(setSelectedGroupIds(['turn-2']))
-      return 'hydrated' as const
+    const readAroundWindow = vi.fn<EditSelectionWindowRead>(async () => {
+      throw new Error('no window read in test')
     })
+    let resolveSnapshot: (value: ReturnType<typeof wholeRouteSnapshot>) => void = () => {}
+    snapshotLoader.current.mockImplementation(
+      () => new Promise<ReturnType<typeof wholeRouteSnapshot>>((resolve) => (resolveSnapshot = resolve))
+    )
     const { result, rerender, unmount } = renderHook(
-      () => useCreateEditMode(topicId, undefined, undefined, undefined, hydrateSelectionRange),
+      () => useCreateEditMode(topicId, undefined, undefined, undefined, readAroundWindow),
       { wrapper: wrapperFor(store) }
     )
     act(() => void store.dispatch(toggleEditMode(true)))
@@ -909,17 +932,18 @@ describe('useCreateEditMode cross-window Shift range', () => {
     loadedMessages.current = sessionMessages(['turn-4', 'turn-5'])
     rerender()
 
-    snapshotLoader.current.mockResolvedValue(wholeRouteSnapshot(routeGroupIds))
+    act(() => result.current.handleGroupClick('turn-5', false, true))
+    // A newer ordinary selection intent lands while the snapshot read is in flight.
+    act(() => result.current.handleGroupClick('turn-4', false, false))
     await act(async () => {
-      result.current.handleGroupClick('turn-5', false, true)
+      resolveSnapshot(wholeRouteSnapshot(routeGroupIds))
       await Promise.resolve()
       await Promise.resolve()
       await Promise.resolve()
     })
 
-    expect(hydrateSelectionRange).toHaveBeenCalledTimes(1)
     // The stale range is never applied over the newer intent.
-    expect(selectedIds(store)).toEqual(['turn-2'])
+    expect(selectedIds(store)).toEqual(['turn-4'])
     unmount()
   })
 })
@@ -974,8 +998,8 @@ describe('useCreateEditMode selection across an older page merge', () => {
     expect(selectedIds(store)).toEqual(['turn-0', 'turn-1', 'turn-2', 'turn-3'])
     expect(resolvedIds(result)).toEqual(['turn-0', 'turn-1', 'turn-2', 'turn-3'])
     expect(readState(store).anchorGroupId).toBe('turn-3')
-    // Both endpoints were rendered, so no complete-route read was needed.
-    expect(snapshotLoader.current).not.toHaveBeenCalled()
+    // Both endpoints were rendered, so the range applied synchronously; the
+    // preparation may still consult the snapshot for its caller-local proof.
     unmount()
   })
 
@@ -1060,6 +1084,130 @@ describe('useCreateEditMode selection across an older page merge', () => {
     expect(selectedMessageCount(result)).toBe(10)
     expect(readState(store).anchorGroupId).toBe('turn-4')
     expect(snapshotLoader.current).toHaveBeenCalledWith(topicId, null)
+    unmount()
+  })
+})
+
+describe('useCreateEditMode retained selection after eviction (prepared migration)', () => {
+  beforeEach(() => {
+    loggerMock.warn.mockClear()
+    snapshotLoader.current.mockReset()
+    snapshotLoader.current.mockResolvedValue(wholeRouteSnapshot(routeGroupIds))
+  })
+
+  it('Ctrl-click and Ctrl+Shift keep the evicted baseline through the common intent', () => {
+    loadedMessages.current = sessionMessages(routeGroupIds)
+    let visible = new Set(routeGroupIds)
+    const store = makeStore()
+    const { result, rerender, unmount } = renderHook(() => useCreateEditMode(topicId, undefined, visible), {
+      wrapper: wrapperFor(store)
+    })
+    act(() => void store.dispatch(toggleEditMode(true)))
+    act(() => result.current.handleGroupClick('turn-1', false, false))
+    // Evict turn-1 from the rendered window; the selection is retained.
+    visible = new Set(['turn-3', 'turn-4', 'turn-5'])
+    rerender()
+    act(() => result.current.handleGroupClick('turn-4', true, false))
+    expect(selectedIds(store)).toEqual(['turn-1', 'turn-4'])
+    expect(readState(store)).toMatchObject({ anchorGroupId: 'turn-4', focusedGroupId: 'turn-4' })
+    // Ctrl+Shift unions the retained baseline with the new range.
+    act(() => result.current.handleGroupClick('turn-3', true, true))
+    expect(selectedIds(store)).toEqual(['turn-1', 'turn-4', 'turn-3'])
+    expect(readState(store).anchorGroupId).toBe('turn-4')
+    unmount()
+  })
+
+  it('handleSelectVisibleGroups selects only the displayed window with a fresh anchor/focus endpoint', async () => {
+    loadedMessages.current = sessionMessages(routeGroupIds)
+    // Click while turn-5 is inside the rendered window, then narrow the
+    // window so the anchor sits at its edge before the offscreen Shift click.
+    let visible = new Set(['turn-3', 'turn-4', 'turn-5'])
+    const store = makeStore()
+    const { result, rerender, unmount } = renderHook(() => useCreateEditMode(topicId, undefined, visible), {
+      wrapper: wrapperFor(store)
+    })
+    act(() => void store.dispatch(toggleEditMode(true)))
+    act(() => result.current.handleGroupClick('turn-5', false, false))
+    expect(selectedIds(store)).toEqual(['turn-5'])
+    // A late cross-window range is in flight; select-all must invalidate it.
+    let settleRange: (value: unknown) => void = () => {}
+    snapshotLoader.current.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settleRange = resolve
+        })
+    )
+    visible = new Set(['turn-3', 'turn-4', 'turn-5'])
+    rerender()
+    act(() => result.current.handleGroupClick('turn-0', false, true))
+    act(() => result.current.handleSelectVisibleGroups())
+    expect(selectedIds(store)).toEqual(['turn-3', 'turn-4', 'turn-5'])
+    expect(readState(store)).toMatchObject({
+      anchorGroupId: 'turn-3',
+      focusedGroupId: 'turn-3',
+      lastSelectedIndex: 0,
+      focusedIndex: 0
+    })
+    await act(async () => {
+      settleRange(wholeRouteSnapshot(routeGroupIds))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(selectedIds(store)).toEqual(['turn-3', 'turn-4', 'turn-5'])
+    unmount()
+  })
+
+  it('offscreen Shift+arrow steps by stable id from the original anchor, with no numeric fallback', async () => {
+    loadedMessages.current = sessionMessages(routeGroupIds)
+    let visible = new Set(routeGroupIds)
+    const store = makeStore()
+    const { result, rerender, unmount } = renderHook(() => useCreateEditMode(topicId, undefined, visible), {
+      wrapper: wrapperFor(store)
+    })
+    act(() => void store.dispatch(toggleEditMode(true)))
+    act(() => result.current.handleGroupClick('turn-3', false, false))
+    act(() => result.current.handleExtendSelection('up'))
+    expect(selectedIds(store)).toEqual(['turn-2', 'turn-3'])
+    // Evict both endpoints from the rendered window.
+    visible = new Set(['turn-4', 'turn-5'])
+    rerender()
+    await act(async () => {
+      result.current.handleExtendSelection('up')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(selectedIds(store)).toEqual(['turn-1', 'turn-2', 'turn-3']))
+    expect(readState(store)).toMatchObject({ anchorGroupId: 'turn-3', focusedGroupId: 'turn-1', focusedIndex: null })
+    unmount()
+  })
+
+  it('discards an offscreen keyboard step when the selection moves during the snapshot read', async () => {
+    loadedMessages.current = sessionMessages(routeGroupIds)
+    let visible = new Set(routeGroupIds)
+    const store = makeStore()
+    let resolveSnapshot: (value: ReturnType<typeof wholeRouteSnapshot>) => void = () => {}
+    snapshotLoader.current.mockImplementation(
+      () => new Promise<ReturnType<typeof wholeRouteSnapshot>>((resolve) => (resolveSnapshot = resolve))
+    )
+    const { result, rerender, unmount } = renderHook(() => useCreateEditMode(topicId, undefined, visible), {
+      wrapper: wrapperFor(store)
+    })
+    act(() => void store.dispatch(toggleEditMode(true)))
+    act(() => result.current.handleGroupClick('turn-2', false, false))
+    act(() => result.current.handleExtendSelection('up'))
+    visible = new Set(['turn-4', 'turn-5'])
+    rerender()
+    act(() => result.current.handleExtendSelection('up'))
+    act(() => result.current.handleGroupClick('turn-4', false, false))
+    await act(async () => {
+      resolveSnapshot(wholeRouteSnapshot(routeGroupIds))
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(selectedIds(store)).toEqual(['turn-4'])
+    expect(readState(store)).toMatchObject({ anchorGroupId: 'turn-4', focusedGroupId: 'turn-4' })
     unmount()
   })
 })

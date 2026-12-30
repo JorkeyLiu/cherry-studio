@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
     handleClearSelection: vi.fn(),
     handleUndo: vi.fn(),
     handleRedo: vi.fn(),
+    handleSelectVisibleGroups: vi.fn(),
     clearSelection: vi.fn()
   },
   dropdownProps: {
@@ -289,6 +290,24 @@ describe('MessageContextMenu (stable host, PERF-100)', () => {
       expect(byKey('delete').disabled).toBe(true)
       expect(byKey('undo').disabled).toBe(true)
       expect(byKey('redo').disabled).toBe(true)
+    })
+
+    it('selectAll routes through the unified visible-groups intent with no bare setSelectedGroupIds', async () => {
+      mocks.editMode.isEnabled = true
+      mocks.editMode.selectedGroupIds = []
+      mocks.editMode.groups = [
+        { askId: 'ask-1', messages: [{ id: 'm1' }] },
+        { askId: 'ask-2', messages: [{ id: 'm2' }, { id: 'm3' }] }
+      ]
+      mocks.editMode.selectedGroups = []
+      renderHost(<p data-testid="target">content</p>)
+      const items = mocks.dropdownProps.current.menu.items
+      const selectAll = items.find((item) => item.key === 'selectAll')!
+      await act(async () => {
+        await selectAll.onClick()
+      })
+      expect(mocks.editMode.handleSelectVisibleGroups).toHaveBeenCalledTimes(1)
+      expect(mocks.setSelectedGroupIdsAction).not.toHaveBeenCalled()
     })
 
     it('BRANCH-12: disables cut/delete/segment writes on non-owned selections while copy stays enabled', () => {

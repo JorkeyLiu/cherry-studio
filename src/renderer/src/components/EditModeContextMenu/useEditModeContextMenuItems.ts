@@ -3,10 +3,11 @@ import { useEditMode } from '@renderer/context/EditModeContext'
 import { useTopicSegments } from '@renderer/hooks/useTopicSegments'
 import type { TopicBranchWire } from '@renderer/services/db/types'
 import { useAppDispatch, useAppSelector } from '@renderer/store'
-import { clearSelection, setSelectedGroupIds } from '@renderer/store/editMode'
+import { clearSelection } from '@renderer/store/editMode'
 import { setTurnFoldsThunk } from '@renderer/store/thunk/turnFold'
 import { selectActiveBranchId } from '@renderer/store/topicBranch'
 import type { TopicSegment } from '@renderer/types/topicSegment'
+import type { PreparedEditSelection, ResolvedPreparedEditSelection } from '@renderer/utils/editSelectionPreparation'
 import type { MenuProps } from 'antd'
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -15,6 +16,11 @@ const menuLogger = loggerService.withContext('EditModeMoveToBranch')
 
 /** Stable empty catalog: an unbranched/unknown topic never churns derived memos. */
 const EMPTY_BRANCHES: readonly TopicBranchWire[] = []
+
+/** Exact selection identity (order included): a resolved proof may only serve the exact current selection. */
+function sameGroupIdSequence(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
 
 /**
  * Horizontal offset (px) of the copy/cut/delete submenu popups.
@@ -93,6 +99,7 @@ export function hasSelectedChildBranchAnchor(params: {
 export function useEditModeContextMenuItems(topicId: string) {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
+  const editMode = useEditMode()
   const {
     isEnabled,
     selectedGroupIds,
@@ -108,13 +115,27 @@ export function useEditModeContextMenuItems(topicId: string) {
     handleDeleteWithChildren,
     handleUndo,
     handleRedo,
+    handleSelectVisibleGroups,
     hasClipboard,
     canUndo,
     canRedo,
-    groups,
     // BRANCH-12: 选集不可变时 cut/delete/segment 写操作禁用；copy 允许.
     isSelectionMutable
-  } = useEditMode()
+  } = editMode
+  // Shared prepared result when the hook supplies it (extended by its owner
+  // in a sibling change). Omitted field = legacy resident derivation below;
+  // a supplied proof (including unresolved) is the ONLY selection source
+  // for the prepared branches — never a resident fallback.
+  const preparedSelection = (editMode as { preparedSelection?: PreparedEditSelection }).preparedSelection
+  const preparedSupplied = typeof preparedSelection !== 'undefined'
+  const preparedCandidate: ResolvedPreparedEditSelection | null =
+    preparedSelection?.status === 'ready' || preparedSelection?.status === 'read-only' ? preparedSelection : null
+  const preparedResolved: ResolvedPreparedEditSelection | null =
+    preparedCandidate !== null &&
+    preparedCandidate.topicId === topicId &&
+    sameGroupIdSequence(preparedCandidate.selectedGroupIds, selectedGroupIds)
+      ? preparedCandidate
+      : null
 
   const { createSegment, getSegmentsForTopic, updateSegmentMessageIds, deleteSegment } = useTopicSegments(topicId)
 
@@ -138,6 +159,19 @@ export function useEditModeContextMenuItems(topicId: string) {
   // closed to no ids at all — never a partial segment/move payload.
   const getSelectedMessageIds = useCallback((): string[] => {
     if (selectedGroupIds.length === 0) return []
+    if (preparedSupplied) {
+      // Prepared path: the proof's complete route-order member ids are the
+      // ONLY source — never the resident projection or its ordering. A
+      // supplied-but-unresolved (pending/unavailable), foreign-topic/route,
+      // or partial proof resolves to no ids at all (fail closed, never a
+      // partial resident fallback). Read-only proofs still resolve so copy
+      // and the fold label stay truthful; write handlers keep their gate.
+      if (!preparedResolved || preparedResolved.topicId !== topicId) return []
+      if ((preparedResolved.branchId ?? null) !== (activeRoute ?? null)) return []
+      // Identity already exact (source filter above); group count is turns,
+      // selectedMessageIds is the flattened messages - never compare them.
+      return [...preparedResolved.selectedMessageIds]
+    }
     if (selectedGroups.length !== selectedGroupIds.length) return []
 
     const messageIds: string[] = []
@@ -150,7 +184,7 @@ export function useEditModeContextMenuItems(topicId: string) {
     // 按 topic 中的时间顺序排序（Ctrl 点选时顺序可能乱序）；resident 顺序即
     // 权威顺序，未 resident 的 id 排到末尾并由连续性检查拒绝。
     return [...messageIds].sort((a, b) => allMessageIds.indexOf(a) - allMessageIds.indexOf(b))
-  }, [selectedGroupIds, selectedGroups, allMessageIds])
+  }, [preparedSupplied, preparedResolved, topicId, activeRoute, selectedGroupIds, selectedGroups, allMessageIds])
 
   const checkMessagesContinuous = useCallback(
     (msgIds: string[]): boolean => {
@@ -174,6 +208,27 @@ export function useEditModeContextMenuItems(topicId: string) {
     [allMessageIds]
   )
 
+  /**
+   * Contiguity of the current selection. Prepared path: the proof's own
+   * route-order fact, and only for the proof's exact member sequence — a
+   * partial or reordered id list is never contiguous. Legacy path: the
+   * resident-index check above, unchanged.
+   */
+  const isSelectedContiguous = useCallback(
+    (msgIds: string[]): boolean => {
+      if (preparedSupplied) {
+        if (!preparedResolved || preparedResolved.topicId !== topicId) return false
+        if (msgIds.length === 0 || msgIds.length !== preparedResolved.selectedMessageIds.length) return false
+        for (let i = 0; i < msgIds.length; i++) {
+          if (msgIds[i] !== preparedResolved.selectedMessageIds[i]) return false
+        }
+        return preparedResolved.isContiguous === true
+      }
+      return checkMessagesContinuous(msgIds)
+    },
+    [preparedSupplied, preparedResolved, topicId, checkMessagesContinuous]
+  )
+
   const handleCreateSegment = useCallback(async () => {
     // BRANCH-12: 选集不可变时 segment 创建零调用（Main 最终校验为界）。
     if (!isSelectionMutable) return
@@ -183,7 +238,7 @@ export function useEditModeContextMenuItems(topicId: string) {
       return
     }
 
-    if (!checkMessagesContinuous(msgIds)) {
+    if (!isSelectedContiguous(msgIds)) {
       window.toast.warning(t('topicSegment.create.notContinuous'))
       return
     }
@@ -201,7 +256,7 @@ export function useEditModeContextMenuItems(topicId: string) {
   }, [
     isSelectionMutable,
     getSelectedMessageIds,
-    checkMessagesContinuous,
+    isSelectedContiguous,
     getSegmentsForTopic,
     topicId,
     t,
@@ -211,6 +266,29 @@ export function useEditModeContextMenuItems(topicId: string) {
 
   const areAllSelectedFolded = useMemo(() => {
     if (selectedGroupIds.length === 0) return false
+    if (preparedSupplied) {
+      // Prepared path: the fold LABEL is proven from the resolved proof
+      // groups (ready or read-only), including turns no longer resident.
+      // An unresolved supplied proof never proves folded (fail closed to
+      // the fold wording); the write itself keeps the mutable gate.
+      if (!preparedResolved || preparedResolved.topicId !== topicId) return false
+      if (
+        !sameGroupIdSequence(
+          preparedResolved.groups.map((g) => g.askId),
+          preparedResolved.selectedGroupIds
+        )
+      )
+        return false
+      let sawPreparedMember = false
+      for (const group of preparedResolved.groups) {
+        if (group.messages.length === 0) return false
+        for (const message of group.messages) {
+          sawPreparedMember = true
+          if (message.folded !== true) return false
+        }
+      }
+      return sawPreparedMember
+    }
     // Complete resident groups only: a selected turn outside the DISPLAY
     // window is still folded-state-provable from its resident rows, and an
     // unresolved turn can never be proven folded.
@@ -224,7 +302,7 @@ export function useEditModeContextMenuItems(topicId: string) {
       }
     }
     return sawMemberRow
-  }, [selectedGroupIds, selectedGroups])
+  }, [preparedSupplied, preparedResolved, topicId, selectedGroupIds, selectedGroups])
 
   /**
    * Fold/unfold the selected turns.
@@ -254,6 +332,40 @@ export function useEditModeContextMenuItems(topicId: string) {
 
   const getMergeDirections = useCallback(
     (msgIds: string[]): { upSegment?: TopicSegment; downSegment?: TopicSegment } | null => {
+      if (preparedSupplied) {
+        // Prepared path: adjacency is proven by the proof's retained
+        // predecessor/following neighbors, never by resident indexes (the
+        // neighbors may not be resident). Only the proof's exact member
+        // sequence merges, and only a known boundary counts as adjacent.
+        if (!preparedResolved || preparedResolved.topicId !== topicId) return null
+        if (msgIds.length === 0 || msgIds.length !== preparedResolved.selectedMessageIds.length) return null
+        for (let i = 0; i < msgIds.length; i++) {
+          if (msgIds[i] !== preparedResolved.selectedMessageIds[i]) return null
+        }
+        const segments = getSegmentsForTopic(topicId)
+        let upSegment: TopicSegment | undefined
+        let downSegment: TopicSegment | undefined
+        for (const seg of segments) {
+          const firstId = seg.firstMessageId ?? seg.messageIds?.[0] ?? null
+          const lastId = seg.lastMessageId ?? seg.messageIds?.[seg.messageIds.length - 1] ?? null
+          if (
+            preparedResolved.predecessorMessageId &&
+            preparedResolved.predecessorBoundary === 'known' &&
+            lastId === preparedResolved.predecessorMessageId
+          ) {
+            upSegment = seg
+          }
+          if (
+            preparedResolved.followingMessageId &&
+            preparedResolved.followingBoundary === 'known' &&
+            firstId === preparedResolved.followingMessageId
+          ) {
+            downSegment = seg
+          }
+        }
+        if (!upSegment && !downSegment) return null
+        return { upSegment, downSegment }
+      }
       if (msgIds.length === 0 || allMessageIds.length === 0) return null
 
       const selStart = allMessageIds.indexOf(msgIds[0])
@@ -287,19 +399,19 @@ export function useEditModeContextMenuItems(topicId: string) {
       if (!upSegment && !downSegment) return null
       return { upSegment, downSegment }
     },
-    [allMessageIds, getSegmentsForTopic, topicId]
+    [preparedSupplied, preparedResolved, allMessageIds, getSegmentsForTopic, topicId]
   )
 
   const mergeInfo = useMemo(() => {
     const msgIds = getSelectedMessageIds()
     if (msgIds.length === 0) return null
-    if (!checkMessagesContinuous(msgIds)) return null
+    if (!isSelectedContiguous(msgIds)) return null
     // 检查选中消息是否属于已有 segment
     const segments = getSegmentsForTopic(topicId)
     const hasConflict = msgIds.some((id) => segments.some((seg) => seg.messageIds.includes(id)))
     if (hasConflict) return null
     return getMergeDirections(msgIds)
-  }, [getSelectedMessageIds, checkMessagesContinuous, getSegmentsForTopic, topicId, getMergeDirections])
+  }, [getSelectedMessageIds, isSelectedContiguous, getSegmentsForTopic, topicId, getMergeDirections])
 
   const handleMerge = useCallback(
     async (direction: 'up' | 'down') => {
@@ -332,7 +444,7 @@ export function useEditModeContextMenuItems(topicId: string) {
   const removeFromSegmentInfo = useMemo(() => {
     const msgIds = getSelectedMessageIds()
     if (msgIds.length === 0) return null
-    if (!checkMessagesContinuous(msgIds)) return null
+    if (!isSelectedContiguous(msgIds)) return null
 
     const segments = getSegmentsForTopic(topicId)
     for (const seg of segments) {
@@ -354,21 +466,49 @@ export function useEditModeContextMenuItems(topicId: string) {
       }
     }
     return null
-  }, [getSelectedMessageIds, checkMessagesContinuous, getSegmentsForTopic, topicId])
+  }, [getSelectedMessageIds, isSelectedContiguous, getSegmentsForTopic, topicId])
 
   const canCreateSegment = useMemo(() => {
     // BRANCH-12: 选集不可变时 segment 创建禁用（与 cut/delete 同门禁）。
     if (!isSelectionMutable) return false
     const msgIds = getSelectedMessageIds()
     if (msgIds.length === 0) return false
-    if (!checkMessagesContinuous(msgIds)) return false
+    if (!isSelectedContiguous(msgIds)) return false
     const existingSegments = getSegmentsForTopic(topicId)
     const hasOverlap = msgIds.some((id) => existingSegments.some((seg) => seg.messageIds.includes(id)))
     if (hasOverlap) return false
     return true
-  }, [isSelectionMutable, getSelectedMessageIds, checkMessagesContinuous, getSegmentsForTopic, topicId])
+  }, [isSelectionMutable, getSelectedMessageIds, isSelectedContiguous, getSegmentsForTopic, topicId])
 
   const canMoveToNewBranch = useMemo(() => {
+    if (preparedSupplied) {
+      // Shared prepared result: contiguity, mutable membership and the
+      // mutable predecessor are proof facts (Main exact-match stays final
+      // in the thunk/Main transaction). Catalog and segment-cut rules are
+      // preserved unchanged. No resident/mutable derivation.
+      if (selectedGroupIds.length === 0 || !isSelectionMutable || !preparedResolved) return false
+      if (preparedResolved.topicId !== topicId) return false
+      if ((preparedResolved.branchId ?? null) !== (activeRoute ?? null)) return false
+      if (!catalogKnown) return false
+      const msgIds = preparedResolved.selectedMessageIds ?? []
+      if (msgIds.length === 0 || preparedResolved.isContiguous !== true) return false
+      const mutableSet = new Set(preparedResolved.mutableMessageIds ?? [])
+      for (const id of msgIds) {
+        if (!mutableSet.has(id)) return false
+      }
+      if (!preparedResolved.predecessorMessageId || preparedResolved.predecessorMutable !== true) return false
+      const segments = getSegmentsForTopic(topicId)
+      const movedSet = new Set(msgIds)
+      for (const seg of segments) {
+        if (!Array.isArray(seg.messageIds) || seg.messageIds.length === 0) continue
+        let inside = 0
+        for (const mid of seg.messageIds) {
+          if (movedSet.has(mid)) inside++
+        }
+        if (inside > 0 && inside < seg.messageIds.length) return false
+      }
+      return true
+    }
     if (selectedGroupIds.length === 0 || !isSelectionMutable) return false
     if (!catalogKnown) return false
     if (!Array.isArray(mutableIds) || (mutableRoute ?? null) !== (activeRoute ?? null)) return false
@@ -400,6 +540,8 @@ export function useEditModeContextMenuItems(topicId: string) {
     }
     return true
   }, [
+    preparedSupplied,
+    preparedResolved,
     selectedGroupIds,
     isSelectionMutable,
     catalogKnown,
@@ -419,7 +561,13 @@ export function useEditModeContextMenuItems(topicId: string) {
       const { moveSelectedTurnsToNewBranchThunk } = await import('@renderer/store/thunk/messageThunk')
       const defaultName = t('chat.topics.branch.default_name')
       const created = (await dispatch(
-        moveSelectedTurnsToNewBranchThunk(topicId, activeRoute ?? null, selectedGroupIds, defaultName) as never
+        moveSelectedTurnsToNewBranchThunk(
+          topicId,
+          activeRoute ?? null,
+          selectedGroupIds,
+          defaultName,
+          preparedSupplied ? (preparedSelection ?? null) : undefined
+        ) as never
       )) as unknown as { branchId: string } | null
       if (!created) {
         window.toast.error(t('message.true_branch.error'))
@@ -430,7 +578,7 @@ export function useEditModeContextMenuItems(topicId: string) {
       menuLogger.error('[handleMoveToNewBranch] Failed to move turns to new branch', error as Error)
       window.toast.error(t('message.true_branch.error'))
     }
-  }, [canMoveToNewBranch, dispatch, topicId, activeRoute, selectedGroupIds, t])
+  }, [canMoveToNewBranch, dispatch, topicId, activeRoute, selectedGroupIds, t, preparedSupplied, preparedSelection])
 
   const handleRemoveFromSegment = useCallback(async () => {
     // BRANCH-12: 选集不可变时 segment 移除/解散零调用。
@@ -453,26 +601,52 @@ export function useEditModeContextMenuItems(topicId: string) {
     window.toast?.success?.(t('topicSegment.remove.success'))
   }, [isSelectionMutable, removeFromSegmentInfo, deleteSegment, updateSegmentMessageIds, dispatch, t])
 
+  // Select All keeps its visible-window-only scope, but lands through the
+  // hook's unified intent so anchor/focus/indexes and the selection-intent
+  // token stay coherent (no stale endpoint for the next Shift/keyboard step,
+  // no late cross-window range landing on top).
   const handleSelectAll = useCallback(() => {
-    const allAskIds = groups.map((g) => g.askId)
-    dispatch(setSelectedGroupIds(allAskIds))
-  }, [dispatch, groups])
+    handleSelectVisibleGroups()
+  }, [handleSelectVisibleGroups])
   // "Including child branches" is a right-click option of the copy/cut actions,
   // and only while it is actually relevant to the selection.
-  const treeCopyRelevant = useMemo(
-    () =>
-      hasSelectedChildBranchAnchor({
+  const treeCopyRelevant = useMemo(() => {
+    if (preparedSupplied) {
+      // Shared prepared result: complete Main-derived membership plus the
+      // proof's own route identity — no resident projection/mutable
+      // derivation. An unresolved supplied proof always hides the option.
+      if (!preparedResolved) return false
+      return hasSelectedChildBranchAnchor({
         branches,
         activeBranchId: activeRoute,
         catalogKnown,
-        // The resident projection carries the route it was published for; a
-        // mismatch means the selection may address another route → hide.
-        projectionRouteAligned: (mutableRoute ?? null) === (activeRoute ?? null),
+        projectionRouteAligned:
+          preparedResolved.topicId === topicId && (preparedResolved.branchId ?? null) === (activeRoute ?? null),
         selectedGroupIds,
-        selectedGroups
-      }),
-    [branches, activeRoute, catalogKnown, mutableRoute, selectedGroupIds, selectedGroups]
-  )
+        selectedGroups: preparedResolved.groups ?? []
+      })
+    }
+    return hasSelectedChildBranchAnchor({
+      branches,
+      activeBranchId: activeRoute,
+      catalogKnown,
+      // The resident projection carries the route it was published for; a
+      // mismatch means the selection may address another route → hide.
+      projectionRouteAligned: (mutableRoute ?? null) === (activeRoute ?? null),
+      selectedGroupIds,
+      selectedGroups
+    })
+  }, [
+    preparedSupplied,
+    preparedResolved,
+    branches,
+    activeRoute,
+    catalogKnown,
+    mutableRoute,
+    selectedGroupIds,
+    selectedGroups,
+    topicId
+  ])
   // Cut keeps the existing selection-mutability gate: an inherited/non-writable
   // selection never gets a tree cut it could not execute (ordinary cut stays
   const treeCutRelevant = treeCopyRelevant && isSelectionMutable
